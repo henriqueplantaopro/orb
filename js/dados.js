@@ -478,9 +478,18 @@ ERP.dados = (function () {
      mais DECIDE por ele. Projeto sem `tipo_servico` — registro
      velho, de antes do campo — ainda cai na cópia, que é a única
      informação que ele tem. */
-  const temRepasse = c => !!c && (c.tipo_servico
+  /* v205: a marcação explícita do cadastro ("não tem produtividade")
+     manda sobre o tipo de serviço. Há projeto de serviços médicos que
+     só fatura — a escala é do hospital, não passa por nós. */
+  const temRepasse = c => !!c && c.sem_produtividade !== true && (c.tipo_servico
     ? c.tipo_servico === 'medico'
     : c.produtividade !== false);
+  /* O projeto é FATURADO por nós? Em regra sim; "não tem faturamento"
+     é o projeto que só paga (a coordenação que a HJM paga e não cobra
+     de ninguém). Ele sai da esteira, da cobertura e dos alertas de
+     faturamento — mas se uma nota for emitida mesmo assim, ela aparece:
+     fato manda sobre marcação. */
+  const temFaturamento = c => !!c && c.sem_faturamento !== true;
   /* EM QUAL SUBMÓDULO DO FATURAMENTO O PROJETO MORA.
      Serviços médicos ou Locações — e `null` quando o projeto não diz
      o que é (registro antigo, de antes do campo, ou importado sem ele).
@@ -2127,7 +2136,7 @@ ERP.dados = (function () {
     return g ? g.tipo : null;
   };
 
-  return { empresa, usuarios, perfis, perfil, ACOES, MODULOS, centros, TIPOS_SERVICO, temRepasse, submoduloFaturamento, unidades, contratosSeed, TIPOS_CONTRATO,
+  return { empresa, usuarios, perfis, perfil, ACOES, MODULOS, centros, TIPOS_SERVICO, temRepasse, temFaturamento, submoduloFaturamento, unidades, contratosSeed, TIPOS_CONTRATO,
            clienteDoCentro, projetosDoCliente, migrarVinculoCliente,
            ativosSeed, STATUS_ATIVO, nomeStatusAtivo, parametrosManutencao,
            empresas, empresaPor,

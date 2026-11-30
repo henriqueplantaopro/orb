@@ -5284,7 +5284,15 @@ ERP.store = (function () {
   }
 
   function coberturaFaturamento(competencia) {
-    const projetos = D.centros.filter(function (c) { return c.ativo && c.tipo === 'projeto'; });
+    const projetos = D.centros.filter(function (c) {
+      if (!c.ativo || c.tipo !== 'projeto') return false;
+      /* "Não tem faturamento" fica fora — salvo se houver nota no mês. */
+      if (D.temFaturamento(c)) return true;
+      return st.receber.some(function (r) {
+        return r.competencia === competencia && r.status !== 'cancelado' &&
+          ['nota', 'fatura', 'avulso'].indexOf(r.origem) > -1 && cobreCentro(r, c.id);
+      });
+    });
     return projetos.map(function (c) {
       /* Documento único do grupo conta em CADA projeto pela parte que
          lhe cabe no rateio — senão a especialidade principal aparecia
@@ -17121,6 +17129,23 @@ ERP.store = (function () {
     return { ok: true, desfeitas: desfeitas };
   }
 
+  /* MARCAÇÕES DO PROJETO (v205): "não tem produtividade" e "não tem
+     faturamento", direto da lista de projetos. */
+  function marcarProjeto(id, campo, valor) {
+    if (!pode('lancar')) return { erro: 'Seu perfil não altera o cadastro de projetos.' };
+    if (['sem_produtividade', 'sem_faturamento'].indexOf(campo) < 0) return { erro: 'Marcação desconhecida.' };
+    const c = D.centro(id);
+    if (!c || c.tipo !== 'projeto') return { erro: 'Projeto não encontrado.' };
+    const outro = campo === 'sem_produtividade' ? 'sem_faturamento' : 'sem_produtividade';
+    if (valor && c[outro]) {
+      return { erro: 'Um projeto sem produtividade E sem faturamento não tem o que fazer no sistema — inative-o.' };
+    }
+    c[campo] = !!valor;
+    logar('centro', c.id, valor ? 'marcou ' + campo.replace('_', ' ') : 'desmarcou ' + campo.replace('_', ' '),
+      c.curto || c.nome || '');
+    return { ok: true };
+  }
+
   /* QUEM DESFAZ A LIBERAÇÃO (v204). A liberação que nasceu sozinha
      junto com a autorização ("Confirmar valor e autorizar" já deixa
      pronto para o RPS) não foi um ato de quem libera: foi de quem
@@ -17447,6 +17472,9 @@ ERP.store = (function () {
         sem_previsao: !pv || (!pv.faturamento && !pv.confirmado_em && !pv.autorizado_em),
         estimado: (pv && pv.faturamento) ? null : (c.prev_faturamento || 0),
         prod: statusProdutividade(centro, competencia),
+        /* Projeto que não tem produtividade (marcação do cadastro ou
+           locação): a coluna diz "não tem" em vez de "previsto". */
+        sem_produtividade: !D.temRepasse(c),
         /* O setor vale a PARTE dele na nota do grupo — com a nota
            inteira em cada setor, o grupo somava a nota sete vezes. */
         valor: docs.length ? Math.round(docs.reduce(function (a, r) { return a + parteDoCentro(r, centro); }, 0) * 100) / 100
@@ -17501,6 +17529,10 @@ ERP.store = (function () {
     if (f.competencia) {
       D.centros.forEach(function (c) {
         if (c.tipo !== 'projeto' || c.ativo === false) return;
+        /* Projeto marcado "não tem faturamento" não é semeado: não há o
+           que lançar. Se tiver nota ou previsão no mês, entra pelo
+           movimento, como qualquer outro. */
+        if (!D.temFaturamento(c)) return;
         comps[c.id + '|' + f.competencia] = true;
       });
     }
@@ -17787,7 +17819,10 @@ ERP.store = (function () {
     const lotes = centrosProd.reduce(function (acc, id) {
       return acc.concat(fechamentosVivosDe(id, d.competencia)); }, []);
     const semProdutividade = !lotes.length;
-    if (semProdutividade && !d.confirmar_sem_produtividade) {
+    /* Projeto marcado "não tem produtividade" no cadastro: a falta de
+       fechamento é o normal dele, não há o que confirmar. */
+    const naoTemProd = centrosProd.every(function (id) { return !D.temRepasse(D.centro(id)); });
+    if (semProdutividade && !d.confirmar_sem_produtividade && !naoTemProd) {
       return { erro: 'Não há produtividade lançada para ' + (c.curto || '') + ' em ' +
         U.fComp(d.competencia) + '. Confirme que o valor vem de outra fonte (medição do órgão, ' +
         'contrato por disponibilidade) antes de seguir.',
@@ -22958,7 +22993,7 @@ ERP.store = (function () {
     autorizarFaturamento, liberarFaturamento, confirmarEAutorizarFaturamento,
     confirmarFaturamentoEspecialidades,
     statusProdutividade, NOME_STATUS_PROD, situacaoProdutividadeDe, NOME_SITUACAO_PROD, lancarComplementoFaturamento, statusFaturamento, NOME_STATUS_FAT, resultadoFaturamento,
-    editarEstimativaEsteira, desfazerEtapaFaturamento, podeDesfazerFaturamento, oQueDesfazer, esteiraFaturamento, inativosNaEsteira, etapaDaPrevisao, travaDeLiberacao, previsoes, previsaoDe, excluirPrevisao, realizadoDaPrevisao,
+    editarEstimativaEsteira, desfazerEtapaFaturamento, podeDesfazerFaturamento, marcarProjeto, oQueDesfazer, esteiraFaturamento, inativosNaEsteira, etapaDaPrevisao, travaDeLiberacao, previsoes, previsaoDe, excluirPrevisao, realizadoDaPrevisao,
     residuoPrevisao, marcarPrevisoes, marcarParcial, salvarPrevisaoDespesa, previsoesDespesa,
     excluirPrevisaoDespesa, replicarSerieDespesa, realizadoDespesa, residuoDespesa,
     parametros, salvarParametros, salvarUsuario, eventos,

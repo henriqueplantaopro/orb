@@ -2840,6 +2840,13 @@ ERP.produtividade = (function () {
      projeto) — quem fecha ajusta pro número real da medição. */
   function perguntarFaturamento(centro, comp, valorRepasse, lote, depois) {
     const c = D.centro(centro) || {};
+    /* v205: projeto marcado "não tem faturamento" (a coordenação que
+       se paga e não se cobra) não pergunta valor a faturar. */
+    if (!D.temFaturamento(c)) {
+      ERP.app.aviso((c.curto || c.nome || '') + ': projeto sem faturamento no cadastro — só o repasse foi lançado.', 'ok');
+      if (depois) depois();
+      return;
+    }
     /* Especialidade de grupo (GHC-HGB): o faturamento é negociado em
        valor GLOBAL com o hospital, não por especialidade. Lançar a
        produtividade da anestesia pergunta o valor do grupo inteiro. */

@@ -1384,6 +1384,10 @@ ERP.faturamento = (function () {
     const lotes = (grupo ? S.projetosDoGrupo(grupo) : [par[0]]).reduce(function (acc, id) {
       return acc.concat(S.fechamentosVivosDe(id, par[1])); }, []);
     const prod = lotes.reduce(function (t, x) { return t + (x.valor || 0); }, 0);
+    /* v205: projeto marcado "não tem produtividade" não pede a
+       confirmação de valor sem fechamento — é o normal dele. */
+    const naoTemProd = (grupo ? S.projetosDoGrupo(grupo) : [par[0]])
+      .every(function (id) { return !D.temRepasse(D.centro(id)); });
     /* TODAS as especialidades do grupo, não só as que lançaram
        produtividade no mês: a nota cobre o grupo inteiro, e uma
        especialidade fora da lista é uma que ninguém vai conseguir
@@ -1417,9 +1421,10 @@ ERP.faturamento = (function () {
           U.esc(nomeGrupo) + (nomeGrupo !== grupo ? ' <span class="sub">(' + U.esc(grupo) + ')</span>' : '') +
           '</span></div>' : '') +
         '<div class="resumo-linha"><span>Produtividade lançada</span><span class="v' +
-          (lotes.length ? '' : ' erro') + '">' +
-          (lotes.length ? U.brl(prod) + ' em ' + lotes.length + ' fechamento(s)' : 'nenhuma') + '</span></div>' +
-        (lotes.length ? ''
+          (lotes.length || naoTemProd ? '' : ' erro') + '">' +
+          (lotes.length ? U.brl(prod) + ' em ' + lotes.length + ' fechamento(s)'
+            : naoTemProd ? 'não tem — projeto só fatura (cadastro)' : 'nenhuma') + '</span></div>' +
+        (lotes.length || naoTemProd ? ''
           : '<div class="aviso-linha erro">Não há produtividade lançada para este projeto nesta ' +
             'competência. Se o valor vem de medição do órgão ou de contrato por disponibilidade, marque ' +
             'abaixo; se o fechamento ainda não foi lançado, lance antes.</div>' +

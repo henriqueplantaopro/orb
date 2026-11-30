@@ -153,12 +153,16 @@ ERP.previsoes = (function () {
         /* Projeto que faz parte de um grupo de faturamento não tem
            previsão própria: o valor é do grupo, digitado uma vez na
            linha dele e rateado aqui. */
-        (false
-          ? '<td class="num sub">' + U.num(pv.faturamento) + '<div class="sub">rateio do grupo</div></td>'
+        (!D.temFaturamento(c) && !pv.faturamento
+          /* O campo oculto mantém o projeto "na tela" para salvar a
+             previsão de produtividade dele (v205). */
+          ? '<td><input type="hidden" data-pv-fat="' + c.id + '" value="0">' +
+            '<span class="sub">não tem faturamento (cadastro)</span></td>'
           : '<td><input class="num" data-pv-fat="' + c.id + '" inputmode="decimal" value="' +
             U.num(pv.faturamento) + '"></td>') +
         '<td>' + (!D.temRepasse(c)
-          ? '<span class="sub">' + (D.TIPOS_SERVICO[c.tipo_servico] || 'sem repasse') + ' — sem repasse</span>'
+          ? '<span class="sub">' + (c.sem_produtividade ? 'não tem produtividade (cadastro)'
+              : (D.TIPOS_SERVICO[c.tipo_servico] || 'sem repasse') + ' — sem repasse') + '</span>'
           : '<input class="num" data-pv-prod="' + c.id + '" inputmode="decimal" value="' +
             U.num(pv.produtividade) + '">') + '</td>' +
         /* Só quatro colunas, por decisão da operação: projeto, previsão
