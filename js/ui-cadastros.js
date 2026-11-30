@@ -583,7 +583,11 @@ ERP.cadastros = (function () {
          valor errado, pior que nome cortado. */
       '<th class="num" style="width:10.3%" title="Faturamento previsto">Fat. previsto</th>' +
       '<th class="num" style="width:10.3%" title="Repasse previsto">Repasse prev.</th>' +
-      '<th style="width:6.1%">Situação</th><th style="width:5.3%"></th></tr></thead><tbody>' +
+      /* v205: no lugar da coluna "Situação" (o inativo já aparece em
+         cinza e com a etiqueta embaixo do nome), as duas marcações que
+         dizem o que o projeto NÃO tem — clicáveis direto na lista. */
+      '<th style="width:6.1%" title="Marque o que o projeto NÃO tem: produtividade (só fatura) ou faturamento (só paga)">Não tem</th>' +
+      '<th style="width:5.3%"></th></tr></thead><tbody>' +
       lista.map(function (c) {
         let cab = '';
         const cli = nomeCliente(c) || '— sem cliente vinculado —';
@@ -604,7 +608,8 @@ ERP.cadastros = (function () {
             (c.unidade ? ' · ' + c.unidade : '')) + '">' + U.esc(c.curto || c.nome) +
             '<div class="sub">' + U.esc(c.codigo || '') +
             (c.codigo_hospital ? ' · ' + U.esc(c.codigo_hospital) : '') +
-            (c.unidade ? ' · ' + U.esc(c.unidade) : '') + '</div></td>' +
+            (c.unidade ? ' · ' + U.esc(c.unidade) : '') +
+            (c.ativo ? '' : ' <span class="badge b-cancelado">inativo</span>') + '</div></td>' +
           /* Sem empresa definida o projeto cai na matriz por padrão, e
              isso precisa ficar visível: é conferência de cadastro, não
              um dado que o sistema possa adivinhar. */
@@ -620,10 +625,16 @@ ERP.cadastros = (function () {
           '<td class="num">' + (c.retencao_pct ? U.num(c.retencao_pct) + '%' : '—') + '</td>' +
           '<td class="num">' + (c.prev_faturamento ? U.brl(c.prev_faturamento) : '—') + '</td>' +
           '<td class="num">' + (c.prev_repasse ? U.brl(c.prev_repasse) : '—') + '</td>' +
-          '<td>' + (c.ativo ? '<span class="badge b-aprovado">ativo</span>'
-                            : '<span class="badge b-cancelado">inativo</span>') + '</td>' +
+          '<td class="pj-naotem">' +
+            '<label title="Não tem produtividade: só fatura"><input type="checkbox" data-pj-sem="sem_produtividade|' + c.id + '"' +
+              (c.sem_produtividade ? ' checked' : '') + '> prod.</label>' +
+            '<label title="Não tem faturamento: só paga (ex.: coordenação)"><input type="checkbox" data-pj-sem="sem_faturamento|' + c.id + '"' +
+              (c.sem_faturamento ? ' checked' : '') + '> fat.</label></td>' +
           '<td class="acoes"><button class="btn-sm" data-proj="' + c.id + '">Editar</button></td></tr>';
       }).join('') + '</tbody></table></div>' +
+      '<div class="ajuda">"Não tem": marque <b>prod.</b> no projeto que só fatura (sem produtividade a lançar) e ' +
+      '<b>fat.</b> no que só paga — por exemplo a coordenação que se paga e não se fatura. Projeto sem faturamento ' +
+      'sai da esteira e dos alertas de faturamento; sem produtividade, sai da cobertura e dos alertas de produtividade.</div>' +
       '<div class="ajuda">Prazo em dias a partir do fim da competência. A retenção do projeto tem ' +
       'prioridade sobre o cadastro do cliente e sobre o que vem na NF. As previsões preenchem a tela ' +
       'de Previsões de qualquer mês. Projeto com movimento não pode ser excluído — inative.</div>';
@@ -671,6 +682,7 @@ ERP.cadastros = (function () {
     const r = {};
     CAMPOS_PROJETO.forEach(function (k) { if (U.el(k)) r[k] = U.val(k); });
     r.__itens_locacao = lerItensLocacao();
+    r.__sem = { 'pj-sem-prod': !!(U.el('pj-sem-prod') || {}).checked, 'pj-sem-fat': !!(U.el('pj-sem-fat') || {}).checked };
     return r;
   }
 
@@ -831,6 +843,12 @@ ERP.cadastros = (function () {
           '<input id="pj-prevfat" class="num" inputmode="decimal" value="' + U.num(c ? (c.prev_faturamento || 0) : 0) + '"></div>' +
         '<div><label>Repasse de produtividade estimado</label>' +
           '<input id="pj-prevrep" class="num" inputmode="decimal" value="' + U.num(c ? (c.prev_repasse || 0) : 0) + '"></div></div>' +
+        '<label style="display:flex;gap:7px;align-items:center;margin-top:10px;font-weight:400">' +
+          '<input type="checkbox" id="pj-sem-prod" style="width:auto"' + (c && c.sem_produtividade ? ' checked' : '') + '>' +
+          ' não tem produtividade <span class="sub">— só fatura</span></label>' +
+        '<label style="display:flex;gap:7px;align-items:center;margin-top:4px;font-weight:400">' +
+          '<input type="checkbox" id="pj-sem-fat" style="width:auto"' + (c && c.sem_faturamento ? ' checked' : '') + '>' +
+          ' não tem faturamento <span class="sub">— só paga (ex.: coordenação)</span></label>' +
         (c ? '<label style="display:flex;gap:7px;align-items:center;margin-top:10px;font-weight:400">' +
              '<input type="checkbox" id="pj-ativo" style="width:auto"' + (c.ativo ? ' checked' : '') + '> ativo</label>' : ''),
       aposAbrir: function () {
@@ -881,6 +899,9 @@ ERP.cadastros = (function () {
             'cadastre-o primeiro — pode ser com o nome do próprio projeto.', 'erro');
         }
         const ts = U.val('pj-tiposerv');
+        if (U.el('pj-sem-prod').checked && U.el('pj-sem-fat').checked) {
+          return ERP.app.aviso('Um projeto sem produtividade E sem faturamento não tem o que fazer no sistema — inative-o.', 'erro');
+        }
         const dados = {
           nome: nome, curto: U.val('pj-curto') || nome.slice(0, 24),
           unidade: U.val('pj-uni'), codigo: U.val('pj-cod'), tipo: 'projeto',
@@ -893,7 +914,9 @@ ERP.cadastros = (function () {
           prev_repasse: ts === 'medico' ? U.parseValor(U.val('pj-prevrep')) : 0,
           impostos: {}, aliases: U.val('pj-alias').split(',').map(function (s) { return s.trim(); })
             .filter(function (s) { return s.length; }),
-          itens_locacao: ts === 'locacao' ? lerItensLocacao() : []
+          itens_locacao: ts === 'locacao' ? lerItensLocacao() : [],
+          sem_produtividade: U.el('pj-sem-prod').checked,
+          sem_faturamento: U.el('pj-sem-fat').checked
         };
         IMP.forEach(function (i) {
           const v = U.parseValor(U.val('pj-' + i[0]));
@@ -920,7 +943,8 @@ ERP.cadastros = (function () {
     U.el('pj-tiposerv').addEventListener('change', function () {
       U.el('pj-loc-bloco').style.display = this.value === 'locacao' ? 'block' : 'none';
     });
-    if (rascunho) Object.keys(rascunho).forEach(function (k) { if (k !== '__itens_locacao' && U.el(k)) U.setVal(k, rascunho[k]); });
+    if (rascunho) Object.keys(rascunho).forEach(function (k) { if (k.slice(0, 2) !== '__' && U.el(k)) U.setVal(k, rascunho[k]); });
+    if (rascunho && rascunho.__sem) Object.keys(rascunho.__sem).forEach(function (k) { if (U.el(k)) U.el(k).checked = rascunho.__sem[k]; });
     /* Cadastrar o cliente na hora: guarda o que já foi digitado, abre o
        formulário de cliente e reabre este com o cliente novo escolhido. */
     U.el('pj-novo-cliente').addEventListener('click', function () {
@@ -1719,6 +1743,14 @@ ERP.cadastros = (function () {
     });
     box.querySelectorAll('[data-cli]').forEach(function (b) {
       b.addEventListener('click', function () { editarCliente(this.dataset.cli); });
+    });
+    box.querySelectorAll('[data-pj-sem]').forEach(function (chk) {
+      chk.addEventListener('change', function () {
+        const p = this.dataset.pjSem.split('|');
+        const r = S.marcarProjeto(p[1], p[0], this.checked);
+        if (r.erro) { this.checked = !this.checked; return ERP.app.aviso(r.erro, 'erro'); }
+        ERP.app.atualizarContadores();
+      });
     });
     box.querySelectorAll('[data-sel]').forEach(function (chk) {
       chk.addEventListener('change', function () {

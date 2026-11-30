@@ -10147,7 +10147,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      projetos, inclusive dos que repassam. Cópia de valor derivado
      envelhece; a decisão passa a sair da origem. */
   verificar('v112 — existe um só lugar que decide se o projeto tem repasse',
-    /const temRepasse = c => !!c && \(c\.tipo_servico/.test(dd) &&
+    /const temRepasse = c => !!c && (c\.sem_produtividade !== true && )?\(c\.tipo_servico/.test(dd) &&
     /c\.tipo_servico === 'medico'/.test(dd), '');
   verificar('v112 — e o registro antigo, sem tipo de serviço, ainda cai no campo guardado',
     /: c\.produtividade !== false\)/.test(dd), '');
@@ -12666,6 +12666,15 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v202 — exportador monta várias abas num arquivo', /function xlsxAbas/.test(ex), '');
   const m = sandbox.window.ERP.store.movimentacaoBancaria({ de: '2000-01-01', ate: '2099-12-31' });
   verificar('v202 — cada linha da movimentação traz as linhas do relatório de caixa', m.every(function (c) { return c.linhas.every(function (l) { return Array.isArray(l.rel); }); }), '');
+})();
+
+/* ── v205 — "não tem produtividade" / "não tem faturamento" no projeto ── */
+(function () {
+  const D2 = sandbox.window.ERP.dados;
+  verificar('v205 — dados expõe temFaturamento', typeof D2.temFaturamento === 'function', '');
+  verificar('v205 — marcação explícita tira o repasse mesmo de serviço médico',
+    D2.temRepasse({ tipo_servico: 'medico', sem_produtividade: true }) === false && D2.temRepasse({ tipo_servico: 'medico' }) === true, '');
+  verificar('v205 — store marca o projeto', typeof sandbox.window.ERP.store.marcarProjeto === 'function', '');
 })();
 
 concluir();
