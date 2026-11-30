@@ -162,6 +162,8 @@ ERP.receber = (function () {
             '<button class="btn-sm" data-vinc-troca="' + v.nota.id + '" ' +
               'title="a sugestão não é esta previsão — escolher outra">Trocar previsão</button>' +
             '<button class="btn-sm btn-cancelar" data-vinc-nao="' + v.previsto.id + '">Não tem relação</button>' +
+            (S.pode('cancelar') ? '<button class="btn-sm btn-cancelar" data-vinc-canc="' + v.nota.id + '" ' +
+              'title="a nota foi cancelada na prefeitura: tira o lançamento">NF cancelada</button>' : '') +
           '</td></tr>' +
           ((!mesmoProjeto || !mesmaComp)
             ? '<tr><td colspan="6" class="sub erro" style="padding-top:0">' +
@@ -170,6 +172,34 @@ ERP.receber = (function () {
               'Confira antes de aceitar — ou use <b>Trocar previsão</b>.</td></tr>'
             : '');
       }).join('') + '</tbody></table></div>';
+  }
+
+  /* CANCELAR UM DOCUMENTO (NF ou fatura). Uma janela só, chamada da
+     lista do contas a receber, do painel de vínculos e da esteira do
+     faturamento (v206): o XML de uma nota que depois foi cancelada na
+     prefeitura ficava esperando vínculo, sem porta de saída ali. */
+  function cancelarDocumento(id, depois, motivoSugerido) {
+    const doc = S.st.receber.find(function (x) { return x.id === id; }) || {};
+    ERP.app.modal({
+      titulo: 'Cancelar ' + (doc.origem === 'fatura' ? 'fatura ' : 'NF ') + U.esc(doc.numero || ''),
+      fecharTxt: 'Voltar',
+      corpo: '<div class="resumo-linha"><span>Cliente</span><span class="v">' + U.esc(doc.cliente_nome || '') + '</span></div>' +
+        '<div class="resumo-linha"><span>Projeto · competência</span><span class="v">' +
+          U.esc((D.centro(doc.centro) || {}).curto || '—') + ' · ' + U.fComp(doc.competencia) + '</span></div>' +
+        '<div class="resumo-linha"><span>Valor</span><span class="v">' + U.brl(doc.valor_bruto || 0) + '</span></div>' +
+        '<div class="ajuda">O lançamento sai das somas e do contas a receber. A previsão que este documento ' +
+          'substituiu volta a valer, e a competência fica livre pra emitir outro documento.</div>' +
+        '<label for="rc-cm">Motivo *</label><input id="rc-cm" value="' + U.esc(motivoSugerido || '') +
+          '" placeholder="ex.: NF cancelada na prefeitura">',
+      acoes: [{ txt: 'Cancelar documento', cls: 'btn-cancelar', fn: function () {
+        const r2 = S.cancelarReceber(id, U.val('rc-cm'));
+        if (r2.erro) return ERP.app.aviso(r2.erro, 'erro');
+        ERP.app.fecharModal();
+        ERP.app.atualizarContadores();
+        if (depois) depois();
+        ERP.app.aviso('Documento cancelado. A previsão do projeto voltou a valer.', 'ok');
+      } }]
+    });
   }
 
   /* ESCOLHER OUTRA PREVISÃO. Até aqui só dava para aceitar ou
@@ -241,6 +271,9 @@ ERP.receber = (function () {
       'Vínculo recusado. A previsão continua valendo inteira.');
     box.querySelectorAll('[data-vinc-troca]').forEach(function (b) {
       b.addEventListener('click', function () { trocarPrevisao(this.dataset.vincTroca); });
+    });
+    box.querySelectorAll('[data-vinc-canc]').forEach(function (b) {
+      b.addEventListener('click', function () { cancelarDocumento(this.dataset.vincCanc, render, 'NF cancelada na prefeitura'); });
     });
   }
 
@@ -367,27 +400,7 @@ ERP.receber = (function () {
       }).join('') + '</tbody></table>';
 
     U.el('rc-saida').querySelectorAll('[data-cancelar-rec]').forEach(function (b) {
-      b.addEventListener('click', function () {
-        const id = this.dataset.cancelarRec;
-        const doc = S.contasReceber().find(function (x) { return x.id === id; }) || {};
-        ERP.app.modal({
-          titulo: 'Cancelar ' + (doc.origem === 'fatura' ? 'fatura ' : 'NF ') + U.esc(doc.numero || ''),
-          fecharTxt: 'Voltar',
-          corpo: '<div class="resumo-linha"><span>Cliente</span><span class="v">' + U.esc(doc.cliente_nome || '') + '</span></div>' +
-            '<div class="resumo-linha"><span>Valor</span><span class="v">' + U.brl(doc.valor_bruto || 0) + '</span></div>' +
-            '<div class="ajuda">A previsão que este documento substituiu volta a valer, e a competência ' +
-              'fica livre pra emitir outro documento.</div>' +
-            '<label>Motivo *</label><input id="rc-cm" placeholder="ex.: emitida com valor errado">',
-          acoes: [{ txt: 'Cancelar documento', cls: 'btn-cancelar', fn: function () {
-            const r2 = S.cancelarReceber(id, U.val('rc-cm'));
-            if (r2.erro) return ERP.app.aviso(r2.erro, 'erro');
-            ERP.app.fecharModal();
-            ERP.app.atualizarContadores();
-            render();
-            ERP.app.aviso('Documento cancelado. A previsão do projeto voltou a valer.', 'ok');
-          } }]
-        });
-      });
+      b.addEventListener('click', function () { cancelarDocumento(this.dataset.cancelarRec, render); });
     });
     U.el('rc-saida').querySelectorAll('[data-dobro-rec]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -469,5 +482,5 @@ ERP.receber = (function () {
     render();
   }
 
-  return { montar: montar, render: render, abrirAba: abrirAba };
+  return { montar: montar, render: render, abrirAba: abrirAba, cancelarDocumento: cancelarDocumento };
 })();

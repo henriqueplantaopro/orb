@@ -12677,4 +12677,12 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v205 — store marca o projeto', typeof sandbox.window.ERP.store.marcarProjeto === 'function', '');
 })();
 
+/* ── v206 — pagamento à vista fora do título; NF cancelada ── */
+(function () {
+  const up = require('fs').readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  verificar('v206 — o "Pagamento à vista" da aba Financeiro sai do título', /function descontarAVista/.test(up) && /vista: col\('pagamento'\)/.test(up), '');
+  const ur = require('fs').readFileSync(__dirname + '/js/ui-receber.js', 'utf8');
+  verificar('v206 — contas a receber expõe a janela de cancelar documento', /cancelarDocumento: cancelarDocumento/.test(ur) && /data-vinc-canc/.test(ur), '');
+})();
+
 concluir();

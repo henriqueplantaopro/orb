@@ -1664,6 +1664,36 @@ ERP.faturamento = (function () {
      entra no lugar. A janela mostra qual nota sai, e pergunta de
      onde vem a que entra — do portal (já emitida fora) ou de um RPS
      novo gerado pelo sistema. */
+  /* NF CANCELADA NA PREFEITURA (v206). Se o faturamento tem mais de
+     uma nota, pergunta qual; depois é o mesmo cancelamento do contas
+     a receber (motivo obrigatório, previsão volta a valer). */
+  function nfCancelada(ref) {
+    const par = String(ref).split('|');
+    const d = S.dossieFaturamento(par[0], par[1]);
+    if (ERP.app.erroDoRetorno(d)) return;
+    const docs = d.documentos || [];
+    if (!docs.length) return ERP.app.aviso('Não há nota lançada neste faturamento.', 'erro');
+    const depois = function () { render(); };
+    if (docs.length === 1) return ERP.receber.cancelarDocumento(docs[0].id, depois, 'NF cancelada na prefeitura');
+    ERP.app.modal({
+      titulo: 'Qual NF foi cancelada?',
+      corpo: '<div class="ajuda">Este faturamento tem ' + docs.length + ' notas. Escolha a que foi cancelada.</div>' +
+        docs.map(function (x) {
+          return '<div class="resumo-linha"><span>NF ' + U.esc(x.numero || '—') + (x.serie ? '/' + U.esc(x.serie) : '') +
+            ' · ' + U.fData(x.emissao) + ' · ' + U.brl(x.valor) + '</span><span class="v">' +
+            '<button class="btn-sm btn-cancelar" data-nfc-doc="' + x.id + '">Esta</button></span></div>';
+        }).join(''),
+      aoAbrir: function () {
+        document.querySelectorAll('[data-nfc-doc]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            const id = this.dataset.nfcDoc; ERP.app.fecharModal();
+            ERP.receber.cancelarDocumento(id, depois, 'NF cancelada na prefeitura');
+          });
+        });
+      }
+    });
+  }
+
   function substituirNF(ref) {
     const par = String(ref).split('|');
     const d = S.dossieFaturamento(par[0], par[1]);
@@ -2942,7 +2972,12 @@ ERP.faturamento = (function () {
           : '') +
         (S.pode('faturar') && S.pode('cancelar')
           ? ' <button class="btn-sm" data-est-sub="' + ref + '" ' +
-            'title="cancelar esta NF e emitir outra no lugar">Substituir NF</button>' : '');
+            'title="cancelar esta NF e emitir outra no lugar">Substituir NF</button>' : '') +
+        /* v206: NF cancelada na prefeitura, sem outra no lugar — tira o
+           lançamento e o faturamento volta à etapa anterior. */
+        (S.pode('cancelar')
+          ? ' <button class="btn-sm btn-cancelar" data-est-nfcanc="' + ref + '" ' +
+            'title="a NF foi cancelada: tira o lançamento (o faturamento volta para emitir de novo)">NF cancelada</button>' : '');
     }
     return rever + doc;
   }
@@ -2957,6 +2992,9 @@ ERP.faturamento = (function () {
     });
     box.querySelectorAll('[data-est-sub]').forEach(function (b) {
       b.addEventListener('click', function () { substituirNF(this.dataset.estSub); });
+    });
+    box.querySelectorAll('[data-est-nfcanc]').forEach(function (b) {
+      b.addEventListener('click', function () { nfCancelada(this.dataset.estNfcanc); });
     });
     box.querySelectorAll('[data-est-dup]').forEach(function (b) {
       b.addEventListener('click', function () { notaEmDobro(this.dataset.estDup); });

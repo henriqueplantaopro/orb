@@ -2182,6 +2182,8 @@ ERP.produtividade = (function () {
         nome: col('profissional'), razao: col('razão'), crm: col('crm'),
         doc: col('documento'), tipo: col('tipo'),
         val: col('valor') > -1 ? col('valor') : col('total da produtividade'),
+        /* v206: "Pagamento à vista" (já pago) e "Resto à pagar". */
+        vista: col('pagamento'), resto: col('resto'),
         obs: col('observa'),
         pix: cab.findIndex(function (v) { return v.toLowerCase().indexOf('pix') > -1; })
       };
@@ -2191,6 +2193,7 @@ ERP.produtividade = (function () {
     };
     /* Fora do `if`: o total é usado lá embaixo, depois do bloco. */
     let totalFinanceiro = 0;
+    let temVista = false;
     if (cabFin >= 0) {
       let m = mapaFin(fin[cabFin]);
       for (let i = cabFin + 1; i < fin.length; i++) {
@@ -2248,6 +2251,13 @@ ERP.produtividade = (function () {
             nomeLimpo === 'COORDENACAO' || nomeLimpo === 'SUBTOTAL') continue;
         const obsLinha = m.obs > -1 ? txt(fin[i][m.obs]) : '';
         const valLinha = m.val > -1 ? valorNum(fin[i][m.val]) : 0;
+        /* ── PAGAMENTO À VISTA JÁ FEITO NÃO SE PAGA DE NOVO (v206) ──
+           A aba traz Valor da produtividade, Pagamento à vista e Resto
+           à pagar. O à vista JÁ SAIU; lançar a produtividade cheia
+           pagaria duas vezes. O que entra no contas a pagar é o resto.
+           Quando a coluna Resto vem vazia, é produtividade − à vista. */
+        const vistaLinha = m.vista > -1 ? Math.max(0, valorNum(fin[i][m.vista]) || 0) : 0;
+        if (vistaLinha > 0) temVista = true;
         /* ── MESMO MÉDICO EM DOIS BLOCOS SOMA, NÃO SOBRESCREVE ──
 
            A Carolina recebe nos dois: R$ 18.000,00 de plantões e
@@ -2259,6 +2269,7 @@ ERP.produtividade = (function () {
         const ja = pagto[chaveNome(nome)];
         if (ja) {
           ja.valor = Math.round((ja.valor + valLinha) * 100) / 100;
+          ja.vista = Math.round(((ja.vista || 0) + vistaLinha) * 100) / 100;
           if (!ja.observacao) ja.observacao = obsLinha;
           continue;
         }
@@ -2276,7 +2287,8 @@ ERP.produtividade = (function () {
           documento: m.doc > -1 ? txt(fin[i][m.doc]) : '',
           tipo_chave: m.tipo > -1 ? txt(fin[i][m.tipo]) : '',
           pix: m.pix > -1 ? txt(fin[i][m.pix]) : '',
-          valor: valLinha
+          valor: valLinha,
+          vista: vistaLinha
         };
       }
     }
@@ -2300,14 +2312,34 @@ ERP.produtividade = (function () {
     if (totalFinanceiro > 0) totalArquivo = totalFinanceiro;
     else totalArquivo = totalDosRodapes(totaisImpressos, soma);
 
+    /* À vista: o que se lança é a produtividade menos o que já foi
+       pago. As conferências passam a comparar o RESTO: o total do
+       rodapé da aba Financeiro, nesses arquivos, é o "Resto à pagar"
+       (e, se for a produtividade cheia, desconta-se o à vista). */
+    const vista = {};
+    let vistaTotal = 0;
+    if (temVista) {
+      Object.keys(pagto).forEach(function (k) {
+        if (!(pagto[k].vista > 0)) return;
+        vista[k] = pagto[k].vista;
+        vistaTotal = Math.round((vistaTotal + pagto[k].vista) * 100) / 100;
+      });
+    }
+    const somaProd = soma;
+    const somaLancar = Math.round((soma - vistaTotal) * 100) / 100;
+    if (vistaTotal > 0 && totalArquivo > 0 && Math.abs(totalArquivo - soma) < 0.01) {
+      totalArquivo = Math.round((totalArquivo - vistaTotal) * 100) / 100;
+    }
+
     return {
       arquivo: arquivo, projeto: projeto, unidade: unidade, periodo: periodo, competencia: competencia,
       linhas: linhas, medicos: medicos, pagto: pagto,
+      vista: vista, vista_total: vistaTotal, soma_produtividade: somaProd,
       /* Quais abas entraram — a tela mostra, e sem isso uma aba
          inteira some do fechamento sem ninguém notar. */
       abasPlantoes: abas.abasPlantoes || [],
       periodo_ausente: periodoAusente,
-      soma: soma, somaFin: somaFin, totalArquivo: totalArquivo
+      soma: somaLancar, somaFin: Math.round((somaFin - vistaTotal) * 100) / 100, totalArquivo: totalArquivo
     };
   }
 
@@ -2351,7 +2383,7 @@ ERP.produtividade = (function () {
       m.minutos += l.minutos;
       m.valor = Math.round((m.valor + l.valor) * 100) / 100;
     });
-    return Object.keys(mapa).map(function (k) { return mapa[k]; })
+    const lista = Object.keys(mapa).map(function (k) { return mapa[k]; })
       .sort(function (a, b) {
         /* O mesmo médico sai junto, plantão primeiro — ler a lista
            com as duas linhas lado a lado é o que deixa claro que
@@ -2359,6 +2391,43 @@ ERP.produtividade = (function () {
         const n = a.medico.localeCompare(b.medico);
         return n !== 0 ? n : (a.classe === 'coordenacao' ? 1 : -1);
       });
+    return descontarAVista(L, lista).lancar;
+  }
+
+  /* ── O QUE JÁ FOI PAGO À VISTA SAI DO TÍTULO (v206) ──────
+     Desconta, médico a médico, o "Pagamento à vista" da aba
+     Financeiro: primeiro do título de plantões, o que sobrar do de
+     coordenação. O desconto fica na composição como uma linha
+     negativa ("Pagamento à vista — já pago"), para quem abrir o
+     título ver de onde saiu o valor. Quem recebeu tudo à vista não
+     gera título — aparece numa lista à parte na tela. */
+  function descontarAVista(L, lista) {
+    const vista = L.vista || {};
+    const resto = {};
+    Object.keys(vista).forEach(function (k) { resto[k] = vista[k]; });
+    const quitados = [];
+    const lancar = [];
+    lista.forEach(function (m) {
+      const k = chaveNome(m.medico);
+      const falta = resto[k] || 0;
+      if (falta > 0.004) {
+        const tira = Math.min(falta, m.valor);
+        resto[k] = Math.round((falta - tira) * 100) / 100;
+        m.valor_produtividade = m.valor;
+        m.vista = tira;
+        m.valor = Math.round((m.valor - tira) * 100) / 100;
+        m.itens = m.itens.concat([{ setor: 'Pagamento à vista', tipo: 'já pago — fora deste título', qtd: 0, minutos: 0,
+          valor: -tira, unidade: m.itens.length ? m.itens[0].unidade : 'plantao', ajuste: true, a_vista: true,
+          chave: m.medico + '||Pagamento à vista||' + m.classe }]);
+        if (!(m.valor > 0.004)) { quitados.push(m); return; }
+      }
+      lancar.push(m);
+    });
+    /* À vista de quem não está nas abas de plantão: não há de onde
+       descontar — a tela avisa. */
+    const semDestino = Object.keys(resto).filter(function (k) { return resto[k] > 0.004; })
+      .map(function (k) { return { chave: k, valor: resto[k] }; });
+    return { lancar: lancar, quitados: quitados, sem_destino: semDestino };
   }
 
   /* ── DADOS BANCÁRIOS A MÃO ──────────────────────────────
@@ -2570,7 +2639,9 @@ ERP.produtividade = (function () {
          que se lança é UM número; os outros dois só dizem se batem,
          e o valor deles aparece só quando não batem. */
       '<div class="pr-confere" id="pr-totais">' +
-        '<span>Total a lançar <b>' + U.brl(L.soma) + '</b></span>' +
+        '<span>Total a lançar <b>' + U.brl(L.soma) + '</b>' +
+          (L.vista_total > 0 ? ' <span class="sub">(produtividade ' + U.brl(L.soma_produtividade) +
+            ' − pagamento à vista ' + U.brl(L.vista_total) + ')</span>' : '') + '</span>' +
         '<span>Aba Financeiro ' + (divergeFin
           ? '<b class="erro">' + U.brl(L.somaFin) + ' — diferença ' + U.brl(L.somaFin - L.soma) + '</b>'
           : '<b class="ok-conf">confere ✓</b>') + '</span>' +
@@ -2586,6 +2657,20 @@ ERP.produtividade = (function () {
           (proc ? L.qtd_procedimentos + ' ' + voc.sing + '(s) de ' + L.linhas.length + ' tipo(s)'
                 : L.linhas.length + ' linha(s) de setor/tipo') + '</span>' +
       '</div>' +
+      /* v206: o que já foi pago à vista, e quem fica de fora por isso. */
+      (L.vista_total > 0 ? (function () {
+        const d = descontarAVista(L, (function () { const x = L.vista; L.vista = {}; const l = porMedico(L); L.vista = x; return l; })());
+        return '<div class="aviso" style="margin:10px 0" id="pr-vista"><b>Pagamento à vista já feito: ' + U.brl(L.vista_total) +
+          '.</b> A aba Financeiro traz o que já foi pago à vista; esse valor sai do título de cada médico ' +
+          '(fica na composição como "Pagamento à vista — já pago") e só o resto à pagar é lançado.' +
+          (d.quitados.length ? '<div style="margin-top:4px">Recebeu tudo à vista — <b>não gera título</b>: ' +
+            d.quitados.map(function (m) { return U.esc(m.medico) + ' (' + U.brl(m.vista) + ')'; }).join(', ') + '.</div>' : '') +
+          (d.sem_destino.length ? '<div class="erro" style="margin-top:4px">Pagamento à vista de quem não está nas abas de ' +
+            'plantão (não há de onde descontar): ' + d.sem_destino.map(function (x) {
+              return U.esc((L.medicos[x.chave] || {}).nome || x.chave) + ' (' + U.brl(x.valor) + ')'; }).join(', ') +
+            '. Confira o nome na aba Financeiro.</div>' : '') +
+          '</div>';
+      })() : '') +
       (alvoImport && L.competencia && L.competencia !== alvoImport.comp
         ? '<div class="aviso" style="margin:10px 0" id="pr-alvo-mes">O arquivo é de <b>' + U.fComp(L.competencia) +
           '</b>, e na Cobertura você clicou em ' + U.fComp(alvoImport.comp) + '. Vale o mês do arquivo — confira ' +
