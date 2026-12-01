@@ -1180,7 +1180,8 @@ ERP.faturamento = (function () {
         '<th class="num col-parado">Parado</th><th class="col-acoes"></th></tr></thead><tbody>' +
         (lista.length ? lista.map(function (l) {
           const atrasado = l.etapa !== 'faturado' && l.dias > 15;
-          return '<tr' + (l.inativo ? ' class="cancelada"' : atrasado ? ' class="atrasada"' : '') + '>' +
+          return '<tr' + (l.inativo ? ' class="cancelada"' : atrasado ? ' class="atrasada"' : '') +
+            (l.eh_grupo ? ' data-abre-linha="' + U.esc(l.grupo + '|' + l.competencia) + '"' : '') + '>' +
             /* UMA LINHA DE APOIO, não duas. O emitente nasceu na v141
                numa linha própria embaixo do nome, e com isso TODA
                linha da esteira passou a ocupar três alturas de
@@ -1213,7 +1214,8 @@ ERP.faturamento = (function () {
                    linha passou a ser o do cliente, e dois grupos do
                    mesmo cliente ficariam indistinguíveis sem ele. */
                 l.eh_grupo
-                  ? '<span title="nota única do grupo — o valor é a soma dos setores' +
+                  ? '<span title="nota única do grupo — ' + (l.valor_global ? 'um valor global para o grupo todo'
+                      : 'o valor é a soma dos setores') +
                     (l.especialidades.length < (l.total_especialidades || 0)
                       ? ' · ' + l.especialidades.length + ' com lançamento no mês' : '') + '">' +
                     U.esc(l.projeto.rotulo_grupo || '') + ' · nota única · ' +
@@ -1261,7 +1263,10 @@ ERP.faturamento = (function () {
                  miúda, "global do grupo". O valor do grupo é a SOMA
                  dos setores: aqui ele só se lê, e cada setor se
                  digita na sua própria linha (botão ▸). */
-              (l.eh_grupo
+              (l.eh_grupo && l.valor_global && podeEditarEstimativa() && !l.confirmado_em && l.etapa !== 'faturado'
+                ? '<input class="num est-inline" data-est-glob="' + U.esc(l.grupo + '|' + l.competencia) +
+                    '" inputmode="decimal" value="' + U.num(l.valor || 0) + '" title="valor global do grupo — Enter para salvar">'
+                : l.eh_grupo
                 ? '<b>' + U.brl(l.valor) + '</b>'
                 : (podeEditarEstimativa() && !l.confirmado_em && l.etapa !== 'faturado'
                     ? '<input class="num est-inline" data-est-val="' + U.esc(l.centro + '|' + l.competencia) +
@@ -1269,8 +1274,8 @@ ERP.faturamento = (function () {
                         'title="estimativa — Enter para salvar">'
                     : U.brl(l.valor))) +
               (l.eh_grupo
-                ? '<div class="sub">soma de ' + (l.total_especialidades || l.especialidades.length) +
-                  ' setores</div>'
+                ? '<div class="sub">' + (l.valor_global ? 'valor global · ' : 'soma de ') +
+                  (l.total_especialidades || l.especialidades.length) + ' setores</div>'
                 : '') +
               (l.documentos.length ? '<div class="sub">' + U.esc(l.documentos.join(', ')) + '</div>' : '') +
               /* O MESMO NÚMERO DUAS VEZES é a mesma nota lançada em
@@ -1314,14 +1319,17 @@ ERP.faturamento = (function () {
                     '<td class="col-cliente"></td><td class="col-cnpj"></td>' +
                     '<td class="mono sub">' + U.fComp(e.competencia) + '</td>' +
                     '<td class="num">' +
-                      (podeEditarEstimativa() && !e.confirmado_em && e.etapa !== 'faturado'
+                      /* v211: no grupo de valor global o setor não tem
+                         valor próprio — só a produtividade dele. */
+                      (l.valor_global ? '<span class="sub">no valor global</span>'
+                      : podeEditarEstimativa() && !e.confirmado_em && e.etapa !== 'faturado'
                         ? '<input class="num est-inline" data-est-val="' +
                             U.esc(e.centro + '|' + e.competencia) + '" inputmode="decimal" value="' +
                             U.num(e.valor || 0) + '" title="valor deste setor — Enter para salvar">'
                         : '<span class="sub">' + U.brl(e.valor) + '</span>') + '</td>' +
                     '<td colspan="4" class="sub">' + U.esc(ETAPAS_NOME[e.etapa] || e.etapa) + '</td>' +
                     '<td class="num sub">' + (e.etapa === 'faturado' ? '—' : e.dias + ' dias') + '</td>' +
-                    '<td class="sub">soma no grupo</td></tr>';
+                    '<td class="sub">' + (l.valor_global ? 'nota do grupo' : 'soma no grupo') + '</td></tr>';
                 }).join('')
               : '');
         }).join('')
@@ -1404,6 +1412,7 @@ ERP.faturamento = (function () {
       });
     const totalEspecialidades = especialidadesDoGrupo
       .reduce(function (t, e) { return Math.round((t + (e.valor || 0)) * 100) / 100; }, 0);
+    const global = !!(grupo && S.grupoValorGlobal(grupo));
     /* O texto da nota COMO ESTÁ AGORA, e o que o sistema monta
        sozinho agora. Capturados na abertura de propósito: o padrão
        inclui o protocolo, e se a comparação fosse feita depois de
@@ -1436,7 +1445,24 @@ ERP.faturamento = (function () {
            adivinhado. Agora o número vem setor a setor, que é como
            ele é negociado — e o total é a soma, calculada na tela
            enquanto se digita. */
-        (grupo
+        (grupo && global
+          ? '<div class="parcelas" style="margin-top:10px">' +
+              '<div class="cab" style="grid-template-columns:1fr 150px">' +
+                '<span>Projeto do grupo</span><span class="num">Produtividade</span></div>' +
+              especialidadesDoGrupo.map(function (e) {
+                return '<div class="lin" style="grid-template-columns:1fr 150px">' +
+                  '<span>' + U.esc(e.projeto.curto || e.projeto.nome) + '</span>' +
+                  '<span class="num">' + (e.prodValor ? U.brl(e.prodValor) : '—') + '</span></div>';
+              }).join('') +
+            '</div>' +
+            '<div class="row2" style="margin-top:8px">' +
+              '<div><label>Valor global do grupo (R$) *</label>' +
+                '<input class="num" id="es-valor-global" inputmode="decimal" value="' + U.num(totalEspecialidades) + '"></div>' +
+              '<div><label>Protocolo / referência do órgão</label>' +
+                '<input id="es-conf-prot" placeholder="ex.: Ofício 55/2026 — medição agosto"></div></div>' +
+            '<div class="ajuda">Um valor só para o grupo. Na nota, ele se reparte entre os projetos na ' +
+              'proporção da produtividade de cada um.</div>'
+        : grupo
           ? '<div class="parcelas" style="margin-top:10px">' +
               '<div class="cab" style="grid-template-columns:1fr 150px">' +
                 '<span>Especialidade</span><span class="num">Valor a faturar</span></div>' +
@@ -1551,8 +1577,9 @@ ERP.faturamento = (function () {
          continua sendo o caminho de sempre, por uma especialidade:
          a etapa é do conjunto. */
       if (grupo) {
-        const partes = lerEspecialidades();
-        const r = S.confirmarFaturamentoEspecialidades(grupo, par[1], partes, {});
+        const r = global
+          ? S.valorGlobalDoGrupo(grupo, par[1], U.parseValor(U.val('es-valor-global')), { confirmar: true })
+          : S.confirmarFaturamentoEspecialidades(grupo, par[1], lerEspecialidades(), {});
         if (ERP.app.erroDoRetorno(r)) return;
         if (autorizar) {
           /* Autoriza por uma especialidade COM VALOR: a etapa do
@@ -1570,8 +1597,8 @@ ERP.faturamento = (function () {
         ERP.app.fecharModal();
         renderEsteira();
         ERP.receber.render();
-        ERP.app.aviso((autorizar ? 'Autorizado. ' : '') + 'Total do grupo ' + U.brl(r.total) +
-          ' em ' + r.partes.length + ' especialidade(s).' +
+        ERP.app.aviso((autorizar ? 'Autorizado. ' : '') + (global ? 'Valor global do grupo ' + U.brl(r.total) + '.'
+          : 'Total do grupo ' + U.brl(r.total) + ' em ' + r.partes.length + ' especialidade(s).') +
           (extra.anexou ? ' ' + extra.anexou + ' anexado(s).' : '') +
           (extra.aviso ? ' ' + extra.aviso : ''), extra.aviso ? 'erro' : 'ok');
         return;
@@ -3078,6 +3105,20 @@ ERP.faturamento = (function () {
         ERP.app.aviso('Valor de ' + U.esc((D.centro(par[0]) || {}).curto || par[0]) +
           ' atualizado para ' + U.brl(valor) + '.' +
           (g ? ' O total do ' + g + ' é a soma dos setores.' : ''), 'ok');
+      };
+      inp.addEventListener('blur', salvar);
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+    });
+    box.querySelectorAll('[data-est-glob]').forEach(function (inp) {
+      const salvar = function () {
+        const par = inp.dataset.estGlob.split('|');
+        const valor = U.parseValor(inp.value);
+        const antes = U.parseValor(inp.defaultValue);
+        if (Math.abs(valor - antes) < 0.004) return;
+        const r = S.valorGlobalDoGrupo(par[0], par[1], valor);
+        if (r.erro) { inp.value = U.num(antes); return ERP.app.aviso(r.erro, 'erro'); }
+        renderEsteira();
+        ERP.app.aviso('Valor global do ' + U.esc(par[0]) + ' atualizado para ' + U.brl(valor) + '.', 'ok');
       };
       inp.addEventListener('blur', salvar);
       inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });

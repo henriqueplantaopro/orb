@@ -11996,7 +11996,9 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      antigo. */
   verificar('v148 — o rotulo "global do grupo" saiu da linha da esteira',
     !/<div class="sub">global do grupo<\/div>/.test(fatTela) &&
-    /soma de ' \+ \(l\.total_especialidades/.test(fatTela), '');
+    /* v211: grupo de valor global (feito à mão no cadastro) diz
+       "valor global"; o de soma, como o GHC, continua "soma de". */
+    /\(l\.valor_global \? 'valor global · ' : 'soma de '\) \+\s*\n?\s*\(l\.total_especialidades/.test(fatTela), '');
   verificar('v148 — e a linha do grupo diz "nota unica", nao "global"',
     /nota única · ' \+\s*\n?\s*\(l\.total_especialidades \|\| l\.especialidades\.length\) \+ ' setores/
       .test(fatTela), '');

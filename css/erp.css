@@ -1325,3 +1325,6 @@ table th.col-cliente, table td.col-cliente { width: 120px; max-width: 120px; }
 /* v205 — "Não tem" (produtividade / faturamento) na lista de projetos */
 td.pj-naotem label { display: flex; align-items: center; gap: 4px; font-weight: 400; font-size: 11.5px; margin: 0; white-space: nowrap; }
 td.pj-naotem input { width: auto; margin: 0; }
+
+/* v211: a linha do grupo abre com clique em qualquer ponto */
+tr[data-abre-linha], tr.linha-grupo, tr:has(> td > [data-dg-abre]) { cursor: pointer; }

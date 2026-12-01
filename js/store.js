@@ -4803,6 +4803,31 @@ ERP.store = (function () {
      proporção do confirmado (ou do previsto, se ninguém confirmou). O
      centavo da diferença fica na última linha. */
   function ratearNoGrupo(grupo, competencia, valor) {
+    /* GRUPO DE VALOR GLOBAL (v211): o número é um só, e ninguém
+       negociou quanto dele é de cada projeto. O que existe de verdade
+       por projeto é a produtividade do mês — a nota se reparte na
+       proporção dela, e cada projeto fica com a mesma margem. Sem
+       produtividade nenhuma lançada, fica inteira no principal. */
+    if (grupoValorGlobal(grupo)) {
+      const ids = projetosDoGrupo(grupo);
+      const bases = ids.map(function (id) {
+        const lotes = fechamentosVivosDe(id, competencia);
+        return { centro: id, base: Math.round(lotes.reduce(function (t, x) { return t + (x.valor || 0); }, 0) * 100) / 100 };
+      }).filter(function (b) { return b.base > 0; }).sort(function (a, b) {
+        return ordemCodigo(D.centro(a.centro) || {}, D.centro(b.centro) || {}); });
+      const tot = bases.reduce(function (t, b) { return t + b.base; }, 0);
+      if (!tot) {
+        const p = principalDoGrupo(grupo);
+        return p ? [{ centro: p, valor: Math.round(valor * 100) / 100, base: 0 }] : [];
+      }
+      let acum = 0;
+      return bases.map(function (b, k) {
+        const v = k === bases.length - 1 ? Math.round((valor - acum) * 100) / 100
+          : Math.round(valor * (b.base / tot) * 100) / 100;
+        acum = Math.round((acum + v) * 100) / 100;
+        return { centro: b.centro, valor: v, base: b.base };
+      });
+    }
     const base = baseDoGrupo(grupo, competencia);
     const usaConfirmado = base.total_confirmado > 0;
     const total = usaConfirmado ? base.total_confirmado : base.total_previsto;
@@ -17235,6 +17260,129 @@ ERP.store = (function () {
     return { ok: true };
   }
 
+
+  /* ── NOTA ÚNICA FEITA À MÃO (v211) ────────────────────────
+     O grupo de faturamento nascia no cadastro inicial e não havia tela
+     para criá-lo. Agora se agrupa na lista de projetos: marca os
+     projetos do mesmo cliente e dá nome ao grupo.
+
+     Dois jeitos de o grupo ter valor:
+     - SOMA DOS SETORES (o GHC): cada projeto tem o seu valor
+       negociado, e a nota é a soma;
+     - VALOR GLOBAL (o mutirão PATE): o órgão paga um valor só pelo
+       conjunto. Digita-se UM número para o grupo; cada projeto
+       continua com a sua produtividade, e na nota o valor é
+       repartido na proporção da produtividade de cada um. */
+  const ordemCodigo = (a, b) => String(a.codigo || '').localeCompare(String(b.codigo || ''), 'pt-BR', { numeric: true }) ||
+    String(a.id).localeCompare(String(b.id));
+  function grupoValorGlobal(grupo) {
+    return !!grupo && projetosDoGrupo(grupo).some(function (id) { return !!(D.centro(id) || {}).grupo_valor_global; });
+  }
+  /* Onde o valor global mora: o primeiro projeto ativo do grupo (pelo
+     código). Os outros ficam em zero na previsão — a soma do grupo é
+     o valor global, e todo o resto da esteira funciona como sempre. */
+  function principalDoGrupo(grupo) {
+    const ms = projetosDoGrupo(grupo).map(function (id) { return D.centro(id); }).filter(Boolean);
+    const vivos = ms.filter(function (c) { return c.ativo !== false && D.temFaturamento(c); });
+    const base = (vivos.length ? vivos : ms).slice().sort(ordemCodigo);
+    return base.length ? base[0].id : null;
+  }
+  function valorGlobalDoGrupo(grupo, competencia, valor, opcoes) {
+    opcoes = opcoes || {};
+    if (!grupoValorGlobal(grupo)) return { erro: 'O grupo ' + grupo + ' não é de valor global: o valor é informado por projeto.' };
+    const principal = principalDoGrupo(grupo);
+    if (!principal) return { erro: 'Nenhum projeto no grupo ' + grupo + '.' };
+    const v = Math.round((Number(valor) || 0) * 100) / 100;
+    if (!(v > 0)) return { erro: 'Informe o valor global do grupo.' };
+    /* Os outros projetos zeram ANTES: valor que tenha ficado num
+       deles (digitado antes de o grupo virar global) somaria por cima
+       do global. */
+    const jaFaturado = projetosDoGrupo(grupo).some(function (id) {
+      return st.receber.some(function (r) {
+        return cobreCentro(r, id) && r.competencia === competencia &&
+          ['nota', 'fatura'].indexOf(r.origem) > -1 && ['cancelado', 'substituido'].indexOf(r.status) < 0;
+      });
+    });
+    if (jaFaturado && !opcoes.forcar) {
+      return { erro: 'O grupo ' + grupo + ' já tem nota ou fatura emitida em ' + U.fComp(competencia) +
+        '. Cancele o documento antes de mudar o valor.' };
+    }
+    projetosDoGrupo(grupo).forEach(function (id) {
+      if (id === principal) return;
+      const pv = previsaoDe(id, competencia);
+      if (pv && (pv.faturamento || 0) > 0) {
+        pv.faturamento = 0;
+        if (pv.status === 'confirmada_prod') pv.faturamento_previsto = 0;
+      }
+    });
+    return valoresPorSetor(grupo, competencia, [{ centro: principal, valor: v }], opcoes);
+  }
+
+  function agruparProjetos(ids, rotulo, op) {
+    op = op || {};
+    if (!podeMover('cadastros')) return { erro: 'Seu perfil não altera o cadastro de projetos.' };
+    const nome = String(rotulo || '').replace(/\s+/g, ' ').trim();
+    if (nome.length < 2) return { erro: 'Dê um nome ao grupo (ex.: "PATE Mutirão").' };
+    const cs = (ids || []).map(function (id) { return D.centro(id); })
+      .filter(function (c) { return c && c.tipo === 'projeto'; });
+    if (!cs.length) return { erro: 'Marque os projetos que saem na mesma nota.' };
+    const semCli = cs.filter(function (c) { return !D.clienteDoCentro(c.id); });
+    if (semCli.length) return { erro: (semCli[0].curto || semCli[0].nome) + ' não tem cliente: amarre o cliente antes de agrupar.' };
+    /* A nota sai para UM tomador — o grupo inteiro é de um cliente só,
+       contando quem já estava no grupo com esse nome. */
+    const todos = cs.concat(projetosDoGrupo(nome).map(function (id) { return D.centro(id); })
+      .filter(function (c) { return c && cs.indexOf(c) < 0; }));
+    const clientes = todos.map(function (c) { return (D.clienteDoCentro(c.id) || {}).id; })
+      .filter(function (x, i, a) { return a.indexOf(x) === i; });
+    if (clientes.length > 1) {
+      return { erro: 'Projetos de clientes diferentes não saem na mesma nota' +
+        (projetosDoGrupo(nome).length ? ' (o grupo "' + nome + '" já existe em outro cliente — use outro nome)' : '') + '.' };
+    }
+    /* Locação e serviço médico são notas de natureza diferente
+       (alíquota, código de serviço): não se misturam. */
+    const tipos = todos.map(function (c) { return c.tipo_servico || 'medico'; })
+      .filter(function (x, i, a) { return a.indexOf(x) === i; });
+    if (tipos.length > 1) {
+      return { erro: 'Locação, venda e serviços médicos não saem na mesma nota: deixe o projeto de ' +
+        (D.TIPOS_SERVICO[tipos[1]] || tipos[1]).toLowerCase() + ' fora do grupo.' };
+    }
+    const semFat = cs.filter(function (c) { return !D.temFaturamento(c); });
+    if (semFat.length) {
+      return { erro: (semFat[0].curto || semFat[0].nome) + ' está marcado como "não tem faturamento". ' +
+        'Desmarque o "fat." dele para entrar na nota do grupo.' };
+    }
+    if (todos.length < 2) return { erro: 'Nota única é de dois projetos ou mais — marque os outros também.' };
+    const global = !!op.global;
+    todos.forEach(function (c) {
+      c.grupo_faturamento = nome;
+      if (global) c.grupo_valor_global = true; else delete c.grupo_valor_global;
+    });
+    logar('centro', nome, 'agrupou em nota única', nome + ' · ' + todos.length + ' projeto(s)' +
+      (global ? ' · valor global' : ' · soma dos projetos') + ' · ' +
+      cs.map(function (c) { return c.curto || c.nome; }).join(', '));
+    return { ok: true, grupo: nome, projetos: todos.length, global: global };
+  }
+
+  function desagruparProjetos(ids) {
+    if (!podeMover('cadastros')) return { erro: 'Seu perfil não altera o cadastro de projetos.' };
+    const cs = (ids || []).map(function (id) { return D.centro(id); })
+      .filter(function (c) { return c && c.tipo === 'projeto' && c.grupo_faturamento; });
+    if (!cs.length) return { erro: 'Nenhum dos projetos marcados está em grupo de nota única.' };
+    const grupos = cs.map(function (c) { return c.grupo_faturamento; })
+      .filter(function (x, i, a) { return a.indexOf(x) === i; });
+    cs.forEach(function (c) { c.grupo_faturamento = null; delete c.grupo_valor_global; });
+    /* Quem sobrou sozinho no grupo não tem com quem dividir a nota:
+       volta a faturar sozinho também. */
+    grupos.forEach(function (g) {
+      const resto = projetosDoGrupo(g);
+      if (resto.length === 1) {
+        const c = D.centro(resto[0]); c.grupo_faturamento = null; delete c.grupo_valor_global;
+      }
+    });
+    logar('centro', grupos.join(', '), 'tirou da nota única', cs.map(function (c) { return c.curto || c.nome; }).join(', '));
+    return { ok: true, projetos: cs.length };
+  }
+
   /* QUEM DESFAZ A LIBERAÇÃO (v204). A liberação que nasceu sozinha
      junto com a autorização ("Confirmar valor e autorizar" já deixa
      pronto para o RPS) não foi um ato de quem libera: foi de quem
@@ -17702,7 +17850,8 @@ ERP.store = (function () {
             /* Quantas especialidades o grupo TEM, não quantas
                apareceram nesta competência: o faturamento é global e
                cobre todas, mesmo as que não lançaram produtividade. */
-            total_especialidades: projetosDoGrupo(g).length
+            total_especialidades: projetosDoGrupo(g).filter(function (id) {
+              return (D.centro(id) || {}).ativo !== false; }).length || projetosDoGrupo(g).length
           };
         }
         grupos[k].especialidades.push(l);
@@ -17751,6 +17900,15 @@ ERP.store = (function () {
           contam.some(function (e) { return e.sem_documento; });
         g.centro = (comValor[0] || esp[0]).centro;
         g.previsao = (comValor[0] || esp[0]).previsao;
+        /* v211: no grupo de valor global, a linha é a do principal —
+           é nele que o valor mora e é por ele que se confirma. */
+        g.valor_global = grupoValorGlobal(g.grupo);
+        if (g.valor_global) {
+          const pr = principalDoGrupo(g.grupo);
+          const ep = esp.find(function (e) { return e.centro === pr; });
+          if (ep) { g.centro = ep.centro; g.previsao = ep.previsao; }
+          g.centro_valor = pr;
+        }
         g.parado_desde = contam.reduce(function (t, e) {
           return !t || e.parado_desde < t ? e.parado_desde : t; }, null);
         g.dias = U.diasEntre(g.parado_desde, hoje);
@@ -23082,7 +23240,7 @@ ERP.store = (function () {
     autorizarFaturamento, liberarFaturamento, confirmarEAutorizarFaturamento,
     confirmarFaturamentoEspecialidades,
     statusProdutividade, NOME_STATUS_PROD, situacaoProdutividadeDe, NOME_SITUACAO_PROD, lancarComplementoFaturamento, statusFaturamento, NOME_STATUS_FAT, resultadoFaturamento,
-    editarEstimativaEsteira, desfazerEtapaFaturamento, podeDesfazerFaturamento, marcarProjeto, oQueDesfazer, esteiraFaturamento, inativosNaEsteira, etapaDaPrevisao, travaDeLiberacao, previsoes, previsaoDe, excluirPrevisao, realizadoDaPrevisao,
+    editarEstimativaEsteira, desfazerEtapaFaturamento, podeDesfazerFaturamento, marcarProjeto, grupoValorGlobal, principalDoGrupo, valorGlobalDoGrupo, agruparProjetos, desagruparProjetos, oQueDesfazer, esteiraFaturamento, inativosNaEsteira, etapaDaPrevisao, travaDeLiberacao, previsoes, previsaoDe, excluirPrevisao, realizadoDaPrevisao,
     residuoPrevisao, marcarPrevisoes, marcarParcial, salvarPrevisaoDespesa, previsoesDespesa,
     excluirPrevisaoDespesa, replicarSerieDespesa, realizadoDespesa, residuoDespesa,
     parametros, salvarParametros, salvarUsuario, eventos,
