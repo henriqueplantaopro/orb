@@ -553,6 +553,13 @@ ERP.cadastros = (function () {
                 return '<option value="' + e.id + '">' + U.esc(e.apelido || e.nome) + '</option>';
               }).join('') + '</select>' +
             '<button class="btn-sm" id="cad-aplicar-empresa">Aplicar</button>' +
+            /* v211: nota única feita à mão — marca os projetos do
+               mesmo cliente e agrupa. */
+            (S.podeMover('cadastros')
+              ? '<button class="btn-sm" id="cad-agrupar">Nota única…</button>' +
+                (marcados.some(function (c) { return c.grupo_faturamento; })
+                  ? '<button class="btn-sm" id="cad-desagrupar">Tirar da nota única</button>' : '')
+              : '') +
             '<button class="btn-sm" id="cad-inativar">Inativar</button>' +
             '<button class="btn-sm" id="cad-ativar">Reativar</button>' +
             '<button class="btn-sm btn-cancelar" id="cad-excluir">Excluir</button>' +
@@ -612,7 +619,11 @@ ERP.cadastros = (function () {
             '<div class="sub">' + U.esc(c.codigo || '') +
             (c.codigo_hospital ? ' · ' + U.esc(c.codigo_hospital) : '') +
             (c.unidade ? ' · ' + U.esc(c.unidade) : '') +
-            (c.ativo ? '' : ' <span class="badge b-cancelado">inativo</span>') + '</div></td>' +
+            (c.ativo ? '' : ' <span class="badge b-cancelado">inativo</span>') + '</div>' +
+            (c.grupo_faturamento
+              ? '<div class="sub" title="sai na mesma nota que os outros projetos deste grupo">nota única: ' +
+                U.esc(c.grupo_faturamento) + (c.grupo_valor_global ? ' · valor global' : ' · soma') + '</div>'
+              : '') + '</td>' +
           /* Sem empresa definida o projeto cai na matriz por padrão, e
              isso precisa ficar visível: é conferência de cadastro, não
              um dado que o sistema possa adivinhar. */
@@ -1743,6 +1754,48 @@ ERP.cadastros = (function () {
     });
   }
 
+  /* NOTA ÚNICA (v211): os projetos marcados saem na mesma nota. O
+     nome do grupo sugere o que já existe para o cliente; o valor é
+     global (um número para o grupo) ou a soma de cada projeto. */
+  function agruparMarcados() {
+    const cs = D.centros.filter(function (c) { return sel.has(c.id) && c.tipo === 'projeto'; });
+    if (!cs.length) return ERP.app.aviso('Marque os projetos.', 'erro');
+    const cli = D.clienteDoCentro(cs[0].id);
+    const existentes = D.centros.filter(function (c) {
+      return c.tipo === 'projeto' && c.grupo_faturamento && cli && (D.clienteDoCentro(c.id) || {}).id === cli.id;
+    }).map(function (c) { return c.grupo_faturamento; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+    const atual = cs.map(function (c) { return c.grupo_faturamento || ''; })
+      .filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+    const sugerido = atual.length === 1 ? atual[0] : '';
+    const eraGlobal = cs.some(function (c) { return c.grupo_valor_global; });
+    ERP.app.modal({
+      titulo: 'Nota única · ' + cs.length + ' projeto(s)',
+      fecharTxt: 'Cancelar',
+      corpo:
+        '<div class="resumo-linha"><span>Cliente</span><span class="v">' + U.esc(cli ? cli.nome : '— sem cliente —') + '</span></div>' +
+        '<div class="resumo-linha"><span>Projetos</span><span class="v">' +
+          cs.map(function (c) { return U.esc(c.curto || c.nome); }).join(', ') + '</span></div>' +
+        '<label style="margin-top:10px" for="ag-nome">Nome do grupo</label>' +
+        '<input id="ag-nome" list="ag-lista" value="' + U.esc(sugerido) + '" placeholder="ex.: PATE Mutirão">' +
+        '<datalist id="ag-lista">' + existentes.map(function (g) { return '<option value="' + U.esc(g) + '">'; }).join('') + '</datalist>' +
+        (existentes.length ? '<div class="ajuda">Grupos que este cliente já tem: ' + existentes.map(U.esc).join(', ') +
+          '. Usar o mesmo nome junta os marcados a ele.</div>' : '') +
+        '<label style="margin-top:10px">Valor do faturamento</label>' +
+        '<label style="font-weight:400"><input type="radio" name="ag-modo" value="global" style="width:auto"' +
+          (eraGlobal || !sugerido ? ' checked' : '') + '> um valor global para o grupo — cada projeto lança só a produtividade</label>' +
+        '<label style="font-weight:400"><input type="radio" name="ag-modo" value="soma" style="width:auto"' +
+          (!eraGlobal && sugerido ? ' checked' : '') + '> soma do valor de cada projeto (como o GHC)</label>',
+      acoes: [{ txt: 'Agrupar', cls: 'btn-aprovar', fn: function () {
+        const modo = (document.querySelector('input[name="ag-modo"]:checked') || {}).value;
+        const r = S.agruparProjetos(cs.map(function (c) { return c.id; }), U.val('ag-nome'), { global: modo === 'global' });
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal(); sel.clear(); render();
+        ERP.app.aviso('Grupo ' + r.grupo + ': ' + r.projetos + ' projeto(s) na mesma nota' +
+          (r.global ? ', com valor global.' : ', somando o valor de cada um.'), 'ok');
+      } }]
+    });
+  }
+
   function ligar() {
     const box = U.el('cad-saida');
     box.querySelectorAll('[data-proj]').forEach(function (b) {
@@ -1797,6 +1850,13 @@ ERP.cadastros = (function () {
         ((D.empresaPor(emp) || {}).apelido || emp) + '.', 'ok');
     });
 
+    if (U.el('cad-agrupar')) U.el('cad-agrupar').addEventListener('click', agruparMarcados);
+    if (U.el('cad-desagrupar')) U.el('cad-desagrupar').addEventListener('click', function () {
+      const r = S.desagruparProjetos(Array.from(sel));
+      if (ERP.app.erroDoRetorno(r)) return;
+      sel.clear(); render();
+      ERP.app.aviso(r.projetos + ' projeto(s) voltaram a faturar sozinhos.', 'ok');
+    });
     if (U.el('cad-sel-todos')) {
       U.el('cad-sel-todos').addEventListener('click', function () {
         D.centros.filter(function (c) { return c.tipo === 'projeto' && (verInativos || c.ativo); })

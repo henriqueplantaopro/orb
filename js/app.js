@@ -539,6 +539,32 @@ ERP.app = (function () {
   }
 
   let iniciado = false;
+
+  /* A LINHA INTEIRA ABRE (v211). O grupo (nota única da esteira, lote
+     de produtividade no contas a pagar, linha do DRE) só abria na
+     setinha — um alvo de dez pixels. Agora o clique em qualquer ponto
+     da linha abre, menos em botão, caixa, link ou campo, que têm o
+     seu próprio clique. Um ouvinte só, no documento: vale para toda
+     tela que redesenha a tabela. */
+  const SETAS = '[data-est-exp], button.btn-abrir[data-grupo], [data-dg-abre]';
+  let linhasLigadas = false;
+  function ligarLinhasQueAbrem() {
+    if (linhasLigadas) return;   // defesa: dois ouvintes abririam e fechariam a linha no mesmo clique
+    linhasLigadas = true;
+    document.addEventListener('click', function (e) {
+      const alvo = e.target;
+      if (!alvo || !alvo.closest) return;
+      if (alvo.closest('button, input, select, textarea, a, label, .acoes, [contenteditable]')) return;
+      const tr = alvo.closest('tr');
+      if (!tr) return;
+      const seta = tr.querySelector(SETAS);
+      if (!seta) return;
+      /* Quem arrasta para copiar um número não quer abrir a linha. */
+      if (window.getSelection && String(window.getSelection())) return;
+      seta.click();
+    });
+  }
+
   function init() {
     /* A versão no console: a primeira coisa a conferir quando um
        erro já corrigido reaparece. */
@@ -622,6 +648,7 @@ ERP.app = (function () {
     ERP.administracao.montar();
     ERP.dp.montar();
     ERP.habilitacao.montar();
+    ligarLinhasQueAbrem();
     renderHome();
     U.el('btn-home').addEventListener('click', function () { abrirModulo('home'); });
     document.querySelectorAll('#area-fin button').forEach(function (b) {
