@@ -12692,4 +12692,17 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v206 — contas a receber expõe a janela de cancelar documento', /cancelarDocumento: cancelarDocumento/.test(ur) && /data-vinc-canc/.test(ur), '');
 })();
 
+/* ── v212 — nenhum índice de coluna fixo sobrevive no leitor ── */
+(function () {
+  const up = require('fs').readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  /* `col0` deixou de existir na v-anterior; um resto dele derrubava o
+     arquivo inteiro do HMSA de nov/2026 com "col0 is not defined". */
+  verificar('v212 — o leitor da produtividade não usa mais `col0` (variável que não existe)', !/\bcol0\b/.test(up), '');
+  const upBruto = require('fs').readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  verificar('v213 — erro ao ler período/projeto do cabeçalho não trava a importação',
+    /O CABEÇALHO NUNCA TRAVA[\s\S]{0,600}try \{\s*for \(let i = 0; i < prod\.length && !periodo/.test(upBruto) &&
+    /\} catch \(e\) \{[\s\S]{0,200}periodo = ''; competenciaLida = '';[\s\S]{0,40}const periodoAusente = !periodo;/.test(upBruto), '');
+})();
+
 concluir();

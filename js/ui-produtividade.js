@@ -1980,6 +1980,12 @@ ERP.produtividade = (function () {
        conhecidas, e NÃO ACHAR É MOTIVO DE RECUSA — não de silêncio. */
     let projeto = '', unidade = '', periodo = '', competenciaLida = '', totalArquivo = 0;
     const totaisImpressos = [];
+    /* O CABEÇALHO NUNCA TRAVA A IMPORTAÇÃO (v212). Período e nome do
+       projeto são conveniência: a competência e o centro de custo quem
+       escolhe é a pessoa, na tela. Se a leitura do cabeçalho quebrar
+       por qualquer motivo — formato novo do Pega Plantão, célula
+       estranha —, o arquivo segue sem eles e a tela pede os dois. */
+    try {
     for (let i = 0; i < prod.length && !periodo; i++) {
       const linha = prod[i] || [];
       for (let j = 0; j < linha.length; j++) {
@@ -1987,10 +1993,29 @@ ERP.produtividade = (function () {
         if (!achou) continue;
         periodo = achou.texto;
         competenciaLida = achou.competencia;
-        /* O projeto é a linha de texto logo acima do período. */
-        for (let k = i - 1; k >= 0; k--) {
-          const acima = txt((prod[k] || [])[j]) || txt((prod[k] || [])[col0]);
-          if (acima && acima.toUpperCase().indexOf('PRODUTIVIDADE') === -1) { projeto = acima; break; }
+        /* O projeto é a linha de texto logo acima do período. No modelo
+           novo do Pega Plantão (nov/2026) o período vem NA MESMA LINHA
+           do projeto, à direita dele: então primeiro se olha à esquerda
+           na própria linha; só sem nada ali é que se sobe. "gerado em…"
+           é carimbo do relatório, não projeto. */
+        const ehCarimbo = function (t) {
+          return /^gerado em/i.test(t) || t.toUpperCase().indexOf('PRODUTIVIDADE') > -1 || !!lerPeriodo(t) ||
+            /^mostrando per[ií]odo/i.test(t) ||
+            /^(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s*(de\s*)?\d{4}$/i.test(t);
+        };
+        for (let jj = 0; jj < j && !projeto; jj++) {
+          const t = txt(linha[jj]);
+          if (t && !ehCarimbo(t)) projeto = t;
+        }
+        for (let k = i - 1; k >= 0 && !projeto; k--) {
+          /* v212: sobrava aqui um `col0` da versão de índice fixo — que
+             não existe mais. Bastava a célula exatamente acima do período
+             estar vazia (o título mesclado começa noutra coluna) para o
+             arquivo inteiro cair com "col0 is not defined". Agora, sem
+             nada na mesma coluna, vale a primeira célula cheia da linha. */
+          const cheias = cheiasDe(prod[k]);
+          const acima = txt((prod[k] || [])[j]) || (cheias.length ? txt(prod[k][cheias[0]]) : '');
+          if (acima && !ehCarimbo(acima)) { projeto = acima; break; }
         }
         break;
       }
@@ -2007,6 +2032,10 @@ ERP.produtividade = (function () {
        inteiro, a competência fica VAZIA e marcada, e a tela pede
        que ela seja escolhida antes de gerar qualquer coisa. Nem
        adivinhação, nem porta fechada. */
+    } catch (e) {
+      if (window.console) console.warn('Cabeçalho da produtividade não lido:', e && e.message);
+      periodo = ''; competenciaLida = '';
+    }
     const periodoAusente = !periodo;
     // a aba financeira costuma trazer o hospital acima da especialidade
     if (abas.financeiro) {
