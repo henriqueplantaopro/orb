@@ -462,7 +462,7 @@ ERP.app = (function () {
     if (nome === 'despesas') ERP.previsoes.renderDespesas();
     if (nome === 'retencoes') ERP.retencoes.render();
     if (nome === 'baixarnf') ERP.notasPagar.render();
-    if (painel === 'conciliacao') ERP.conciliacao.render();
+    if (painel === 'conciliacao') { if (ERP.store.invalidarClassificacao) ERP.store.invalidarClassificacao(); ERP.conciliacao.render(); }
     // "Sem anexo" é a lista de contas com o filtro de anexo já aplicado
     /* "Atrasadas" virou aba de verdade, com contador, e não só uma
        opção escondida no filtro de situação. */

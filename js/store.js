@@ -13670,8 +13670,32 @@ ERP.store = (function () {
      REGRA é a memória do sistema: "toda saída para JOSE ANTONIO DA
      SILVA é honorário contábil". Ela nasce quando alguém concilia ou
      lança uma linha e marca "lembrar disso". */
-  const semAcento = s2 => String(s2 || '').toUpperCase().normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+  /* v209: a conciliação compara cada linha do extrato com cada título
+     aberto — 300 linhas × 1.500 títulos são quase um milhão de
+     comparações, e a normalização (tirar acento, maiúsculas) era
+     refeita em todas. O perfil mostrou 60% do tempo de cada clique
+     aqui. Os nomes se repetem: guarda o resultado. */
+  const cacheSemAcento = new Map();
+  const semAcento = function (s2) {
+    const k = String(s2 || '');
+    let v = cacheSemAcento.get(k);
+    if (v === undefined) {
+      if (cacheSemAcento.size > 50000) cacheSemAcento.clear();
+      v = k.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+      cacheSemAcento.set(k, v);
+    }
+    return v;
+  };
+  const cachePalavras = new Map();
+  const palavrasDe = function (x) {
+    let v = cachePalavras.get(x);
+    if (v === undefined) {
+      if (cachePalavras.size > 50000) cachePalavras.clear();
+      v = x.split(/[^A-Z0-9]+/).filter(function (p) { return p.length > 3; });
+      cachePalavras.set(x, v);
+    }
+    return v;
+  };
 
   /* Semelhança de nome com trava: "SILVA" batendo em "Dr. João Silva"
      não pode virar vínculo. Além da fração, exige DUAS palavras
@@ -13689,7 +13713,7 @@ ERP.store = (function () {
   function comparar(a, b) {
     const x = semAcento(a), y = semAcento(b);
     if (!x || !y) return { frac: 0, bate: 0, fortes: 0 };
-    const palavras = x.split(/[^A-Z0-9]+/).filter(function (p) { return p.length > 3; });
+    const palavras = palavrasDe(x);
     if (!palavras.length) return { frac: 0, bate: 0, fortes: 0 };
     /* O extrato corta o nome no meio: "DANIELA GOMES DE SOUZ". Uma
        palavra também conta como casada se o texto TERMINA num pedaço
@@ -14011,9 +14035,13 @@ ERP.store = (function () {
       st.parcelas.filter(function (p) {
         return ['aberto', 'parcial', 'previsto'].indexOf(p.status) > -1;
       }).forEach(function (p) {
+        /* Valor primeiro: é a conta barata e descarta quase tudo. O
+           nome só é comparado para quem já passou no teto. */
+        const v = saldoDe(p) || p.valor;
+        const dif = Math.round((alvo - v) * 100) / 100;
+        if (Math.abs(dif) > TETO) return;
         const nome = (D.credor(p.credor) || {}).nome || '';
         const nb = nomeBate(nome, l);
-        const v = saldoDe(p) || p.valor;
         /* Sem nome de verdade em algum dos dois lados — TED ou PIX
            genérico no extrato, sem favorecido legível, ou título ainda
            sem fornecedor específico cadastrado (previsão de despesa
@@ -14025,8 +14053,6 @@ ERP.store = (function () {
         const temNomeExtratoP = nomeDaLinha(l).replace(/[^A-Za-zÀ-ÿ]/g, '').length >= 4;
         const credorTemNomeP = nome.replace(/[^A-Za-zÀ-ÿ]/g, '').length >= 4;
         if (!nb.ok && temNomeExtratoP && credorTemNomeP) return;
-        const dif = Math.round((alvo - v) * 100) / 100;
-        if (Math.abs(dif) > TETO) return;
         /* Parcela de outro mês: suspeita, não impedimento.
 
            A regra nasceu do aluguel — a parcela de outubro sendo
@@ -14118,7 +14144,58 @@ ERP.store = (function () {
   }
 
   /* Divide o extrato nos três grupos que a tela mostra. */
+  /* ── A CLASSIFICAÇÃO NÃO É REFEITA SE NADA MUDOU (v209) ─────
+     Cada clique na conciliação (marcar uma linha, trocar de aba,
+     filtrar entrada/saída) refazia a classificação inteira — com
+     muitas linhas e títulos, mais de um segundo por clique, e o
+     navegador travava. Agora o resultado fica guardado com uma
+     "assinatura" do que entra na conta: linhas da conta, títulos,
+     pagamentos, recebíveis, transferências e regras (quantidade,
+     situação e valores). Qualquer mudança — conciliar, desfazer,
+     lançar, pagar, editar valor — muda a assinatura e refaz. A
+     assinatura custa uma passada simples nas listas; a
+     classificação, uma comparação de cada linha com cada título. */
+  let cacheClassif = null;
+  function assinaturaClassif(bancoId) {
+    let a = 0, b = 0, c = 0, d = 0;
+    st.linhas.forEach(function (l) {
+      if (l.banco !== bancoId) return;
+      a++; if (l.situacao === 'pendente') { b++; c += Math.round(Math.abs(l.valor || 0) * 100) % 1000003; }
+      d += (l.situacao || '').length;
+    });
+    let pv = 0, ps = 0;
+    st.parcelas.forEach(function (p) {
+      pv += Math.round((p.valor || 0) * 100) % 1000003;
+      ps += (p.status || '').length * 7 + (p.aprovacao || '').length + (p.venc ? p.venc.charCodeAt(9) || 0 : 0) +
+        somaTexto(p.credor) * 3 + somaTexto(p.venc);
+    });
+    let rv = 0;
+    st.receber.forEach(function (r) {
+      rv += Math.round((r.valor_liquido || r.valor_bruto || 0) * 100) % 1000003 + (r.status || '').length +
+        ((r.baixas || []).length * 13);
+    });
+    let pg = 0;
+    st.pagamentos.forEach(function (x) { pg += x.estornado ? 3 : 1; });
+    return [bancoId, a, b, c, d, st.parcelas.length, pv, ps, st.receber.length, rv, st.pagamentos.length, pg,
+      (st.transferenciasBanco || []).length, st.regras.length, somaTexto(JSON.stringify(st.regras)),
+      st.titulos.length, versaoClassif].join('|');
+  }
+  /* Soma barata dos códigos — basta para notar troca de credor ou de
+     data sem montar texto grande a cada clique. */
+  function somaTexto(x) { const t = String(x || ''); let h = t.length; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return h; }
+  /* Ao entrar na tela de conciliação a classificação é refeita do zero:
+     o que foi editado em outra tela (nome de fornecedor, cadastro) não
+     precisa caber na assinatura. O cache só serve aos cliques dentro dela. */
+  let versaoClassif = 0;
+  function invalidarClassificacao() { versaoClassif++; cacheClassif = null; }
   function classificarLinhas(bancoId) {
+    const ass = assinaturaClassif(bancoId);
+    if (cacheClassif && cacheClassif.ass === ass && Date.now() - cacheClassif.em < 120000) return cacheClassif.res;
+    const res = classificarLinhasAgora(bancoId);
+    cacheClassif = { ass: ass, res: res, em: Date.now() };
+    return res;
+  }
+  function classificarLinhasAgora(bancoId) {
     const pend = linhasExtrato({ banco: bancoId, situacao: 'pendente' });
     const concretos = [], possiveis = [], sem = [];
     pend.forEach(function (l) {
@@ -15085,9 +15162,17 @@ ERP.store = (function () {
      No lote, o que identifica cada lançamento é o favorecido daquela
      linha, não o da primeira. Sem isso o relatório mostra uma médica
      recebendo trinta transferências e as outras nenhuma. */
-  const nomeDaLinha = l => (ERP.ofx && ERP.ofx.nomeLimpo)
-    ? ERP.ofx.nomeLimpo(l)
-    : (l.contraparte || String(l.memo || ''));
+  const cacheNomeLinha = new Map();
+  const nomeDaLinha = function (l) {
+    if (!(ERP.ofx && ERP.ofx.nomeLimpo)) return (l.contraparte || String(l.memo || ''));
+    const k = (l.contraparte || '') + '\u0001' + String(l.memo || '') + '\u0001' + (l.tipo || '');
+    let v = cacheNomeLinha.get(k);
+    if (v === undefined) {
+      if (cacheNomeLinha.size > 20000) cacheNomeLinha.clear();
+      v = ERP.ofx.nomeLimpo(l); cacheNomeLinha.set(k, v);
+    }
+    return v;
+  };
 
   const descricaoDaLinha = l => String(nomeDaLinha(l) || l.memo || '').slice(0, 60);
 
@@ -23060,7 +23145,7 @@ ERP.store = (function () {
     pagamentoCruzado, contaCorrenteEmpresas, EMPRESA_PADRAO, conciliarMutuo, relatorioMutuos,
     medicoSemPagamento, desfazerSemPagamento, semFaturamentoDaProdutividade, salvarContaBancaria, extratosDaConta, conciliacoesPorArquivo, movimentacaoBancaria, painelMutuos,
     detalheRetencoes, tirarRetencaoRepetida,
-    conciliarAplicacao, incluirLinhaManual, desfazerLinhaManual, moverExtrato, CODIGO_BANCO,
+    conciliarAplicacao, invalidarClassificacao, incluirLinhaManual, desfazerLinhaManual, moverExtrato, CODIGO_BANCO,
     conferenciaConciliacao, encargosDaConciliacao, linhasDoPagamento,
     calcularINSS, inssPorFaixa, calcularIRRF, baseIRRFEfetiva, calcularFGTS, calcularHolerite, funcionariosDaFolha, extrasComDiasPadrao,
     folhas, fecharFolha, cancelarFolha, previsaoFolha, datasDaFolha,
