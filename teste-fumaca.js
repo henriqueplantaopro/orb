@@ -2607,7 +2607,10 @@ function liberarParaFaturar(centro, competencia) {
     desde: Ut.addMeses(Ut.hoje(), -6).slice(0, 10) });
   verificar('locação vinculada ao contrato', v.ok, JSON.stringify(v.erro));
   const res = S.resultadoDoAtivo(parte.id);
-  verificar('receita acumulada é calculada pelos meses locados', res.meses >= 5 && res.receita > 0,
+  /* O contrato de exemplo tem fim de vigência: o número de meses
+     cobrados depende de "hoje". O que se prova é a conta — receita =
+     meses locados × valor mensal —, não um número fixo de meses. */
+  verificar('receita acumulada é calculada pelos meses locados', res.meses >= 1 && Math.abs(res.receita - res.meses * 1800) < 0.01,
     JSON.stringify([res.meses, res.receita]));
   verificar('resultado = receita − depreciação do período − manutenção',
     Math.abs(res.resultado - (res.receita - res.depreciacao_periodo - res.manutencao)) < 0.01, '');

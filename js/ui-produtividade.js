@@ -2049,8 +2049,25 @@ ERP.produtividade = (function () {
          "0 lançamentos". Sem a coluna, o tipo sai do próprio setor:
          se ele diz coordenação, é coordenação. */
       const semColTipo = !!cols && cols.tipo < 0;
+      /* O VALOR FORA DA COLUNA DO CABEÇALHO (v207). Na Ginecologia do
+         HMSA o bloco da coordenação vem com o cabeçalho "Setor | Valor"
+         colado à esquerda (Valor na 3ª coluna), mas o valor da linha
+         sai na 9ª, embaixo do "Valor" dos blocos de plantão. Lido só
+         pela coluna do cabeçalho, o valor dava zero e a linha da
+         coordenação era descartada — na Neonatologia, com o cabeçalho
+         completo, a mesma coordenação era reconhecida. Com a célula
+         do cabeçalho vazia e UM número na linha, é ele o valor. */
+      const valorDaLinha = function () {
+        if (!cols || cols.valor < 0) return 0;
+        if (txt(linha[cols.valor]) !== '') return valorNum(linha[cols.valor]);
+        const nums = cheias.filter(function (j) {
+          return j !== iSetor && j !== cols.tipo &&
+            (typeof linha[j] === 'number' || /^-?\s*(R\$)?\s*[\d.,]+$/.test(txt(linha[j]))) && valorNum(linha[j]) !== 0;
+        });
+        return nums.length === 1 ? valorNum(linha[nums[0]]) : 0;
+      };
       const c = cols && cols.tipo > -1 ? txt(linha[cols.tipo])
-        : (semColTipo && b && cheias.length >= 2 && valorNum(linha[cols.valor]) !== 0
+        : (semColTipo && b && cheias.length >= 2 && valorDaLinha() !== 0
             ? (/coordena/i.test(semAcento(b)) ? 'Coordenação' : 'Sem tipo') : '');
       const temDuracao = !!(cols && (
         (cols.duracao > -1 && txt(linha[cols.duracao]) !== '') ||
@@ -2124,7 +2141,7 @@ ERP.produtividade = (function () {
       }
       if (!medico || !b || !c || !cols) return;                   // linha de total do bloco
       const min = cols.duracao > -1 ? minutos(linha[cols.duracao]) : 0;
-      const val = cols.valor > -1 ? valorNum(linha[cols.valor]) : 0;
+      const val = valorDaLinha();
       /* ── LINHA COM VALOR E SEM HORÁRIO É COORDENAÇÃO ───────
 
          Pagamento sem plantão: nem início, nem fim, nem duração, e
