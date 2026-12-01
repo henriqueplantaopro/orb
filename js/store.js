@@ -17221,7 +17221,7 @@ ERP.store = (function () {
   /* MARCAÇÕES DO PROJETO (v205): "não tem produtividade" e "não tem
      faturamento", direto da lista de projetos. */
   function marcarProjeto(id, campo, valor) {
-    if (!pode('lancar')) return { erro: 'Seu perfil não altera o cadastro de projetos.' };
+    if (!podeMover('cadastros')) return { erro: 'Seu perfil não altera o cadastro de projetos.' };
     if (['sem_produtividade', 'sem_faturamento'].indexOf(campo) < 0) return { erro: 'Marcação desconhecida.' };
     const c = D.centro(id);
     if (!c || c.tipo !== 'projeto') return { erro: 'Projeto não encontrado.' };

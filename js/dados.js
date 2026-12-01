@@ -268,7 +268,7 @@ ERP.dados = (function () {
        procedimentos. A liberação da NOTA fica com o faturamento. */
     produtividade_dir: {
       produtividade: 'VMFA', ativos: 'VF', faturamento: 'VMF', contratos: 'VMF',
-      cadastros: 'V', procedimentos: 'VFA'
+      cadastros: 'VM', procedimentos: 'VFA'
     },
     produtividade_ger: {
       produtividade: 'VMFA', faturamento: 'VMF', contratos: 'VMF',
