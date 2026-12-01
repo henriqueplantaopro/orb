@@ -111,6 +111,10 @@ ERP.dados = (function () {
        fechamento registra a autorização do órgão; quem responde pelo
        faturamento libera a emissão. */
     { id: 'baixar_ativo', nome: 'Dar baixa em ativo (venda, sucata, perda)', grupo: 'Estoque' },
+    /* v208: a diretoria de produtividade cancela o fechamento que ela
+       lança — sem ganhar o "Cancelar parcela" do financeiro inteiro.
+       Fechamento com médico já pago continua exigindo o administrador. */
+    { id: 'cancelar_produtividade', nome: 'Cancelar fechamento de produtividade', grupo: 'Produtividade' },
     { id: 'autorizar_faturamento', nome: 'Registrar a autorização do órgão para faturar', grupo: 'Faturamento' },
     { id: 'liberar_faturamento', nome: 'Liberar o faturamento (permite emitir NF/fatura)', grupo: 'Faturamento' },
     { id: 'ver_doc_socio', nome: 'Ver documento com dado pessoal de sócio (RG, CPF, residência)', grupo: 'Documentação' },
@@ -340,7 +344,7 @@ ERP.dados = (function () {
        valor fidedigno, bloqueia médico e confirma o faturamento. NÃO
        paga e NÃO aprova pagamento — é a outra mão do processo. */
     { id: 'produtividade_dir', nome: 'Diretoria de produtividade',
-      acoes: ['produtividade', 'lancar', 'faturar', 'autorizar_faturamento', 'ver_custo', 'receber'],
+      acoes: ['produtividade', 'lancar', 'faturar', 'autorizar_faturamento', 'ver_custo', 'receber', 'cancelar_produtividade'],
       modulos: ['produtividade', 'faturamento', 'contratos', 'cadastros'] },
     { id: 'produtividade_ger', nome: 'Gerência de produtividade',
       acoes: ['produtividade', 'lancar', 'faturar', 'autorizar_faturamento', 'ver_custo', 'receber'],

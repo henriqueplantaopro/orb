@@ -9957,9 +9957,13 @@ ERP.store = (function () {
        devolvia ok com "1 cancelado" — o fechamento antigo continuava
        de pé e o médico aparecia com os dois. É a mesma correção que
        `cancelarFolha` já tinha. */
-    const internoCancelar = !!porSubstituicao;
-    if (!pode('cancelar') && !porSubstituicao) {
-      return { erro: 'Só diretoria ou sócio cancela lançamento.' };
+    /* v208: quem tem "cancelar fechamento de produtividade" cancela as
+       parcelas do lote como parte da operação — sem isso a permissão
+       nova esbarrava no `pode('cancelar')` de cada parcela. */
+    const internoCancelar = !!porSubstituicao || (!pode('cancelar') && pode('cancelar_produtividade'));
+    if (!pode('cancelar') && !pode('cancelar_produtividade') && !porSubstituicao) {
+      return { erro: 'Seu perfil não cancela fechamento de produtividade. A permissão é "Cancelar fechamento de ' +
+        'produtividade", em Administração › Perfis.' };
     }
     const l = st.lotesProdutividade.find(function (x) { return x.id === loteId; });
     if (!l) return { erro: 'Lote não encontrado.' };
