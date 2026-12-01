@@ -25,7 +25,10 @@ ERP.cadastros = (function () {
           return (D.empresas || []).filter(function (e) { return e.ativo !== false; }).length; } },
       { id: 'estrutura', nome: 'Matriz e filiais', req: 'lancar', conta: function () {
           return D.centros.filter(function (c) { return c.tipo !== 'projeto'; }).length; } },
-      { id: 'projetos', nome: 'Projetos', req: 'lancar', conta: function () {
+      /* Projetos é cadastro: quem tem Cadastros em M (a diretoria de
+         produtividade, por exemplo) vê e altera, mesmo sem mexer no
+         Financeiro. É a mesma regra que o banco aplica ao gravar. */
+      { id: 'projetos', nome: 'Projetos', req: 'lancar', reqModulo: 'cadastros', conta: function () {
           return D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo; }).length; } },
       { id: 'armazens', nome: 'Armazéns', req: 'estoque', conta: function () {
           return D.armazens.filter(function (a) { return a.ativo; }).length; } }
@@ -53,7 +56,7 @@ ERP.cadastros = (function () {
     // o menu mostra só o que o perfil pode abrir
     const visiveis = GRUPOS.map(function (g) {
       return { titulo: g.titulo, itens: g.itens.filter(function (i) {
-        return !i.req || S.pode(i.req) || S.pode('admin'); }) };
+        return !i.req || S.pode(i.req) || S.pode('admin') || (i.reqModulo && S.podeMover(i.reqModulo)); }) };
     }).filter(function (g) { return g.itens.length; });
     const todas = [].concat.apply([], visiveis.map(function (g) { return g.itens; }));
     if (!todas.some(function (i) { return i.id === aba; })) aba = todas.length ? todas[0].id : 'estrutura';
@@ -887,6 +890,10 @@ ERP.cadastros = (function () {
         });
       },
       acoes: [{ txt: c ? 'Salvar' : 'Cadastrar', cls: 'btn-aprovar', fn: function () {
+        if (!S.podeMover('cadastros')) {
+          return ERP.app.aviso('Seu perfil vê os cadastros, mas não altera. Peça em Administração › Perfis ' +
+            'o nível M em Cadastros.', 'erro');
+        }
         const nome = U.val('pj-nome');
         if (!nome) return ERP.app.aviso('Informe o nome do projeto.', 'erro');
         /* TODO PROJETO TEM CLIENTE. Sem ele, a nota não sabe para
