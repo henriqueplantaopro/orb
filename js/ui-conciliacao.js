@@ -1329,6 +1329,12 @@ ERP.conciliacao = (function () {
           (porLinha ? '<div></div>' : '<div>' + campoCredor(varias ? '' : nomeLinha(l)) + '</div>') + '</div>' +
 
         campoNF() +
+        /* v215: competência de referência. Pagamento à vista de
+           produtividade: projeto + competência da produtividade — é
+           assim que o fechamento, quando subir, acha este pagamento. */
+        '<div class="row2"><div><label for="cl-comp">Competência</label><input type="month" id="cl-comp" value="' +
+          U.compDe(l.data) + '"></div><div class="ajuda" style="margin-top:22px">Pagamento à vista de produtividade: ' +
+          'use o mês da produtividade e o projeto dela — o fechamento, ao subir, mostra este pagamento.</div></div>' +
         (!varias && (l.contraparte || l.tarifa)
           ? '<label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-weight:400">' +
             '<input type="checkbox" id="cl-regra" style="width:auto;margin-top:3px" checked>' +
@@ -1348,13 +1354,13 @@ ERP.conciliacao = (function () {
            fornecedor: o cadastro é outro modal e substituía este,
            jogando fora conta, centro, NF e descrição. */
         if (rascunho) {
-          ['cl-conta', 'cl-centro', 'cl-credor', 'cl-nf-doc', 'cl-desc'].forEach(function (id) {
+          ['cl-conta', 'cl-centro', 'cl-credor', 'cl-nf-doc', 'cl-desc', 'cl-comp'].forEach(function (id) {
             if (U.el(id) && rascunho[id] !== undefined && rascunho[id] !== '') U.setVal(id, rascunho[id]);
           });
         }
         U.el('cl-novo-credor').addEventListener('click', function () {
           const atual = {};
-          ['cl-conta', 'cl-centro', 'cl-credor', 'cl-nf-doc', 'cl-desc'].forEach(function (id) {
+          ['cl-conta', 'cl-centro', 'cl-credor', 'cl-nf-doc', 'cl-desc', 'cl-comp'].forEach(function (id) {
             if (U.el(id)) atual[id] = U.val(id);
           });
           ERP.lancamento.abrirCadastroRapido(U.val('cl-credor'), function (id, nome) {
@@ -1375,7 +1381,7 @@ ERP.conciliacao = (function () {
               'Cadastrar um novo com esse nome? Se for erro de digitação, cancele e escolha na lista.')) return;
         }
         const dados = { conta: U.val('cl-conta'), centro: U.val('cl-centro'),
-          documento: U.val('cl-nf-doc') || null };
+          documento: U.val('cl-nf-doc') || null, competencia: U.val('cl-comp') || null };
         dados.sem_nf = !dados.documento;   // sem número informado → entra no alerta até alguém preencher
         /* Uma NF não cobre várias saídas do extrato: em lote, o número
            e o anexo iam para TODAS as linhas, dando a mesma nota a

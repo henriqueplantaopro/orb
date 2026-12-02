@@ -1571,7 +1571,20 @@ ERP.faturamento = (function () {
         aviso: falhou.length ? 'Valor gravado, mas NÃO entraram: ' + falhou.join(', ') : '' };
     }
 
+    let aplicando = false;
     async function aplicar(autorizar) {
+      /* v216: um clique só — o segundo, enquanto o anexo sobe,
+         anexava o mesmo arquivo de novo. */
+      if (aplicando) return;
+      aplicando = true;
+      document.querySelectorAll('#modal-fundo button').forEach(function (b) { b.disabled = true; });
+      try { return await aplicarAgora(autorizar); }
+      finally {
+        aplicando = false;
+        document.querySelectorAll('#modal-fundo button').forEach(function (b) { b.disabled = false; });
+      }
+    }
+    async function aplicarAgora(autorizar) {
       /* No grupo, a confirmação é das SETE de uma vez — e ou passam
          todas ou não passa nenhuma. Depois dela, a autorização
          continua sendo o caminho de sempre, por uma especialidade:
@@ -2032,7 +2045,32 @@ ERP.faturamento = (function () {
     ['boleto', 'Boleto']
   ];
 
-  function revisarFaturamento(ref) {
+  /* v216: O QUE FOI DIGITADO NÃO SE PERDE AO ANEXAR. Anexar (e
+     remover) abre outra janela por cima, e a revisão era redesenhada
+     do zero com os dados gravados — a descrição da NF voltava ao texto
+     do sistema, o vencimento ao de antes. Antes de sair, guarda-se o
+     rascunho; ao voltar, ele é posto de novo nos campos. */
+  function rascunhoDaRevisao() {
+    const r = {};
+    ['rv-disc', 'rv-prot', 'rv-venc'].forEach(function (id) { if (U.el(id)) r[id] = U.el(id).value; });
+    r.setores = {};
+    document.querySelectorAll('[data-rv-setor]').forEach(function (e) { r.setores[e.dataset.rvSetor] = e.value; });
+    return r;
+  }
+  function aplicarRascunho(r) {
+    if (!r) return;
+    ['rv-disc', 'rv-prot', 'rv-venc'].forEach(function (id) {
+      if (U.el(id) && r[id] !== undefined && !U.el(id).readOnly) U.el(id).value = r[id];
+    });
+    document.querySelectorAll('[data-rv-setor]').forEach(function (e) {
+      if (r.setores && r.setores[e.dataset.rvSetor] !== undefined) {
+        e.value = r.setores[e.dataset.rvSetor];
+        e.dispatchEvent(new Event('input'));
+      }
+    });
+  }
+
+  function revisarFaturamento(ref, rascunho) {
     const par = String(ref).split('|');
     const d = S.dossieFaturamento(par[0], par[1]);
     if (d.erro) return ERP.app.aviso(d.erro, 'erro');
@@ -2265,7 +2303,7 @@ ERP.faturamento = (function () {
               (d.grupo && !dpois.erro ? ' Total do ' + d.grupo + ': ' + U.brl(dpois.valor) + '.' : ''), 'ok');
           } }]
         : [],
-      aoAbrir: function () { ligarRevisao(par, d); }
+      aoAbrir: function () { ligarRevisao(par, d); aplicarRascunho(rascunho); }
     });
   }
 
@@ -2300,6 +2338,7 @@ ERP.faturamento = (function () {
       b.addEventListener('click', function () {
         const id = this.dataset.rvDel;
         const an = (d.anexos || []).find(function (x) { return x.id === id; });
+        const rasc = rascunhoDaRevisao();
         ERP.app.modal({
           titulo: 'Remover documento',
           fecharTxt: 'Voltar',
@@ -2312,7 +2351,7 @@ ERP.faturamento = (function () {
             const r = S.removerAnexoDoFaturamento(par[0], par[1], id);
             if (ERP.app.erroDoRetorno(r)) return;
             ERP.app.fecharModal();
-            revisarFaturamento(par.join('|'));
+            revisarFaturamento(par.join('|'), rasc);
             /* Removeu o último documento: o alerta tem de ACENDER
                de novo, pela mesma razão que apaga ao anexar. */
             renderEsteira();
@@ -2324,7 +2363,7 @@ ERP.faturamento = (function () {
     });
     const anexar = U.el('rv-anexar');
     if (anexar) {
-      anexar.addEventListener('click', function () { anexarAoFaturamento(par); });
+      anexar.addEventListener('click', function () { anexarAoFaturamento(par, rascunhoDaRevisao()); });
     }
     const baixar = U.el('rv-baixar');
     if (baixar) {
@@ -2350,7 +2389,11 @@ ERP.faturamento = (function () {
      três vezes — é trabalho que o sistema estava criando. A
      classificação continua existindo para quem quiser usá-la, como
      escolha, não como pedágio. */
-  function anexarAoFaturamento(par) {
+  function anexarAoFaturamento(par, rascunho) {
+    /* v216: UM ENVIO POR VEZ. O botão seguia ativo enquanto o arquivo
+       subia; um segundo clique (ou o Enter) mandava o mesmo arquivo de
+       novo, e ele entrava duas vezes. */
+    let enviando = false;
     ERP.app.modal({
       titulo: 'Anexar ao faturamento · ' + U.fComp(par[1]),
       fecharTxt: 'Cancelar',
@@ -2377,9 +2420,12 @@ ERP.faturamento = (function () {
           'link temporário, para quem tem o módulo de Faturamento. São eles que vão junto com a nota ' +
           'no envio ao cliente.</div>',
       acoes: [{ txt: 'Anexar', cls: 'btn-aprovar', fn: async function () {
+        if (enviando) return;
         const campo = U.el('ax-arq');
         const arquivos = campo && campo.files ? Array.prototype.slice.call(campo.files) : [];
         if (!arquivos.length) return ERP.app.aviso('Escolha ao menos um arquivo.', 'erro');
+        enviando = true;
+        document.querySelectorAll('#modal-fundo button').forEach(function (b) { b.disabled = true; });
         const tipo = U.val('ax-tipo') || 'outro';
         const falhou = [];
         let n = 0;
@@ -2397,7 +2443,7 @@ ERP.faturamento = (function () {
           n++;
         }
         ERP.app.fecharModal();
-        revisarFaturamento(par.join('|'));
+        revisarFaturamento(par.join('|'), rascunho);
         /* ANEXOU, O ALERTA TEM DE APAGAR.
 
            Só o modal de revisão era redesenhado. A esteira atrás

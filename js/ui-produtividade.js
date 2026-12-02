@@ -15,6 +15,7 @@ ERP.produtividade = (function () {
 
   function montar() {
     U.el('pr-arquivo').addEventListener('change', abrir);
+    if (U.el('pr-fechar')) U.el('pr-fechar').addEventListener('click', fecharArquivo);
     document.querySelectorAll('#pr-nav button').forEach(function (b) {
       b.addEventListener('click', function () {
         document.querySelectorAll('#pr-nav button').forEach(function (x) {
@@ -30,7 +31,198 @@ ERP.produtividade = (function () {
         if (b.dataset.praba === 'cobertura') renderCobertura();
       });
     });
+    document.querySelectorAll('#pr-sub [data-prsub]').forEach(function (b) {
+      b.addEventListener('click', function () { abrirSub(b.dataset.prsub); });
+    });
     atualizarAlerta();
+  }
+
+  function abrirSub(qual) {
+    document.querySelectorAll('#pr-sub [data-prsub]').forEach(function (x) {
+      x.setAttribute('aria-selected', x.dataset.prsub === qual ? 'true' : 'false');
+    });
+    U.el('pr-sub-prod').style.display = qual === 'prod' ? '' : 'none';
+    U.el('pr-sub-antec').style.display = qual === 'antec' ? '' : 'none';
+    if (qual === 'antec') renderAntecipados();
+  }
+
+  /* ── PAGAMENTOS ANTECIPADOS (v216) ───────────────────────
+     A diretoria pede o pagamento de um médico antes do fechamento:
+     busca o médico (ou cadastra), escolhe projeto, competência e
+     valor. O pedido vira título a pagar; o financeiro paga e concilia;
+     aqui se vê o que já saiu. */
+  let pa = { sel: null, fComp: '', fSit: '' };
+  const PA_CAMPOS = ['pa-nome', 'pa-doc', 'pa-razao', 'pa-forma', 'pa-tipo-chave', 'pa-pix', 'pa-banco', 'pa-agencia', 'pa-conta'];
+  function renderAntecipados() {
+    const box = U.el('pr-sub-antec');
+    if (!box) return;
+    const podeLancar = S.podeMover('produtividade');
+    const projetos = D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo !== false && D.temRepasse(c); })
+      .sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); });
+    box.innerHTML =
+      (podeLancar ? '<h2>Novo pedido de pagamento<span class="sub">antes do fechamento do mês</span></h2>' +
+        '<label for="pa-busca">Médico</label>' +
+        '<div style="position:relative"><input id="pa-busca" autocomplete="off" placeholder="Digite parte do nome ou do CPF/CNPJ…">' +
+          '<div id="pa-res" class="pa-res" style="display:none"></div></div>' +
+        '<div id="pa-quem" class="ajuda"></div>' +
+        '<div class="row2"><div><label for="pa-nome">Nome *</label><input id="pa-nome"></div>' +
+          '<div><label for="pa-doc">CPF ou CNPJ *</label><input id="pa-doc" inputmode="numeric"></div></div>' +
+        '<div class="row2"><div><label for="pa-razao">Razão social (se tiver)</label><input id="pa-razao"></div>' +
+          '<div><label for="pa-forma">Recebe por *</label><select id="pa-forma"><option value="pix">PIX</option>' +
+            '<option value="ted">Transferência (banco, agência e conta)</option></select></div></div>' +
+        '<div class="row2" id="pa-linha-pix"><div><label for="pa-tipo-chave">Tipo de chave</label><select id="pa-tipo-chave">' +
+            ['CPF', 'CNPJ', 'E-mail', 'Telefone', 'Aleatória'].map(function (t) { return '<option>' + t + '</option>'; }).join('') +
+          '</select></div><div><label for="pa-pix">Chave PIX *</label><input id="pa-pix"></div></div>' +
+        '<div class="row3" id="pa-linha-ted" style="display:none"><div><label for="pa-banco">Banco *</label><input id="pa-banco"></div>' +
+          '<div><label for="pa-agencia">Agência *</label><input id="pa-agencia"></div>' +
+          '<div><label for="pa-conta">Conta *</label><input id="pa-conta"></div></div>' +
+        '<div class="row3"><div><label for="pa-centro">Projeto *</label><select id="pa-centro"><option value="">Escolher…</option>' +
+            projetos.map(function (c) { return '<option value="' + c.id + '">' + U.esc((c.codigo ? c.codigo + ' · ' : '') + (c.curto || c.nome)) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div><label for="pa-comp">Competência *</label><input type="month" id="pa-comp" value="' + U.mesAtual() + '"></div>' +
+          '<div><label for="pa-valor">Valor a pagar agora (R$) *</label><input id="pa-valor" class="num" inputmode="decimal"></div></div>' +
+        '<div class="row2"><div><label for="pa-venc">Pagar em</label><input type="date" id="pa-venc" value="' + U.hoje() + '"></div>' +
+          '<div><label for="pa-obs">Observação</label><input id="pa-obs" placeholder="opcional"></div></div>' +
+        '<div style="margin-top:10px"><button class="btn-aprovar" id="pa-salvar">Pedir pagamento</button> ' +
+          '<button class="btn-sm" id="pa-limpar">Limpar</button></div><hr>'
+        : '<div class="ajuda">Seu perfil acompanha os pagamentos antecipados; quem pede é a produtividade.</div>') +
+      '<h2>Pagamentos antecipados<span class="sub">o pago é o que a conciliação do banco confirmou</span></h2>' +
+      '<div class="filtros" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">' +
+        '<div><label for="pa-f-comp">Competência</label><input type="month" id="pa-f-comp" value="' + U.esc(pa.fComp) + '"></div>' +
+        '<div><label for="pa-f-sit">Situação</label><select id="pa-f-sit">' +
+          [['', 'Todas'], ['a_pagar', 'A pagar'], ['pago', 'Pagos'], ['parcial', 'Pagos em parte'], ['cancelado', 'Cancelados']].map(function (o) {
+            return '<option value="' + o[0] + '"' + (pa.fSit === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+        '</select></div></div>' +
+      '<div id="pa-lista"></div>';
+    if (podeLancar) ligarFormAntecipado();
+    U.el('pa-f-comp').addEventListener('change', function () { pa.fComp = this.value; listaAntecipados(); });
+    U.el('pa-f-sit').addEventListener('change', function () { pa.fSit = this.value; listaAntecipados(); });
+    listaAntecipados();
+  }
+
+  function listaAntecipados() {
+    const box = U.el('pa-lista');
+    if (!box) return;
+    const lista = S.pagamentosAntecipados({ competencia: pa.fComp || undefined, situacao: pa.fSit || undefined });
+    const SIT = { a_pagar: 'a pagar', pago: 'pago', parcial: 'pago em parte', cancelado: 'cancelado' };
+    const total = function (k) { return lista.filter(function (x) { return x.situacao !== 'cancelado'; })
+      .reduce(function (t, x) { return Math.round((t + (x[k] || 0)) * 100) / 100; }, 0); };
+    box.innerHTML = !lista.length
+      ? '<div class="sub" style="margin:10px 0">Nenhum pagamento antecipado' + (pa.fComp ? ' em ' + U.fComp(pa.fComp) : '') + '.</div>'
+      : '<div class="resumo-linha"><span>Pedido</span><span class="v">' + U.brl(total('valor')) + '</span></div>' +
+        '<div class="resumo-linha"><span>Pago (conciliado)</span><span class="v">' + U.brl(total('pago')) + '</span></div>' +
+        '<table class="tabela" id="pa-tab"><colgroup><col style="width:110px"><col><col style="width:16%"><col style="width:100px">' +
+          '<col style="width:130px"><col style="width:130px"><col style="width:150px"><col style="width:100px"></colgroup><thead><tr><th>Pedido em</th><th>Médico</th><th>Projeto</th><th>Competência</th>' +
+          '<th class="num">Valor</th><th class="num">Pago</th><th>Situação</th><th></th></tr></thead><tbody>' +
+        lista.map(function (x) {
+          const pagoTxt = x.pagamentos.length
+            ? x.pagamentos.map(function (p) { return U.fData(p.data); }).join(', ') + (x.conciliado ? ' · conciliado' : '')
+            : '';
+          return '<tr' + (x.situacao === 'cancelado' ? ' class="cancelada"' : '') + '>' +
+            '<td class="mono">' + (x.pedido_em ? U.fData(U.dataLocal(x.pedido_em)) : '—') +
+              (x.pedido_por ? '<div class="sub">' + U.esc(String(x.pedido_por).split(' ')[0]) + '</div>' : '') + '</td>' +
+            '<td>' + U.esc(x.credor.nome) + (x.credor.documento ? '<div class="sub mono">' + U.esc(x.credor.documento) + '</div>' : '') +
+              (x.obs ? '<div class="sub">' + U.esc(x.obs) + '</div>' : '') + '</td>' +
+            '<td>' + U.esc(x.projeto.curto || x.projeto.nome || '') + '</td>' +
+            '<td class="mono">' + U.fComp(x.competencia) + '</td>' +
+            '<td class="num">' + U.brl(x.valor) + '</td>' +
+            '<td class="num">' + (x.pago ? U.brl(x.pago) : '—') + '</td>' +
+            '<td><span class="badge ' + (x.situacao === 'pago' ? 'b-pago' : x.situacao === 'cancelado' ? 'b-cancelado' : 'b-aberto') + '">' +
+              SIT[x.situacao] + '</span>' + (pagoTxt ? '<div class="sub">' + pagoTxt + '</div>' : '') + '</td>' +
+            '<td>' + (x.situacao === 'a_pagar' && S.podeMover('produtividade')
+              ? '<button class="btn-sm" data-pa-canc="' + x.parcela_id + '">Cancelar</button>' : '') + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    box.querySelectorAll('[data-pa-canc]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const id = this.dataset.paCanc;
+        ERP.app.modal({ titulo: 'Cancelar pedido de pagamento', fecharTxt: 'Voltar',
+          corpo: '<label for="pa-motivo">Motivo *</label><input id="pa-motivo">',
+          acoes: [{ txt: 'Cancelar pedido', cls: 'btn-cancelar', fn: function () {
+            const r = S.cancelarPagamentoAntecipado(id, U.val('pa-motivo'));
+            if (ERP.app.erroDoRetorno(r)) return;
+            ERP.app.fecharModal(); listaAntecipados(); ERP.app.aviso('Pedido cancelado.', 'ok');
+          } }] });
+      });
+    });
+  }
+
+  function preencherMedico(c) {
+    pa.sel = c ? c.id : null;
+    const v = function (id, x) { if (U.el(id)) U.el(id).value = x || ''; };
+    v('pa-nome', c && c.nome); v('pa-doc', c && c.documento); v('pa-razao', c && c.razao_social);
+    v('pa-forma', c && c.forma_pagamento === 'ted' ? 'ted' : 'pix');
+    v('pa-pix', c && c.pix); v('pa-banco', c && c.banco); v('pa-agencia', c && c.agencia); v('pa-conta', c && c.conta_bancaria);
+    if (c && c.tipo_chave && U.el('pa-tipo-chave')) {
+      const op = Array.from(U.el('pa-tipo-chave').options).find(function (o) {
+        return o.text.toLowerCase().replace(/[^a-z]/g, '') === String(c.tipo_chave).toLowerCase().normalize('NFD').replace(/[^a-z]/g, ''); });
+      if (op) U.el('pa-tipo-chave').value = op.value;
+    }
+    trocarForma();
+    U.el('pa-quem').innerHTML = c
+      ? 'Médico já cadastrado: <b>' + U.esc(c.nome) + '</b>. Os dados abaixo vêm do cadastro — o que você mudar é gravado nele.'
+      : 'Médico novo: preencha os dados e ele é cadastrado ao pedir o pagamento.';
+  }
+  function trocarForma() {
+    const ted = U.val('pa-forma') === 'ted';
+    U.el('pa-linha-pix').style.display = ted ? 'none' : '';
+    U.el('pa-linha-ted').style.display = ted ? '' : 'none';
+  }
+  function ligarFormAntecipado() {
+    const busca = U.el('pa-busca'), res = U.el('pa-res');
+    U.selectComBusca(U.el('pa-centro'), { placeholder: 'Digite parte do nome ou o código…' });
+    U.el('pa-forma').addEventListener('change', trocarForma);
+    const semAc = function (t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); };
+    busca.addEventListener('input', function () {
+      const q = semAc(this.value).trim(), dig = this.value.replace(/\D/g, '');
+      if (q.length < 2) { res.style.display = 'none'; return; }
+      const achados = D.credores.filter(function (c) {
+        if (c.tipo !== 'medico' || c.ativo === false) return false;
+        return semAc(c.nome).indexOf(q) > -1 || semAc(c.razao_social).indexOf(q) > -1 ||
+          (dig.length >= 3 && String(c.documento || '').replace(/\D/g, '').indexOf(dig) > -1);
+      }).slice(0, 12);
+      res.innerHTML = achados.map(function (c) {
+        return '<div class="pa-op" data-pa-cr="' + c.id + '">' + U.esc(c.nome) +
+          (c.documento ? ' <span class="sub mono">' + U.esc(c.documento) + '</span>' : '') + '</div>';
+      }).join('') + '<div class="pa-op pa-novo" data-pa-cr="">+ Não está na lista — cadastrar novo médico</div>';
+      res.style.display = '';
+      res.querySelectorAll('[data-pa-cr]').forEach(function (o) {
+        o.addEventListener('mousedown', function (e) {
+          e.preventDefault();
+          const c = this.dataset.paCr ? D.credor(this.dataset.paCr) : null;
+          preencherMedico(c);
+          if (!c) U.setVal('pa-nome', busca.value.replace(/\d/g, '').trim());
+          busca.value = c ? c.nome : '';
+          res.style.display = 'none';
+        });
+      });
+    });
+    busca.addEventListener('blur', function () { setTimeout(function () { res.style.display = 'none'; }, 150); });
+    U.el('pa-limpar').addEventListener('click', function () { pa.sel = null; renderAntecipados(); });
+    let enviando = false;
+    U.el('pa-salvar').addEventListener('click', function () {
+      if (enviando) return;
+      const dadosMed = {
+        id: pa.sel || undefined, nome: U.val('pa-nome'), documento: U.val('pa-doc'), razao_social: U.val('pa-razao'),
+        forma_pagamento: U.val('pa-forma'), tipo_chave: U.val('pa-tipo-chave'), pix: U.val('pa-pix'),
+        banco: U.val('pa-banco'), agencia: U.val('pa-agencia'), conta_bancaria: U.val('pa-conta')
+      };
+      if (!U.val('pa-centro')) return ERP.app.aviso('Escolha o projeto.', 'erro');
+      if (!(U.parseValor(U.val('pa-valor')) > 0)) return ERP.app.aviso('Informe o valor a pagar.', 'erro');
+      enviando = true;
+      try {
+        const m = S.salvarMedico(dadosMed);
+        if (ERP.app.erroDoRetorno(m)) return;
+        const r = S.solicitarPagamentoAntecipado({ credor: m.credor.id, centro: U.val('pa-centro'),
+          competencia: U.val('pa-comp'), valor: U.parseValor(U.val('pa-valor')), venc: U.val('pa-venc'), obs: U.val('pa-obs') });
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.aviso('Pagamento pedido: ' + U.esc(m.credor.nome) + ' · ' + U.brl(r.titulo.valor_total) +
+          (m.novo ? ' — médico cadastrado.' : '.') + ' Já está no contas a pagar do financeiro.', 'ok');
+        pa.sel = null;
+        renderAntecipados();
+      } finally { enviando = false; }
+    });
+    preencherMedico(null);
+    U.el('pa-quem').innerHTML = '';
   }
 
   /* Contador na aba "Cobertura" — só liga a partir do dia 11, olhando
@@ -1138,6 +1330,59 @@ ERP.produtividade = (function () {
   }
 
   /* ── leitura ────────────────────────────────────────────*/
+  /* ── O À VISTA QUE O SISTEMA JÁ CONHECE (v215) ───────────
+     Para cada médico com "Pagamento à vista" na planilha, procura o
+     pagamento lançado na conciliação com o projeto e a competência
+     escolhidos. Achou: mostra valor e data (ou valores e datas, se foi
+     em partes), para conferir com a planilha. Não achou: não diz nada
+     daquele médico — a falta de registro não é erro de quem lança. */
+  function achadosVista(L, centro, comp) {
+    if (!L || !L.vista || !centro || !comp) return [];
+    return Object.keys(L.vista).map(function (k) {
+      const pg = (L.pagto || {})[k] || {};
+      const nome = ((L.medicos || {})[k] || {}).nome || k;
+      const pags = S.pagamentosAVista({ centro: centro, competencia: comp, documento: pg.documento, nome: nome });
+      if (!pags.length) return null;
+      const soma = Math.round(pags.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+      return { chave: k, medico: nome, planilha: L.vista[k], pagamentos: pags, soma: soma };
+    }).filter(Boolean);
+  }
+  function desenharAchadosVista() {
+    const box = U.el('pr-vista-achados');
+    if (!box) return;
+    const ach = achadosVista(lote, U.val('pr-centro'), U.val('pr-comp'));
+    box.innerHTML = ach.length
+      ? '<div style="margin-top:6px"><b>Pagamentos à vista registrados no sistema</b> (projeto e competência escolhidos):' +
+          '<ul style="margin:4px 0 0 18px;padding:0">' + ach.map(function (a) {
+            const bate = Math.abs(a.soma - a.planilha) < 0.01;
+            return '<li>' + U.esc(a.medico) + ': ' + a.pagamentos.map(function (x) {
+                return U.brl(x.valor) + ' em ' + U.fData(x.data); }).join(' + ') +
+              (a.pagamentos.length > 1 ? ' = ' + U.brl(a.soma) : '') +
+              (bate ? ' <span class="sub">— confere com a planilha</span>'
+                : ' <span class="erro">— a planilha diz ' + U.brl(a.planilha) + '</span>') + '</li>';
+          }).join('') + '</ul></div>'
+      : '';
+  }
+
+  /* ── FECHAR SEM LANÇAR (v215) ───────────────────────────
+     Subiu a planilha e não vai lançar: descarta a leitura e tudo o que
+     foi marcado na prévia (bloqueios, dados bancários, respostas) e
+     devolve a tela limpa, como se nada tivesse sido aberto. */
+  function fecharArquivo() {
+    lote = null;
+    alvoImport = null; desenharAlvo();
+    complementar = null; zerosAceitos = null;
+    Object.keys(bloqueiosPre).forEach(function (k) { delete bloqueiosPre[k]; });
+    Object.keys(motivosPre).forEach(function (k) { delete motivosPre[k]; });
+    Object.keys(bancariosPre).forEach(function (k) { delete bancariosPre[k]; });
+    const arq = U.el('pr-arquivo'); if (arq) arq.value = '';
+    const saida = U.el('pr-saida'); if (saida) saida.innerHTML = '';
+    mostrarFechar();
+  }
+  function mostrarFechar() {
+    const b = U.el('pr-fechar'); if (b) b.style.display = lote ? '' : 'none';
+  }
+
   function abrir(e) {
     const arq = e.target.files && e.target.files[0];
     if (!arq) return;
@@ -2722,6 +2967,7 @@ ERP.produtividade = (function () {
     const extras = L.conferencias || [];
     const divergeExtra = extras.some(function (c) { return c.diverge; });
 
+    setTimeout(mostrarFechar, 0);
     U.el('pr-saida').innerHTML =
       '<div class="pr-cab">' +
         '<div><label>Projeto no arquivo</label><input value="' +
@@ -2788,7 +3034,9 @@ ERP.produtividade = (function () {
         const d = descontarAVista(L, (function () { const x = L.vista, y = L.desconto; L.vista = {}; L.desconto = {}; const l = porMedico(L); L.vista = x; L.desconto = y; return l; })());
         return '<div class="aviso" style="margin:10px 0" id="pr-vista"><b>Pagamento à vista já feito: ' + U.brl(L.vista_total) +
           '.</b> A aba Financeiro traz o que já foi pago à vista; esse valor sai do título de cada médico ' +
-          '(fica na composição como "Pagamento à vista — já pago") e só o resto à pagar é lançado.' +
+          '(fica na composição como "Pagamento à vista — já pago") e só o resto à pagar é lançado. ' +
+          'No Resultado do projeto, o custo continua sendo a produtividade inteira (' + U.brl(L.soma_produtividade) + ').' +
+          '<div id="pr-vista-achados"></div>' +
           (d.quitados.length ? '<div style="margin-top:4px">Recebeu tudo à vista — <b>não gera título</b>: ' +
             d.quitados.map(function (m) { return U.esc(m.medico) + ' (' + U.brl(m.vista) + ')'; }).join(', ') + '.</div>' : '') +
           (d.sem_destino.length ? '<div class="erro" style="margin-top:4px">Pagamento à vista de quem não está nas abas de ' +
@@ -3027,8 +3275,10 @@ ERP.produtividade = (function () {
     });
     // trocar o projeto ou a competência recalcula o vencimento
     U.selectComBusca(U.el('pr-centro'), { placeholder: 'Digite parte do nome ou o código…' });
+    setTimeout(desenharAchadosVista, 0);
     ['pr-centro', 'pr-comp'].forEach(function (id) {
       U.el(id).addEventListener('change', function () {
+        desenharAchadosVista();
         const cc = U.val('pr-centro');
         U.setVal('pr-venc', venctoSugerido(U.val('pr-comp'), cc));
         U.el('pr-venc-nota').textContent = textoVencto(cc);
@@ -3360,6 +3610,7 @@ ERP.produtividade = (function () {
     const tituloIds = [];
     const paresGerados = [];   // médico → título, para aplicar os bloqueios marcados
     let valorLote = 0;
+    let brutoLote = 0;   // v215: a produtividade inteira dos que entraram (custo do Resultado)
     let complementares = 0;
     novos = 0; atualizados = 0; divergencias = []; errosBancarios = [];
     docsRepetidosNoArquivo = docsRepetidos(L);
@@ -3436,6 +3687,7 @@ ERP.produtividade = (function () {
       }, [{ num: 1, venc: venc, comp: comp, valor: m.valor }]);
       if (r.ok) {
         feitos++; tituloIds.push(r.titulo.id); valorLote += r.titulo.valor_total;
+        brutoLote += (m.valor_produtividade != null ? m.valor_produtividade : m.valor);
         paresGerados.push({ chave: chaveNome(m.medico), titulo_id: r.titulo.id });
         if (ref !== refBase) complementares++;
       } else if (r.duplicado) repetidos++;
@@ -3443,9 +3695,21 @@ ERP.produtividade = (function () {
     });
     let loteFeito = null, bloqueadosFeitos = 0;
     if (tituloIds.length) {
+      /* Quem recebeu tudo à vista não gera título, mas a produtividade
+         dele é custo do projeto do mesmo jeito. */
+      const semDesc = (function () { const x = L.vista, y = L.desconto; L.vista = {}; L.desconto = {};
+        const l = porMedico(L); L.vista = x; L.desconto = y; return l; })();
+      const quitados = descontarAVista(L, semDesc).quitados;
+      quitados.forEach(function (m) { brutoLote += (m.valor_produtividade != null ? m.valor_produtividade : 0); });
+      const achados = achadosVista(L, centro, comp);
       const lotReg = S.registrarLoteProdutividade({
         centro: centro, competencia: comp, arquivo: L.arquivo, periodo: L.periodo,
-        titulo_ids: tituloIds, medicos: tituloIds.length, valor: valorLote
+        titulo_ids: tituloIds, medicos: tituloIds.length, valor: valorLote,
+        valor_produtividade: Math.round(brutoLote * 100) / 100,
+        vista_total: L.vista_total || 0, desconto_total: L.desconto_total || 0,
+        vista_identificada: achados.map(function (a) {
+          return { medico: a.medico, valor_planilha: a.planilha, pagamentos: a.pagamentos };
+        })
       });
       /* Aplica os bloqueios marcados na conferência, antes de qualquer
          pagamento ser solicitado. */
@@ -3500,6 +3764,7 @@ ERP.produtividade = (function () {
       divergencias: divergencias.length };
     if (feitos > 0) {
       lote = null;
+      mostrarFechar();
       alvoImport = null; desenharAlvo();
       Object.keys(bloqueiosPre).forEach(function (k) { delete bloqueiosPre[k]; });
       Object.keys(motivosPre).forEach(function (k) { delete motivosPre[k]; });

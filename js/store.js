@@ -3820,6 +3820,9 @@ ERP.store = (function () {
           (bloq.motivo ? ' (' + bloq.motivo + ')' : '') +
           '. A liberação é na aba de lançamentos da produtividade.' };
     }
+    /* v216: pagamento ANTECIPADO não tem fechamento — é pedido antes
+       dele, pela própria produtividade. Só o bloqueio (acima) segura. */
+    if (tit.antecipado) return null;
     /* NÃO ACHAR O FECHAMENTO: quando isso trava e quando não.
 
        Título que veio de IMPORTAÇÃO carrega `origem_ref` ("FECH-…"), e
@@ -4368,9 +4371,18 @@ ERP.store = (function () {
       arquivo: d.arquivo, periodo: d.periodo || '',
       titulo_ids: d.titulo_ids.slice(), medicos: d.medicos || 0,
       valor: Math.round((d.valor || 0) * 100) / 100,
+      /* v215: o CUSTO do mês e o FINANCEIRO não são o mesmo número
+         quando parte já foi paga à vista (ou retida na NF). O lote
+         guarda os dois: `valor` é o que vira título; `valor_produtividade`
+         é a produtividade inteira, que é o custo do projeto no Resultado. */
+      valor_produtividade: d.valor_produtividade > 0 ? Math.round(d.valor_produtividade * 100) / 100 : undefined,
+      vista_total: d.vista_total > 0 ? Math.round(d.vista_total * 100) / 100 : undefined,
+      desconto_total: d.desconto_total > 0 ? Math.round(d.desconto_total * 100) / 100 : undefined,
+      vista_identificada: Array.isArray(d.vista_identificada) && d.vista_identificada.length ? d.vista_identificada : undefined,
       criado_por: usuario().nome, criado_por_id: (usuario() || {}).id || null,
       criado_em: new Date(), cancelado: false
     };
+    Object.keys(l).forEach(function (k) { if (l[k] === undefined) delete l[k]; });
     st.lotesProdutividade.push(l);
     logar('produtividade', l.id, 'lançou lote', l.arquivo + ' · ' + l.medicos + ' médico(s) · ' + U.brl(l.valor));
     return l;
@@ -4812,7 +4824,7 @@ ERP.store = (function () {
       const ids = projetosDoGrupo(grupo);
       const bases = ids.map(function (id) {
         const lotes = fechamentosVivosDe(id, competencia);
-        return { centro: id, base: Math.round(lotes.reduce(function (t, x) { return t + (x.valor || 0); }, 0) * 100) / 100 };
+        return { centro: id, base: Math.round(lotes.reduce(function (t, x) { return t + custoDoLote(x); }, 0) * 100) / 100 };
       }).filter(function (b) { return b.base > 0; }).sort(function (a, b) {
         return ordemCodigo(D.centro(a.centro) || {}, D.centro(b.centro) || {}); });
       const tot = bases.reduce(function (t, b) { return t + b.base; }, 0);
@@ -9503,6 +9515,177 @@ ERP.store = (function () {
      e antes só havia "complemento" (soma) ou "pular repetidos" (ignora
      a correção). Os lançamentos anteriores são CANCELADOS, não
      apagados: ficam no histórico com o motivo. */
+
+  /* ── PAGAMENTOS ANTECIPADOS (v216) ──────────────────────
+     A diretoria de produtividade pede, antes do fechamento, o
+     pagamento de um médico: projeto, competência e valor. Vira um
+     título a pagar de produtividade (origem 'produtividade', a que o
+     perfil dela pode criar), marcado `antecipado`, sem fechamento a
+     confirmar. O financeiro paga e concilia como qualquer título; a
+     diretora acompanha aqui o que já saiu. Quando o fechamento do mês
+     subir, o pagamento aparece como "à vista já registrado" (v215). */
+  function salvarMedico(d) {
+    if (!podeMover('produtividade') && !podeMover('cadastros')) {
+      return { erro: 'Seu perfil não cadastra médico.' };
+    }
+    d = d || {};
+    const nome = String(d.nome || '').replace(/\s+/g, ' ').trim();
+    if (nome.length < 3) return { erro: 'Informe o nome do médico.' };
+    const doc = String(d.documento || '').replace(/\D/g, '');
+    if (doc && doc.length !== 11 && doc.length !== 14) return { erro: 'CPF tem 11 dígitos e CNPJ, 14.' };
+    const v = validarDadosBancarios(d);
+    if (v.erro) return v;
+    let c = d.id ? D.credor(d.id) : null;
+    /* O dígito é conferido no documento NOVO ou ALTERADO. O que já está
+       no cadastro e não mudou não trava o pedido — corrige-se no
+       cadastro, sem segurar o pagamento do médico. */
+    const docAntes = c ? String(c.documento || '').replace(/\D/g, '') : '';
+    if (doc && doc !== docAntes && !(doc.length === 11 ? U.cpfValido(doc) : U.cnpjValido(doc))) {
+      return { erro: 'CPF/CNPJ com dígito verificador inválido — confira.' };
+    }
+    if (d.id && !c) return { erro: 'Cadastro não encontrado.' };
+    if (c && c.tipo !== 'medico') return { erro: 'Este cadastro não é de médico: use Cadastros › Fornecedores.' };
+    if (doc) {
+      const outro = D.credores.find(function (x) {
+        return x.id !== (c && c.id) && String(x.documento || '').replace(/\D/g, '') === doc;
+      });
+      if (outro) return { erro: 'Este CPF/CNPJ já está cadastrado para ' + outro.nome + ' — busque por ele.', credor_existente: outro.id };
+    }
+    const novo = !c;
+    if (novo) {
+      c = { id: novoId('cr'), nome: nome, tipo: 'medico', ativo: true, conta_padrao: '3.01' };
+      D.credores.push(c);
+    }
+    c.nome = nome;
+    if (doc) c.documento = U.cnpj ? U.cnpj(doc) : doc;
+    c.razao_social = String(d.razao_social || '').trim();
+    if (d.crm !== undefined) c.crm = String(d.crm || '').trim();
+    if (doc.length === 14 && !c.regime) c.regime = 'pj';
+    const r = informarDadosBancarios(c.id, d);
+    if (r.erro) return r;
+    logar('credor', c.id, novo ? 'cadastrou médico (pagamento antecipado)' : 'atualizou médico (pagamento antecipado)', nome);
+    return { ok: true, credor: c, novo: novo };
+  }
+
+  function solicitarPagamentoAntecipado(d) {
+    if (!podeMover('produtividade')) return { erro: 'Seu perfil não lança pagamento de produtividade.' };
+    d = d || {};
+    const c = D.credor(d.credor);
+    if (!c) return { erro: 'Escolha o médico (ou cadastre).' };
+    if (c.tipo !== 'medico') return { erro: 'O favorecido precisa ser um cadastro de médico.' };
+    const proj = D.centro(d.centro);
+    if (!proj || proj.tipo !== 'projeto') return { erro: 'Escolha o projeto.' };
+    if (!/^\d{4}-\d{2}$/.test(d.competencia || '')) return { erro: 'Escolha a competência.' };
+    const valor = Math.round((Number(d.valor) || 0) * 100) / 100;
+    if (!(valor > 0)) return { erro: 'Informe o valor a pagar.' };
+    const venc = d.venc || U.hoje();
+    const regime = regimeDoCredor(c.id);
+    const r = criarTitulo({
+      _interno: true,
+      descricao: 'Pagamento antecipado de produtividade ' + U.fComp(d.competencia) + ' · ' + (proj.curto || proj.nome),
+      documento: '', sem_nf: true, nf_dispensada: !regimeExigeNota(regime),
+      tipo_titulo: 'medicao', credor: c.id, conta: '3.01', centro: proj.id, emissao: U.hoje(),
+      origem: 'produtividade', origem_ref: 'ANTEC-' + novoId('pa'),
+      obs: 'Pagamento antecipado pedido pela produtividade' + (d.obs ? ' · ' + d.obs : '')
+    }, [{ num: 1, venc: venc, comp: d.competencia, valor: valor }]);
+    if (r.erro) return r;
+    r.titulo.antecipado = true;
+    st.parcelas.filter(function (p) { return p.titulo_id === r.titulo.id; })
+      .forEach(function (p) { p.antecipado = true; if (d.obs) p.obs_antecipado = d.obs; });
+    logar('produtividade', r.titulo.id, 'pediu pagamento antecipado',
+      c.nome + ' · ' + (proj.curto || '') + ' · ' + U.fComp(d.competencia) + ' · ' + U.brl(valor));
+    return { ok: true, titulo: r.titulo };
+  }
+
+  function pagamentosAntecipados(f) {
+    f = f || {};
+    const lista = [];
+    st.titulos.forEach(function (t) {
+      if (!t.antecipado) return;
+      st.parcelas.forEach(function (p) {
+        if (p.titulo_id !== t.id) return;
+        if (f.competencia && p.comp !== f.competencia) return;
+        if (f.centro && p.centro !== f.centro) return;
+        const pags = pagamentosDe(p.id);
+        const pago = Math.round(pags.reduce(function (x, y) { return x + (y.valor || 0); }, 0) * 100) / 100;
+        const conciliado = pags.some(function (pg) {
+          return st.linhas.some(function (l) {
+            if (l.situacao !== 'conciliado') return false;
+            const ids = [l.alvo_id].concat(l.alvo_ids || []);
+            return ids.indexOf(pg.id) > -1 || ids.indexOf(p.id) > -1;
+          });
+        });
+        const cancelado = p.status === 'cancelado' || !tituloNaoCancelado(t);
+        const situacao = cancelado ? 'cancelado' : pago >= p.valor - 0.004 ? 'pago' : pago > 0 ? 'parcial' : 'a_pagar';
+        if (f.situacao && f.situacao !== situacao) return;
+        lista.push({ parcela_id: p.id, titulo_id: t.id, credor: D.credor(p.credor) || { nome: '—' },
+          centro: p.centro, projeto: D.centro(p.centro) || {}, competencia: p.comp, valor: p.valor,
+          venc: p.venc, pago: pago, pago_em: pags.length ? pags[pags.length - 1].data : null,
+          pagamentos: pags.map(function (x) { return { data: x.data, valor: x.valor }; }),
+          conciliado: conciliado, situacao: situacao, obs: p.obs_antecipado || '',
+          pedido_por: t.criado_por || '', pedido_em: t.criado_em || null });
+      });
+    });
+    return lista.sort(function (a, b) {
+      return String(b.pedido_em ? new Date(b.pedido_em).toISOString() : '').localeCompare(String(a.pedido_em ? new Date(a.pedido_em).toISOString() : ''));
+    });
+  }
+
+  function cancelarPagamentoAntecipado(parcelaId, motivo) {
+    if (!podeMover('produtividade')) return { erro: 'Seu perfil não lança pagamento de produtividade.' };
+    const p = st.parcelas.find(function (x) { return x.id === parcelaId; });
+    const t = p && st.titulos.find(function (x) { return x.id === p.titulo_id; });
+    if (!p || !t || !t.antecipado) return { erro: 'Pagamento antecipado não encontrado.' };
+    if (pagamentosDe(p.id).length) return { erro: 'Este pagamento já saiu do banco — não dá para cancelar o pedido.' };
+    if (!String(motivo || '').trim()) return { erro: 'Informe o motivo.' };
+    return cancelar(p.id, 'Pagamento antecipado cancelado pela produtividade: ' + motivo, true);
+  }
+
+  /* Custo do fechamento: a produtividade inteira, quando o lote a
+     guardou (v215); nos lotes antigos, o que virou título. */
+  function custoDoLote(l) {
+    return l && l.valor_produtividade > 0 ? l.valor_produtividade : ((l && l.valor) || 0);
+  }
+
+  /* ── PAGAMENTO À VISTA JÁ REGISTRADO (v215) ─────────────
+     Na conciliação, o pagamento antecipado ao médico é lançado com o
+     projeto e a competência da produtividade. Ao subir o fechamento,
+     procura-se, para o médico, título pago desse projeto e dessa
+     competência que NÃO veio de fechamento nenhum. Achou: devolve os
+     pagamentos (valor e data), para a tela mostrar e a pessoa
+     conferir. Não achou: lista vazia — e a tela não diz nada. */
+  function pagamentosAVista(d) {
+    d = d || {};
+    if (!d.centro || !d.competencia) return [];
+    const doLote = {};
+    st.lotesProdutividade.forEach(function (l) { if (!l.cancelado) (l.titulo_ids || []).forEach(function (id) { doLote[id] = true; }); });
+    const dig = function (x) { return String(x || '').replace(/\D/g, ''); };
+    const norm = function (x) { return String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim(); };
+    const docAlvo = dig(d.documento), nomeAlvo = norm(d.nome);
+    const casaCredor = function (cr) {
+      if (!cr) return false;
+      if (docAlvo.length >= 11 && dig(cr.documento) === docAlvo) return true;
+      return !!nomeAlvo && (norm(cr.nome) === nomeAlvo || norm(cr.razao_social) === nomeAlvo);
+    };
+    const achados = [];
+    st.titulos.forEach(function (t) {
+      if (doLote[t.id] || !tituloNaoCancelado(t)) return;
+      if (!casaCredor(D.credor(t.credor))) return;
+      /* Conta e centro moram na PARCELA. */
+      st.parcelas.forEach(function (p) {
+        if (p.titulo_id !== t.id || p.comp !== d.competencia) return;
+        if (String(p.conta || '').indexOf('3.') !== 0) return;
+        const doProjeto = p.centro === d.centro ||
+          (p.rateio || []).some(function (x) { return x.centro === d.centro; });
+        if (!doProjeto) return;
+        pagamentosDe(p.id).forEach(function (pg) {
+          achados.push({ parcela_id: p.id, titulo_id: t.id, data: pg.data, valor: Math.round((pg.valor || 0) * 100) / 100 });
+        });
+      });
+    });
+    return achados.sort(function (a, b) { return String(a.data).localeCompare(String(b.data)); });
+  }
+
   function fechamentosVivosDe(centro, competencia) {
     return st.lotesProdutividade.filter(function (l) {
       return l.centro === centro && l.competencia === competencia && !l.cancelado;
@@ -15308,7 +15491,11 @@ ERP.store = (function () {
       arquivo: d.arquivo || null,
       nf_dispensada: d.nf_dispensada !== undefined ? !!d.nf_dispensada : false,
       obs: 'Criado pela conciliação · ' + l.memo + (docBanco ? ' · doc. do extrato ' + docBanco : '')
-    }, [{ num: 1, venc: l.data, comp: U.compDe(l.data), valor: Math.abs(l.valor) }]);
+    }, [{ num: 1, venc: l.data,
+      /* v215: a competência de referência, quando informada — o à vista
+         ao médico é custo da produtividade daquele mês, não do mês em
+         que o dinheiro saiu. */
+      comp: (/^\d{4}-\d{2}$/.test(d.competencia || '') ? d.competencia : U.compDe(l.data)), valor: Math.abs(l.valor) }]);
     if (r.erro) return r;
 
     const p = st.parcelas.filter(function (x) { return x.titulo_id === r.titulo.id; })[0];
@@ -17429,7 +17616,7 @@ ERP.store = (function () {
   function statusProdutividade(centro, competencia) {
     const lotes = fechamentosVivosDe(centro, competencia);
     const pv = previsaoDe(centro, competencia);
-    const lancado = lotes.reduce(function (t, l) { return t + (l.valor || 0); }, 0);
+    const lancado = Math.round(lotes.reduce(function (t, l) { return t + custoDoLote(l); }, 0) * 100) / 100;
     if (pv && pv.status === 'confirmada_prod') {
       return { status: 'confirmado', valor: pv.produtividade || lancado, lotes: lotes.length };
     }
@@ -18136,7 +18323,12 @@ ERP.store = (function () {
     const novoValor = Math.round((d.faturamento || 0) * 100) / 100;
     if (achado && achado.status === 'confirmada_prod' &&
         Math.abs(novoValor - (achado.faturamento || 0)) > 0.004) {
-      if (!d.forcar) {
+      /* v216: RECONFIRMAR É DECISÃO, NÃO CONFLITO. Quem confirma de novo
+         (no "Confirmar valor" da esteira, com o número que o órgão
+         mediu) está dizendo o valor novo — o confirmado antes é
+         referência, nunca trava o faturamento. A pergunta fica só para
+         quem digita por cima na grade de previsões. */
+      if (!d.forcar && d.status !== 'confirmada_prod') {
         return { erro: 'Este projeto está com ' + U.brl(achado.faturamento) + ' confirmado no fechamento da ' +
           'produtividade de ' + U.fComp(d.competencia) + '. Para trocar por ' + U.brl(novoValor) +
           ', confirme a alteração — o valor deixa de constar como confirmado pela produtividade.',
@@ -18879,7 +19071,7 @@ ERP.store = (function () {
         etapa: etapaDaPrevisao(pv),
         produtividade: prod.valor, produtividade_status: prod.status,
         lotes: fechamentosVivosDe(id, competencia).map(function (l) {
-          return { id: l.id, valor: l.valor, medicos: l.medicos || 0, arquivo: l.arquivo || '',
+          return { id: l.id, valor: l.valor, produtividade: custoDoLote(l), medicos: l.medicos || 0, arquivo: l.arquivo || '',
             lancado_em: l.criado_em || null, lancado_por: l.criado_por || '' };
         }) };
     }).sort(function (a, b) {
@@ -19060,6 +19252,13 @@ ERP.store = (function () {
     const g = garantirPrevisaoAncora(centro, competencia);
     if (g.erro) return g;
     const pv = g.previsao;
+    /* v216: o MESMO arquivo (nome e tamanho) anexado de novo em menos
+       de dois minutos é o clique repetido, não um segundo documento. */
+    const repetido = (pv.anexos || []).find(function (x) {
+      return x.nome === anexo.nome && (x.tamanho || 0) === (anexo.tamanho || 0) &&
+        Math.abs(Date.now() - new Date(x.em).getTime()) < 120000;
+    });
+    if (repetido) return { ok: true, repetido: true, anexo: repetido };
     pv.anexos = (pv.anexos || []).concat([{
       id: novoId('ax'),
       tipo: tiposAnexoFat().indexOf(anexo.tipo) > -1 ? anexo.tipo : 'outro',
@@ -23248,7 +23447,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,

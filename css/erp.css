@@ -1328,3 +1328,10 @@ td.pj-naotem input { width: auto; margin: 0; }
 
 /* v211: a linha do grupo abre com clique em qualquer ponto */
 tr[data-abre-linha], tr.linha-grupo, tr:has(> td > [data-dg-abre]) { cursor: pointer; }
+
+/* v216: busca de médico nos pagamentos antecipados */
+.pa-res{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card,#fff);border:1px solid var(--line);
+  border-radius:6px;max-height:280px;overflow:auto;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.pa-op{padding:7px 10px;cursor:pointer}
+.pa-op:hover{background:var(--hover,#f2f4f7)}
+.pa-novo{border-top:1px solid var(--line);color:var(--brand)}
