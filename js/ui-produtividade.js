@@ -57,12 +57,7 @@ ERP.produtividade = (function () {
     const box = U.el('pr-sub-antec');
     if (!box) return;
     const podeLancar = S.podeMover('produtividade');
-    /* v217: TODO projeto ativo. O filtro "tem repasse" deixava a lista
-       vazia quando o cadastro do projeto não diz o tipo de serviço —
-       e a busca abria em "Nada encontrado". Quem pede sabe o projeto. */
-    let projetos = D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo !== false; });
-    if (!projetos.length) projetos = D.centros.filter(function (c) { return c.ativo !== false; });
-    projetos = projetos.slice().sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); });
+    const projetos = projetosAntecipado();
     box.innerHTML =
       /* v217: o formulário fica guardado atrás de "Lançar pagamento" —
          a tela abre na lista do que já foi pedido e pago. */
@@ -108,6 +103,27 @@ ERP.produtividade = (function () {
     U.el('pa-f-comp').addEventListener('change', function () { pa.fComp = this.value; listaAntecipados(); });
     U.el('pa-f-sit').addEventListener('change', function () { pa.fSit = this.value; listaAntecipados(); });
     listaAntecipados();
+  }
+
+  /* v217: TODO projeto ativo. O filtro "tem repasse" deixava a lista
+     vazia quando o cadastro do projeto não diz o tipo de serviço. */
+  function projetosAntecipado() {
+    let lista = D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo !== false; });
+    if (!lista.length) lista = D.centros.filter(function (c) { return c.ativo !== false; });
+    return lista.slice().sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); });
+  }
+  /* v218: A LISTA DE PROJETOS É MONTADA NA HORA DE BUSCAR, não na de
+     desenhar a aba. Na base de produção o carregamento é longo: aberta
+     a aba antes de os projetos chegarem, o seletor nascia vazio e ficava
+     assim — "Nada encontrado com \"\"" — até alguém recarregar a página. */
+  function reabastecerProjetos(sel) {
+    if (!sel) return;
+    const ps = projetosAntecipado();
+    if (sel.options.length - 1 === ps.length) return;
+    const atual = sel.value;
+    sel.innerHTML = '<option value="">Escolher…</option>' + ps.map(function (c) {
+      return '<option value="' + c.id + '"' + (c.id === atual ? ' selected' : '') + '>' +
+        U.esc((c.codigo ? c.codigo + ' · ' : '') + (c.curto || c.nome)) + '</option>'; }).join('');
   }
 
   function listaAntecipados() {
@@ -179,7 +195,13 @@ ERP.produtividade = (function () {
   }
   function ligarFormAntecipado() {
     const busca = U.el('pa-busca'), res = U.el('pa-res');
-    U.selectComBusca(U.el('pa-centro'), { placeholder: 'Digite parte do nome ou o código…' });
+    const selProj = U.el('pa-centro');
+    U.selectComBusca(selProj, { placeholder: 'Digite parte do nome ou o código…' });
+    /* Captura no envoltório: roda ANTES de a busca desenhar a lista. */
+    const caixaProj = selProj.parentNode;
+    ['focus', 'input', 'keydown', 'mousedown'].forEach(function (ev) {
+      caixaProj.addEventListener(ev, function () { reabastecerProjetos(selProj); }, true);
+    });
     U.el('pa-forma').addEventListener('change', trocarForma);
     const semAc = function (t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); };
     busca.addEventListener('input', function () {
