@@ -51,16 +51,25 @@ ERP.produtividade = (function () {
      busca o médico (ou cadastra), escolhe projeto, competência e
      valor. O pedido vira título a pagar; o financeiro paga e concilia;
      aqui se vê o que já saiu. */
-  let pa = { sel: null, fComp: '', fSit: '' };
+  let pa = { sel: null, fComp: '', fSit: '', aberto: false };
   const PA_CAMPOS = ['pa-nome', 'pa-doc', 'pa-razao', 'pa-forma', 'pa-tipo-chave', 'pa-pix', 'pa-banco', 'pa-agencia', 'pa-conta'];
   function renderAntecipados() {
     const box = U.el('pr-sub-antec');
     if (!box) return;
     const podeLancar = S.podeMover('produtividade');
-    const projetos = D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo !== false && D.temRepasse(c); })
-      .sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); });
+    /* v217: TODO projeto ativo. O filtro "tem repasse" deixava a lista
+       vazia quando o cadastro do projeto não diz o tipo de serviço —
+       e a busca abria em "Nada encontrado". Quem pede sabe o projeto. */
+    let projetos = D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo !== false; });
+    if (!projetos.length) projetos = D.centros.filter(function (c) { return c.ativo !== false; });
+    projetos = projetos.slice().sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); });
     box.innerHTML =
-      (podeLancar ? '<h2>Novo pedido de pagamento<span class="sub">antes do fechamento do mês</span></h2>' +
+      /* v217: o formulário fica guardado atrás de "Lançar pagamento" —
+         a tela abre na lista do que já foi pedido e pago. */
+      (podeLancar ? '<div style="margin:0 0 10px"><button class="btn-aprovar" id="pa-abrir"' +
+          (pa.aberto ? ' style="display:none"' : '') + '>+ Lançar pagamento</button></div>' +
+        '<div id="pa-form" class="pa-form"' + (pa.aberto ? '' : ' style="display:none"') + '>' +
+        '<h2>Novo pedido de pagamento<span class="sub">antes do fechamento do mês</span></h2>' +
         '<label for="pa-busca">Médico</label>' +
         '<div style="position:relative"><input id="pa-busca" autocomplete="off" placeholder="Digite parte do nome ou do CPF/CNPJ…">' +
           '<div id="pa-res" class="pa-res" style="display:none"></div></div>' +
@@ -84,7 +93,8 @@ ERP.produtividade = (function () {
         '<div class="row2"><div><label for="pa-venc">Pagar em</label><input type="date" id="pa-venc" value="' + U.hoje() + '"></div>' +
           '<div><label for="pa-obs">Observação</label><input id="pa-obs" placeholder="opcional"></div></div>' +
         '<div style="margin-top:10px"><button class="btn-aprovar" id="pa-salvar">Pedir pagamento</button> ' +
-          '<button class="btn-sm" id="pa-limpar">Limpar</button></div><hr>'
+          '<button class="btn-sm" id="pa-limpar">Limpar</button> ' +
+          '<button class="btn-sm" id="pa-fechar">Fechar</button></div></div>'
         : '<div class="ajuda">Seu perfil acompanha os pagamentos antecipados; quem pede é a produtividade.</div>') +
       '<h2>Pagamentos antecipados<span class="sub">o pago é o que a conciliação do banco confirmou</span></h2>' +
       '<div class="filtros" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">' +
@@ -197,7 +207,13 @@ ERP.produtividade = (function () {
       });
     });
     busca.addEventListener('blur', function () { setTimeout(function () { res.style.display = 'none'; }, 150); });
-    U.el('pa-limpar').addEventListener('click', function () { pa.sel = null; renderAntecipados(); });
+    U.el('pa-limpar').addEventListener('click', function () { pa.sel = null; pa.aberto = true; renderAntecipados(); });
+    U.el('pa-fechar').addEventListener('click', function () { pa.sel = null; pa.aberto = false; renderAntecipados(); });
+    U.el('pa-abrir').addEventListener('click', function () {
+      pa.aberto = true;
+      U.el('pa-form').style.display = ''; this.style.display = 'none';
+      const b = U.el('pa-busca'); if (b) b.focus();
+    });
     let enviando = false;
     U.el('pa-salvar').addEventListener('click', function () {
       if (enviando) return;
@@ -217,7 +233,7 @@ ERP.produtividade = (function () {
         if (ERP.app.erroDoRetorno(r)) return;
         ERP.app.aviso('Pagamento pedido: ' + U.esc(m.credor.nome) + ' · ' + U.brl(r.titulo.valor_total) +
           (m.novo ? ' — médico cadastrado.' : '.') + ' Já está no contas a pagar do financeiro.', 'ok');
-        pa.sel = null;
+        pa.sel = null; pa.aberto = false;
         renderAntecipados();
       } finally { enviando = false; }
     });

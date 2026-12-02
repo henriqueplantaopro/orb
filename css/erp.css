@@ -1335,3 +1335,9 @@ tr[data-abre-linha], tr.linha-grupo, tr:has(> td > [data-dg-abre]) { cursor: poi
 .pa-op{padding:7px 10px;cursor:pointer}
 .pa-op:hover{background:var(--hover,#f2f4f7)}
 .pa-novo{border-top:1px solid var(--line);color:var(--brand)}
+
+/* v217: formulário do pagamento antecipado, aberto pelo botão */
+.pa-form{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:0 0 14px;background:var(--card,#fff)}
+
+#pa-tab{table-layout:fixed;width:100%}
+#pa-tab td{overflow-wrap:anywhere}
