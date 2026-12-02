@@ -51,7 +51,7 @@ ERP.produtividade = (function () {
      busca o médico (ou cadastra), escolhe projeto, competência e
      valor. O pedido vira título a pagar; o financeiro paga e concilia;
      aqui se vê o que já saiu. */
-  let pa = { sel: null, fComp: '', fSit: '', aberto: false };
+  let pa = { sel: null, fComp: '', fSit: '', aberto: false, ocultarCanc: true };
   const PA_CAMPOS = ['pa-nome', 'pa-doc', 'pa-razao', 'pa-forma', 'pa-tipo-chave', 'pa-pix', 'pa-banco', 'pa-agencia', 'pa-conta'];
   function renderAntecipados() {
     const box = U.el('pr-sub-antec');
@@ -97,11 +97,17 @@ ERP.produtividade = (function () {
         '<div><label for="pa-f-sit">Situação</label><select id="pa-f-sit">' +
           [['', 'Todas'], ['a_pagar', 'A pagar'], ['pago', 'Pagos'], ['parcial', 'Pagos em parte'], ['cancelado', 'Cancelados']].map(function (o) {
             return '<option value="' + o[0] + '"' + (pa.fSit === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
-        '</select></div></div>' +
+        '</select></div>' +
+        /* v219: cancelado (pedido de teste, pedido desistido) sai da
+           vista por padrão; desmarcando, ou filtrando "Cancelados", volta. */
+        '<label style="font-weight:400;display:flex;gap:6px;align-items:center;margin:0 0 8px">' +
+          '<input type="checkbox" id="pa-f-canc" style="width:auto"' + (pa.ocultarCanc ? ' checked' : '') + '> Ocultar cancelados</label>' +
+        '</div>' +
       '<div id="pa-lista"></div>';
     if (podeLancar) ligarFormAntecipado();
     U.el('pa-f-comp').addEventListener('change', function () { pa.fComp = this.value; listaAntecipados(); });
     U.el('pa-f-sit').addEventListener('change', function () { pa.fSit = this.value; listaAntecipados(); });
+    U.el('pa-f-canc').addEventListener('change', function () { pa.ocultarCanc = this.checked; listaAntecipados(); });
     listaAntecipados();
   }
 
@@ -129,7 +135,8 @@ ERP.produtividade = (function () {
   function listaAntecipados() {
     const box = U.el('pa-lista');
     if (!box) return;
-    const lista = S.pagamentosAntecipados({ competencia: pa.fComp || undefined, situacao: pa.fSit || undefined });
+    const lista = S.pagamentosAntecipados({ competencia: pa.fComp || undefined, situacao: pa.fSit || undefined })
+      .filter(function (x) { return !(pa.ocultarCanc && pa.fSit !== 'cancelado' && x.situacao === 'cancelado'); });
     const SIT = { a_pagar: 'a pagar', pago: 'pago', parcial: 'pago em parte', cancelado: 'cancelado' };
     const total = function (k) { return lista.filter(function (x) { return x.situacao !== 'cancelado'; })
       .reduce(function (t, x) { return Math.round((t + (x[k] || 0)) * 100) / 100; }, 0); };
