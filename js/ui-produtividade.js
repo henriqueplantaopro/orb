@@ -2088,7 +2088,12 @@ ERP.produtividade = (function () {
          do cabeçalho vazia e UM número na linha, é ele o valor. */
       const valorDaLinha = function () {
         if (!cols || cols.valor < 0) return 0;
-        if (txt(linha[cols.valor]) !== '') return valorNum(linha[cols.valor]);
+        if (txt(linha[cols.valor]) !== '') {
+          /* Texto que não é número ("21/10/2026~…") não é dinheiro. */
+          const bruto = linha[cols.valor];
+          if (typeof bruto !== 'number' && !/^-?\s*(R\$)?\s*[\d.,]+$/.test(txt(bruto))) return 0;
+          return valorNum(bruto);
+        }
         const nums = cheias.filter(function (j) {
           return j !== iSetor && j !== cols.tipo &&
             (typeof linha[j] === 'number' || /^-?\s*(R\$)?\s*[\d.,]+$/.test(txt(linha[j]))) && valorNum(linha[j]) !== 0;
@@ -2121,7 +2126,7 @@ ERP.produtividade = (function () {
          cabeçalho. */
       const ehTotalGeral = linha.some(function (v) {
         const t = semAcento(txt(v)).toUpperCase();
-        return t.indexOf('TOTAL DA PRODUTIVIDADE') > -1 || t === 'TOTAL GERAL';
+        return t.indexOf('TOTAL DA PRODUTIVIDADE') > -1 || /^TOTAL GERAL\s*:?$/.test(t.trim());
       });
       if (ehTotalGeral) {
         const vt = cols && cols.valor > -1 ? valorNum(linha[cols.valor]) : 0;
@@ -2139,7 +2144,16 @@ ERP.produtividade = (function () {
          verdade vem antes da primeira linha de plantão —, mas ficar
          na lista de médicos faz a contagem mentir para quem vier
          ler. */
-      if (/^gerado em\b/i.test(b) || /^PRODUTIVIDADE\b/i.test(b) || lerPeriodo(b)) return;
+      if (/^gerado em\b/i.test(b) || /^PRODUTIVIDADE\b/i.test(b) || lerPeriodo(b)) {
+        /* v214: cabeçalho de aba nova = acabou o médico da aba anterior.
+           No HPM o cabeçalho da 2ª aba traz o período espalhado pelas
+           colunas ("ULTRASSONOGRAFIA | 21/10/2026~20/11/2026 | …"); com
+           a Zenilda — última da aba anterior — ainda "aberta", a linha
+           virou um plantão dela de R$ 21,00 (o "21" do dia 21/10). */
+        if (/^gerado em\b/i.test(b) || /^PRODUTIVIDADE\b/i.test(b)) medico = null;
+        return;
+      }
+      if (cols && [cols.tipo, cols.valor].some(function (j) { return j > -1 && !!lerPeriodo(linha[j]); })) return;
       /* NOME DO MÉDICO: uma célula só, e logo abaixo uma linha com
          duas ou mais. O título da aba ("COORDENAÇÃO SAMU") também
          vem sozinho, mas é seguido de outro título sozinho — e era
@@ -2230,6 +2244,9 @@ ERP.produtividade = (function () {
         val: col('valor') > -1 ? col('valor') : col('total da produtividade'),
         /* v206: "Pagamento à vista" (já pago) e "Resto à pagar". */
         vista: col('pagamento'), resto: col('resto'),
+        /* v214: "Desconto de Tributos NF" (HPM) — o que fica retido
+           na NF do médico. O resto à pagar já vem sem ele. */
+        desc: col('desconto'), rotuloDesc: col('desconto') > -1 ? cab[col('desconto')] : '',
         obs: col('observa'),
         pix: cab.findIndex(function (v) { return v.toLowerCase().indexOf('pix') > -1; })
       };
@@ -2240,11 +2257,13 @@ ERP.produtividade = (function () {
     /* Fora do `if`: o total é usado lá embaixo, depois do bloco. */
     let totalFinanceiro = 0;
     let temVista = false;
+    let temDesc = false, rotuloDesc = '';
+    let totalSemRotulo = 0, lidosNoBloco = false, totalDoBloco = false;
     if (cabFin >= 0) {
       let m = mapaFin(fin[cabFin]);
       for (let i = cabFin + 1; i < fin.length; i++) {
         /* Outro cabeçalho: refaz o mapa e segue. */
-        if (ehCabFin(fin[i])) { m = mapaFin(fin[i]); continue; }
+        if (ehCabFin(fin[i])) { m = mapaFin(fin[i]); lidosNoBloco = false; totalDoBloco = false; continue; }
         /* ── O TOTAL DO ARQUIVO MORA AQUI ──────────────────
 
            Ele era somado só dos rodapés das abas de plantão. Na
@@ -2277,7 +2296,22 @@ ERP.produtividade = (function () {
           continue;
         }
         const nome = txt(fin[i][m.nome]);
-        if (!nome) continue;
+        /* v214: o HPM fecha a aba Financeiro com a linha de total SEM
+           rótulo — só os números embaixo das colunas. Linha sem nome,
+           com número na coluna da produtividade, depois de ter lido
+           médicos: é o total. */
+        if (!nome) {
+          /* Um por bloco (plantões, coordenação…), e eles SOMAM: no
+             HMSA o bloco de plantões fecha em 255.500 e o da
+             coordenação em 10.000. Total COM rótulo, se houver, manda. */
+          const vt = m.val > -1 && typeof fin[i][m.val] === 'number' ? fin[i][m.val] : 0;
+          if (vt > 0 && lidosNoBloco && !totalDoBloco) {
+            totalSemRotulo = Math.round((totalSemRotulo + vt) * 100) / 100;
+            totalDoBloco = true;
+          }
+          continue;
+        }
+        lidosNoBloco = true;
         /* ── O QUE NÃO É MÉDICO NÃO ENTRA COMO MÉDICO ──────────
 
            A aba tem mais de um bloco (plantões e coordenação), cada
@@ -2304,6 +2338,15 @@ ERP.produtividade = (function () {
            Quando a coluna Resto vem vazia, é produtividade − à vista. */
         const vistaLinha = m.vista > -1 ? Math.max(0, valorNum(fin[i][m.vista]) || 0) : 0;
         if (vistaLinha > 0) temVista = true;
+        /* ── O RESTO À PAGAR MANDA (v214) ─────────────────────
+           Produtividade − à vista − resto = o que a planilha tirou por
+           outro motivo (no HPM, "Desconto de Tributos NF"). Sem isso o
+           título saía com a produtividade cheia e pagava o imposto
+           retido ao médico. Resto vazio: não há desconto a tirar. */
+        const restoCel = m.resto > -1 ? fin[i][m.resto] : '';
+        const temResto = m.resto > -1 && txt(restoCel) !== '' && (typeof restoCel === 'number' || /^-?\s*(R\$)?\s*[\d.,]+$/.test(txt(restoCel)));
+        const descLinha = temResto ? Math.max(0, Math.round((valLinha - vistaLinha - valorNum(restoCel)) * 100) / 100) : 0;
+        if (descLinha > 0.004) { temDesc = true; if (m.rotuloDesc) rotuloDesc = m.rotuloDesc; }
         /* ── MESMO MÉDICO EM DOIS BLOCOS SOMA, NÃO SOBRESCREVE ──
 
            A Carolina recebe nos dois: R$ 18.000,00 de plantões e
@@ -2316,6 +2359,7 @@ ERP.produtividade = (function () {
         if (ja) {
           ja.valor = Math.round((ja.valor + valLinha) * 100) / 100;
           ja.vista = Math.round(((ja.vista || 0) + vistaLinha) * 100) / 100;
+          ja.desc = Math.round(((ja.desc || 0) + descLinha) * 100) / 100;
           if (!ja.observacao) ja.observacao = obsLinha;
           continue;
         }
@@ -2334,7 +2378,8 @@ ERP.produtividade = (function () {
           tipo_chave: m.tipo > -1 ? txt(fin[i][m.tipo]) : '',
           pix: m.pix > -1 ? txt(fin[i][m.pix]) : '',
           valor: valLinha,
-          vista: vistaLinha
+          vista: vistaLinha,
+          desc: descLinha
         };
       }
     }
@@ -2355,6 +2400,7 @@ ERP.produtividade = (function () {
     const competencia = competenciaLida || '';
     /* O total impresso na aba FINANCEIRO manda sobre a soma dos
        rodapés das abas de plantão, pelo motivo acima. */
+    if (!(totalFinanceiro > 0) && totalSemRotulo > 0) totalFinanceiro = totalSemRotulo;
     if (totalFinanceiro > 0) totalArquivo = totalFinanceiro;
     else totalArquivo = totalDosRodapes(totaisImpressos, soma);
 
@@ -2371,21 +2417,32 @@ ERP.produtividade = (function () {
         vistaTotal = Math.round((vistaTotal + pagto[k].vista) * 100) / 100;
       });
     }
+    const desconto = {};
+    let descTotal = 0;
+    if (temDesc) {
+      Object.keys(pagto).forEach(function (k) {
+        if (!(pagto[k].desc > 0)) return;
+        desconto[k] = pagto[k].desc;
+        descTotal = Math.round((descTotal + pagto[k].desc) * 100) / 100;
+      });
+    }
     const somaProd = soma;
-    const somaLancar = Math.round((soma - vistaTotal) * 100) / 100;
-    if (vistaTotal > 0 && totalArquivo > 0 && Math.abs(totalArquivo - soma) < 0.01) {
-      totalArquivo = Math.round((totalArquivo - vistaTotal) * 100) / 100;
+    const fora = Math.round((vistaTotal + descTotal) * 100) / 100;
+    const somaLancar = Math.round((soma - fora) * 100) / 100;
+    if (fora > 0 && totalArquivo > 0 && Math.abs(totalArquivo - soma) < 0.01) {
+      totalArquivo = Math.round((totalArquivo - fora) * 100) / 100;
     }
 
     return {
       arquivo: arquivo, projeto: projeto, unidade: unidade, periodo: periodo, competencia: competencia,
       linhas: linhas, medicos: medicos, pagto: pagto,
       vista: vista, vista_total: vistaTotal, soma_produtividade: somaProd,
+      desconto: desconto, desconto_total: descTotal, desconto_rotulo: rotuloDesc || 'Desconto da aba Financeiro',
       /* Quais abas entraram — a tela mostra, e sem isso uma aba
          inteira some do fechamento sem ninguém notar. */
       abasPlantoes: abas.abasPlantoes || [],
       periodo_ausente: periodoAusente,
-      soma: somaLancar, somaFin: Math.round((somaFin - vistaTotal) * 100) / 100, totalArquivo: totalArquivo
+      soma: somaLancar, somaFin: Math.round((somaFin - fora) * 100) / 100, totalArquivo: totalArquivo
     };
   }
 
@@ -2451,6 +2508,8 @@ ERP.produtividade = (function () {
     const vista = L.vista || {};
     const resto = {};
     Object.keys(vista).forEach(function (k) { resto[k] = vista[k]; });
+    const restoDesc = {};
+    Object.keys(L.desconto || {}).forEach(function (k) { restoDesc[k] = L.desconto[k]; });
     const quitados = [];
     const lancar = [];
     lista.forEach(function (m) {
@@ -2467,8 +2526,24 @@ ERP.produtividade = (function () {
           chave: m.medico + '||Pagamento à vista||' + m.classe }]);
         if (!(m.valor > 0.004)) { quitados.push(m); return; }
       }
+      /* v214: o desconto da aba Financeiro (tributos retidos na NF)
+         sai do mesmo jeito, com linha negativa própria. */
+      const fd = restoDesc[k] || 0;
+      if (fd > 0.004) {
+        const tira = Math.min(fd, m.valor);
+        restoDesc[k] = Math.round((fd - tira) * 100) / 100;
+        if (m.valor_produtividade == null) m.valor_produtividade = m.valor;
+        m.desconto_nf = tira;
+        m.valor = Math.round((m.valor - tira) * 100) / 100;
+        const rot = L.desconto_rotulo || 'Desconto da aba Financeiro';
+        m.itens = m.itens.concat([{ setor: rot, tipo: 'retido — fora deste título', qtd: 0, minutos: 0,
+          valor: -tira, unidade: m.itens.length ? m.itens[0].unidade : 'plantao', ajuste: true, desconto_nf: true,
+          chave: m.medico + '||' + rot + '||' + m.classe }]);
+        if (!(m.valor > 0.004)) { quitados.push(m); return; }
+      }
       lancar.push(m);
     });
+    Object.keys(restoDesc).forEach(function (k) { if (restoDesc[k] > 0.004) resto[k] = (resto[k] || 0) + restoDesc[k]; });
     /* À vista de quem não está nas abas de plantão: não há de onde
        descontar — a tela avisa. */
     const semDestino = Object.keys(resto).filter(function (k) { return resto[k] > 0.004; })
@@ -2686,8 +2761,10 @@ ERP.produtividade = (function () {
          e o valor deles aparece só quando não batem. */
       '<div class="pr-confere" id="pr-totais">' +
         '<span>Total a lançar <b>' + U.brl(L.soma) + '</b>' +
-          (L.vista_total > 0 ? ' <span class="sub">(produtividade ' + U.brl(L.soma_produtividade) +
-            ' − pagamento à vista ' + U.brl(L.vista_total) + ')</span>' : '') + '</span>' +
+          (L.vista_total > 0 || L.desconto_total > 0 ? ' <span class="sub">(produtividade ' + U.brl(L.soma_produtividade) +
+            (L.vista_total > 0 ? ' − pagamento à vista ' + U.brl(L.vista_total) : '') +
+            (L.desconto_total > 0 ? ' − ' + U.esc((L.desconto_rotulo || 'desconto').toLowerCase()) + ' ' + U.brl(L.desconto_total) : '') +
+            ')</span>' : '') + '</span>' +
         '<span>Aba Financeiro ' + (divergeFin
           ? '<b class="erro">' + U.brl(L.somaFin) + ' — diferença ' + U.brl(L.somaFin - L.soma) + '</b>'
           : '<b class="ok-conf">confere ✓</b>') + '</span>' +
@@ -2704,8 +2781,11 @@ ERP.produtividade = (function () {
                 : L.linhas.length + ' linha(s) de setor/tipo') + '</span>' +
       '</div>' +
       /* v206: o que já foi pago à vista, e quem fica de fora por isso. */
+      (L.desconto_total > 0 ? '<div class="aviso" style="margin:10px 0" id="pr-desc"><b>Lançando o "Resto à pagar" da aba Financeiro.</b> ' +
+          U.esc(L.desconto_rotulo) + ' somando ' + U.brl(L.desconto_total) + ' sai do título de cada médico e fica na composição ' +
+          'como linha negativa — o médico recebe o resto, e o retido não é pago a ele.</div>' : '') +
       (L.vista_total > 0 ? (function () {
-        const d = descontarAVista(L, (function () { const x = L.vista; L.vista = {}; const l = porMedico(L); L.vista = x; return l; })());
+        const d = descontarAVista(L, (function () { const x = L.vista, y = L.desconto; L.vista = {}; L.desconto = {}; const l = porMedico(L); L.vista = x; L.desconto = y; return l; })());
         return '<div class="aviso" style="margin:10px 0" id="pr-vista"><b>Pagamento à vista já feito: ' + U.brl(L.vista_total) +
           '.</b> A aba Financeiro traz o que já foi pago à vista; esse valor sai do título de cada médico ' +
           '(fica na composição como "Pagamento à vista — já pago") e só o resto à pagar é lançado.' +
