@@ -1577,7 +1577,17 @@ ERP.persistencia = (function () {
            risco: vai um pedido por id, separado, e agora é
            conferido. Se a política recusar, a recusa aparece. */
         if (!administra) {
-          m.novos = (m.criados && m.criados.length) ? m.criados : [];
+          /* v216: A PRODUTIVIDADE ALTERA O CADASTRO DE MÉDICO — o banco
+             deixa (policy editar_credores_produtividade, só tipo
+             'medico'). Sem esta exceção, chave PIX e banco corrigidos
+             na produtividade por quem não tem Cadastros sumiam calados:
+             a tela mostrava, o banco nunca recebia. */
+          const criados = (m.criados && m.criados.length) ? m.criados : [];
+          const medicos = m.nome === 'credores' && S2 && S2.podeMover && S2.podeMover('produtividade')
+            ? m.novos.filter(function (x) {
+                return x && x.tipo === 'medico' && !criados.some(function (c) { return c.id === x.id; }); })
+            : [];
+          m.novos = criados.concat(medicos);
           if (!m.novos.length && !m.sumiram.length) continue;
         }
       }

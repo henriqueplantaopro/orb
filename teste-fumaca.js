@@ -12705,4 +12705,13 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     /\} catch \(e\) \{[\s\S]{0,200}periodo = ''; competenciaLida = '';[\s\S]{0,40}const periodoAusente = !periodo;/.test(upBruto), '');
 })();
 
+/* ── v215 — competência de referência no lançamento da conciliação ── */
+(function () {
+  const uc = require('fs').readFileSync(__dirname + '/js/ui-conciliacao.js', 'utf8');
+  verificar('v215 — o lançamento pela conciliação pede a competência e a envia ao store',
+    /id="cl-comp"/.test(uc) && /competencia: U\.val\('cl-comp'\)/.test(uc), '');
+  const ih = require('fs').readFileSync(__dirname + '/index.html', 'utf8');
+  verificar('v215 — a tela de importação da produtividade tem "Fechar arquivo"', /id="pr-fechar"/.test(ih), '');
+})();
+
 concluir();

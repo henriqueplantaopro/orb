@@ -135,6 +135,13 @@
   <!-- ══════════ PRODUTIVIDADE ══════════ -->
   <div data-modulo="produtividade" style="display:none">
     <div class="card">
+      <!-- v216: duas abas — o fechamento do mês e os pagamentos pedidos antes dele. -->
+      <div class="fa-sub" id="pr-sub" role="tablist" aria-label="Produtividade">
+        <button data-prsub="prod" role="tab" aria-selected="true">Produtividade</button>
+        <button data-prsub="antec" role="tab" aria-selected="false">Pagamentos antecipados</button>
+      </div>
+      <div id="pr-sub-antec" style="display:none"></div>
+      <div id="pr-sub-prod">
       <div class="rel-nav" id="pr-nav" style="margin:0 0 10px">
         <button data-praba="importar" aria-pressed="true">Importar</button>
         <button data-praba="lotes" aria-pressed="false">Lançamentos</button>
@@ -145,7 +152,10 @@
       <div id="pr-aba-importar">
         <h2>Importar fechamento de produtividade<span class="sub">PegaPlantão ou relatório de procedimentos</span></h2>
         <div id="pr-alvo"></div>
-        <input type="file" id="pr-arquivo" accept=".xlsx,.xls" style="border:none;padding:0">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <input type="file" id="pr-arquivo" accept=".xlsx,.xls" style="border:none;padding:0;width:auto;flex:1 1 280px">
+          <button class="btn-sm" id="pr-fechar" style="display:none" title="Descarta a leitura sem lançar nada e limpa a tela">Fechar arquivo</button>
+        </div>
         <div class="ajuda">Lê a aba PRODUTIVIDADE e a aba FINANCEIRO (CPF/CNPJ, chave PIX, regime). No arquivo do
           PegaPlantão, agrupa os plantões por médico, setor e tipo; no relatório de procedimentos (ex.: Dr Consulta),
           conta quantos procedimentos de cada tipo cada médico fez; nos honorários de radiologia, lê só a aba FINANCEIRO
@@ -154,6 +164,7 @@
       </div>
       <div id="pr-aba-lotes" style="display:none"></div>
       <div id="pr-aba-cobertura" style="display:none"></div>
+      </div>
     </div>
   </div>
 
