@@ -202,6 +202,7 @@ ERP.lancamento = (function () {
   function limpar(tudo) {
     ['l-desc', 'l-credor', 'l-doc', 'l-valor', 'l-obs'].forEach(function (id) { U.setVal(id, ''); });
     if (U.el('l-sem-nf')) U.el('l-sem-nf').checked = false;
+    if (U.el('l-doc')) U.el('l-doc').disabled = false;   // v222: destrava junto
     U.setVal('l-qtd', 1);
     nfAtual = null;
     arquivoEscolhido = null; anexoGuardado = null;
@@ -471,6 +472,8 @@ ERP.lancamento = (function () {
     nfAtual = { chave: r.chave, arquivo: arquivo, serie: r.serie, tipo_doc: 'pdf',
                 itens: [], retencoes: [], valor_retido: 0, emitente: r.emitente };
 
+    if (U.el('l-sem-nf')) U.el('l-sem-nf').checked = false;   // v222: nota lida tem número
+    if (U.el('l-doc')) U.el('l-doc').disabled = false;
     if (r.numero) U.setVal('l-doc', r.numero + (r.serie ? '/' + r.serie : ''));
     U.setVal('l-tipo', 'nf');
     if (r.valor) U.setVal('l-valor', U.num(r.valor));
@@ -527,6 +530,8 @@ ERP.lancamento = (function () {
 
     U.setVal('l-desc', (nf.natureza || nf.rotulo) + ' — NF ' + nf.numero);
     U.setVal('l-credor', nf.emitente.nome);
+    if (U.el('l-sem-nf')) U.el('l-sem-nf').checked = false;   // v222: nota lida tem número
+    if (U.el('l-doc')) U.el('l-doc').disabled = false;
     U.setVal('l-doc', nf.numero + (nf.serie ? '/' + nf.serie : ''));
     U.setVal('l-tipo', 'nf');
     U.setVal('l-origem', 'nota_fiscal');

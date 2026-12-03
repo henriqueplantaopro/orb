@@ -1381,7 +1381,8 @@ ERP.conciliacao = (function () {
               'Cadastrar um novo com esse nome? Se for erro de digitação, cancele e escolha na lista.')) return;
         }
         const dados = { conta: U.val('cl-conta'), centro: U.val('cl-centro'),
-          documento: U.val('cl-nf-doc') || null, competencia: U.val('cl-comp') || null };
+          documento: (U.el('cl-sem-nf') && U.el('cl-sem-nf').checked) ? null : (U.val('cl-nf-doc') || null),
+          competencia: U.val('cl-comp') || null };
         dados.sem_nf = !dados.documento;   // sem número informado → entra no alerta até alguém preencher
         /* Uma NF não cobre várias saídas do extrato: em lote, o número
            e o anexo iam para TODAS as linhas, dando a mesma nota a
@@ -1456,6 +1457,8 @@ ERP.conciliacao = (function () {
     '<label style="margin-top:10px">Nota fiscal (opcional)</label>' +
     '<div class="row2"><input id="cl-nf-doc" placeholder="número da NF, se houver">' +
     '<input type="file" id="cl-nf-arq" accept=".pdf,.xml,.jpg,.jpeg,.png" style="border:none;padding:0"></div>' +
+    '<label style="font-weight:400;margin-top:4px"><input type="checkbox" id="cl-sem-nf" data-trava-nf="cl-nf-doc" ' +
+      'style="width:auto"> Sem NF</label>' +
     '<div class="ajuda">Sem NF o título nasce como recibo e NÃO entra no alerta de "pago sem NF" — ' +
       'é o caso de tarifa, imposto e débito automático. Com o número preenchido, ele passa a cobrar o anexo.</div>';
 
