@@ -11306,6 +11306,9 @@ ERP.store = (function () {
       data: c.data, data_nf: c.data_nf, lancado_em: c.lancado_em,
       motivo: d.motivo || 'Entrada', documento: c.documento,
       lote: c.lote, validade: c.validade, origem: c.origem, grupo: c.grupo,
+      /* v228: a chave da NF-e também no movimento — é por ela que a
+         entrada repetida é reconhecida (vai no `extra` do banco). */
+      nota_chave: c.nota_chave || null,
       pedido_id: c.pedido_id, usuario: usuario().nome, usuario_id: (usuario() || {}).id || null
     });
     if (!d.grupo) {   // entrada em lote já registra o grupo inteiro
@@ -11588,6 +11591,98 @@ ERP.store = (function () {
     return { ok: true, n: n, valor: Math.round(total * 100) / 100, falhas: falhas };
   }
 
+  /* ── NOTA JÁ LANÇADA (v228) ──────────────────────────────
+     A mesma NF entrou duas e três vezes no HGB — uma no setor e outra
+     no almoxarifado, ou de novo dias depois "agora com lote" — e nada
+     impedia. É duplicada quando, em QUALQUER armazém, já existe
+     entrada viva (não estornada, não transferência nem ajuste):
+       · com a mesma chave de NF-e; ou
+       · com o mesmo número de NF (sem série, sem zeros à esquerda),
+         do mesmo material e na mesma quantidade; ou
+       · quando um dos dois lançamentos está SEM número de nota: mesmo
+         material, mesma quantidade e o mesmo lote (sem diferenciar
+         maiúscula de minúscula) ou a mesma data de emissão da nota.
+     Mesmo material e mesma quantidade é o que separa "a mesma nota de
+     novo" de "a compra do mês seguinte do mesmo fornecedor". */
+  const numeroNotaEstoque = doc => {
+    const base = String(doc || '').split(/[\/\-]/)[0].replace(/\D/g, '').replace(/^0+/, '');
+    return base;
+  };
+  const loteNorm = l => String(l || '').trim().toUpperCase().replace(/\s+/g, '');
+  function notaJaLancada(d, itens) {
+    const num = numeroNotaEstoque(d.documento);
+    const chave = String(d.nota_chave || '').replace(/\D/g, '');
+    const vivas = st.estoqueMov.filter(function (m) {
+      return m.tipo === 'entrada' && !m.estornado && !m.estorno_de &&
+        ['transferencia', 'inventario', 'estorno-entrada', 'estorno'].indexOf(m.origem) < 0;
+    });
+    if (!vivas.length) return [];
+    /* movimento antigo, de antes da v228, não guardava a chave: ela
+       está no lote de estoque do mesmo grupo e material */
+    const chaveDoLote = {};
+    (st.estoque || []).forEach(function (c) {
+      if (c.nota_chave && c.grupo) chaveDoLote[c.grupo + '|' + c.produto] = String(c.nota_chave).replace(/\D/g, '');
+    });
+    const achados = [];
+    (itens || []).forEach(function (i) {
+      const qtdNota = Math.round(Number(i.qtd) * 1000) / 1000;
+      const m = vivas.find(function (x) {
+        if (x.produto !== i.produto) return false;
+        const xc = String(x.nota_chave || '').replace(/\D/g, '') || chaveDoLote[x.grupo + '|' + x.produto] || '';
+        if (chave && xc && chave === xc) return true;
+        const mesmaQtd = [x.qtd_nota, x.qtd].some(function (q) {
+          return q !== undefined && q !== null && Math.abs(Number(q) - qtdNota) < 0.001;
+        });
+        if (!mesmaQtd) return false;
+        const xn = numeroNotaEstoque(x.documento);
+        if (num && xn) return num === xn;
+        const lote = loteNorm(i.lote), xl = loteNorm(x.lote);
+        if (lote && xl && lote === xl) return true;
+        const dnf = d.data_nf || '', xd = x.data_nf || '';
+        return !!(dnf && xd && dnf === xd);
+      });
+      if (!m) return;
+      const p = D.produtos.find(function (x) { return x.id === i.produto; }) || {};
+      achados.push({ produto: i.produto, descricao: p.descricao || i.produto, qtd: qtdNota,
+        mov_id: m.id, armazem: m.armazem, armazem_nome: (D.armazem(m.armazem) || {}).nome || m.armazem,
+        documento: m.documento || '', lote: m.lote || '', lancado_em: m.lancado_em || m.data, usuario: m.usuario || '' });
+    });
+    return achados;
+  }
+
+  /* ── POSIÇÃO × MOVIMENTOS (v228) ──────────────────────────
+     A posição de cada material fica gravada à parte do histórico de
+     movimentos. Se uma gravação falhou pela metade, as duas divergem
+     e nada mostrava isso: o relatório dizia 52 caixas num armazém cujo
+     histórico só tinha saída. Aqui o saldo é refeito pelos movimentos
+     (entradas menos saídas, estornos incluídos — o estorno é um
+     movimento inverso) e comparado com a posição gravada. */
+  function conferenciaEstoque() {
+    const pelos = {};
+    st.estoqueMov.forEach(function (m) {
+      const k = chaveEst(m.produto, m.armazem);
+      const q = Number(m.qtd) || 0;
+      pelos[k] = Math.round(((pelos[k] || 0) + (m.tipo === 'entrada' ? q : -q)) * 1000) / 1000;
+    });
+    const chaves = {};
+    Object.keys(pelos).forEach(function (k) { chaves[k] = 1; });
+    Object.keys(st.posicoes).forEach(function (k) { chaves[k] = 1; });
+    const difs = [];
+    Object.keys(chaves).forEach(function (k) {
+      const pos = st.posicoes[k];
+      const gravado = pos ? Math.round((pos.saldo || 0) * 1000) / 1000 : 0;
+      const mov = pelos[k] || 0;
+      if (Math.abs(gravado - mov) < 0.001) return;
+      const partes = k.split('|');
+      const produto = pos ? pos.produto : partes[0], armazem = pos ? pos.armazem : partes[1];
+      difs.push({ produto: produto, armazem: armazem,
+        descricao: (D.produtos.find(function (x) { return x.id === produto; }) || {}).descricao || produto,
+        armazem_nome: (D.armazem(armazem) || {}).nome || armazem,
+        posicao: gravado, movimentos: mov, diferenca: Math.round((gravado - mov) * 1000) / 1000 });
+    });
+    return difs.sort(function (a, b) { return a.descricao.localeCompare(b.descricao, 'pt-BR') || a.armazem_nome.localeCompare(b.armazem_nome, 'pt-BR'); });
+  }
+
   function entradaLote(d) {
     d = d || {};
     /* Com pedido na mão e custo não informado, o custo vem do STORE
@@ -11636,6 +11731,28 @@ ERP.store = (function () {
         logar('compra', d.pedido_id, 'entrada com divergência confirmada',
           divergencias.join(' · ') + ' — ' + d.motivo_divergencia);
       }
+    }
+    /* v228: A MESMA NOTA NÃO ENTRA DUAS VEZES. Ver `notaJaLancada`.
+       Trava antes de mexer em qualquer saldo; passa só com confirmação
+       explícita e o motivo, que fica no histórico. */
+    const repetidas = notaJaLancada(d, itens);
+    if (repetidas.length && !(d.confirmar_repetida && String(d.motivo_repetida || '').trim())) {
+      const porLanc = {};
+      repetidas.forEach(function (x) {
+        const k = x.armazem + '|' + x.lancado_em + '|' + x.documento + '|' + x.usuario;
+        (porLanc[k] = porLanc[k] || { x: x, itens: [] }).itens.push(x.descricao + ' ' + U.num(x.qtd));
+      });
+      const linhas = Object.keys(porLanc).map(function (k) {
+        const g = porLanc[k].x;
+        return (g.documento ? 'NF ' + g.documento : 'entrada sem número de NF') + ' em ' + g.armazem_nome +
+          ', lançada em ' + U.fData(g.lancado_em) + (g.usuario ? ' por ' + g.usuario : '') + ': ' + porLanc[k].itens.join(', ');
+      });
+      return { erro: 'Esta nota já deu entrada: ' + linhas.join(' · ') + '. Se o material chegou num armazém e foi ' +
+        'para outro, use Transferência em vez de lançar a nota de novo.', nf_repetida: true, repetidas: repetidas, resumo: linhas };
+    }
+    if (repetidas.length) {
+      logar('estoque', d.documento || '—', 'entrada de nota repetida confirmada',
+        (d.documento ? 'NF ' + d.documento + ' · ' : '') + repetidas.length + ' item(ns) já lançado(s) · ' + d.motivo_repetida);
     }
     const grupo = novoId('gr');
     let n = 0, total = 0;
@@ -23577,7 +23694,7 @@ ERP.store = (function () {
     parametros, salvarParametros, salvarUsuario, eventos,
     perfilAtual, veModulo, salvarPerfil, excluirPerfil,
     efetivarPrevisto,
-    importarExtrato, guardarAgendados, linhasExtrato, candidatos, extratos,
+    importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
     classificarLinha, lancarLote, pagamentosAVista, custoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,

@@ -186,6 +186,26 @@ ERP.estoque = (function () {
     });
   }
 
+  /* v228: posição gravada × histórico de movimentos. Se divergem, o
+     saldo da tela não é o que os lançamentos explicam — e nenhuma
+     análise de duplicidade fecha enquanto isso não for acertado. */
+  function blocoConferencia() {
+    const difs = S.conferenciaEstoque ? S.conferenciaEstoque() : [];
+    if (!difs.length) return '';
+    return '<div class="aviso" style="margin:10px 0"><b>' + difs.length + ' posição(ões) não batem com o histórico de ' +
+        'movimentos.</b> O saldo gravado difere do que as entradas, saídas e transferências explicam. Até ser acertado, ' +
+        'o saldo desses itens na tela não é confiável.' +
+      '<details style="margin-top:6px"><summary>Ver quais</summary>' +
+      '<table style="margin-top:6px"><thead><tr><th>Material</th><th>Armazém</th>' +
+        '<th class="num" style="width:120px">Posição gravada</th><th class="num" style="width:120px">Pelos movimentos</th>' +
+        '<th class="num" style="width:110px">Diferença</th></tr></thead><tbody>' +
+      difs.map(function (x) {
+        return '<tr><td class="desc">' + U.esc(x.descricao) + '</td><td>' + U.esc(x.armazem_nome) + '</td>' +
+          '<td class="num">' + U.num(x.posicao) + '</td><td class="num">' + U.num(x.movimentos) + '</td>' +
+          '<td class="num erro">' + U.num(x.diferenca) + '</td></tr>';
+      }).join('') + '</tbody></table></details></div>';
+  }
+
   function relPosicao() {
     const linhas = posicaoAgrupada();
     const total = Math.round(linhas.reduce(function (s, l) { return s + l.valor; }, 0) * 100) / 100;
@@ -212,9 +232,10 @@ ERP.estoque = (function () {
       (iguais.length
         ? '<div class="aviso" style="margin:10px 0"><b>' + iguais.length + ' produto(s) com o mesmo saldo em dois armazéns ' +
           'do mesmo hospital</b> (marcados na lista abaixo). Reposição de setor quase nunca deixa os dois lados iguais: ' +
-          'confira no histórico do produto se a quantidade não entrou duas vezes — por exemplo, a mesma contagem ' +
-          'lançada no almoxarifado e no setor, sem transferência entre eles.</div>'
+          'confira no histórico do produto se a mesma nota não deu entrada nos dois armazéns, sem transferência entre ' +
+          'eles. Desde a v228 o sistema recusa a nota repetida na entrada.</div>'
         : '') +
+      blocoConferencia() +
       '<h3 style="font-size:12px;margin:14px 0 4px">Onde está o estoque</h3>' +
       '<table><thead><tr><th>Hospital</th><th>Armazém</th><th class="num" style="width:110px">Produtos</th>' +
         (custo ? '<th class="num" style="width:140px">Valor</th><th class="num" style="width:90px">% do total</th>' : '') +
@@ -1925,7 +1946,7 @@ ERP.estoque = (function () {
       '. Ajuste se a nota vier diferente.', 'ok');
   }
 
-  function gravarEntrada() {
+  function gravarEntrada(confirmacao) {
     lerItensEntrada();
     const armSel = U.val('en-armazem');
 
@@ -1953,8 +1974,32 @@ ERP.estoque = (function () {
       origem: notaLida ? 'nota_fiscal' : 'manual',
       nota_chave: notaLida ? notaLida.chave : null,
       motivo: notaLida ? 'Entrada por nota' : 'Entrada manual',
-      itens: itensGravar
+      itens: itensGravar,
+      confirmar_repetida: !!(confirmacao && confirmacao.motivo),
+      motivo_repetida: confirmacao ? confirmacao.motivo : ''
     });
+    /* v228: nota que já deu entrada. A tela diz onde e quando, e só
+       segue com um motivo — que fica registrado na trilha. O caminho
+       certo quase sempre é Transferência, não lançar de novo. */
+    if (r.nf_repetida) {
+      ERP.app.modal({
+        titulo: 'Esta nota já deu entrada',
+        fecharTxt: 'Voltar sem lançar',
+        corpo: '<div class="aviso-linha erro">' + r.resumo.map(U.esc).join('<br>') + '</div>' +
+          '<div class="ajuda" style="margin-top:8px">Lançar de novo soma o material duas vezes no estoque. ' +
+            'Se ele chegou num armazém e foi para outro, use <b>Transferência</b>. Se o lançamento antigo está ' +
+            'errado (quantidade, armazém), estorne o antigo e lance este.</div>' +
+          '<label style="margin-top:10px">Motivo para lançar mesmo assim</label>' +
+          '<textarea id="en-rep-motivo" rows="2" placeholder="ex.: a nota veio em duas entregas com a mesma quantidade"></textarea>',
+        acoes: [{ txt: 'Lançar mesmo assim', cls: 'btn-cancelar', fn: function () {
+          const mot = (U.val('en-rep-motivo') || '').trim();
+          if (!mot) return ERP.app.aviso('Diga por que esta nota entra de novo.', 'erro');
+          ERP.app.fecharModal();
+          gravarEntrada({ motivo: mot });
+        } }]
+      });
+      return;
+    }
     if (ERP.app.erroDoRetorno(r)) return;
 
     /* A NOTA COMPLETA O CADASTRO. Material criado às pressas numa
