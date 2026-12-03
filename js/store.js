@@ -21059,6 +21059,47 @@ ERP.store = (function () {
     return { ok: true, resta: Math.max(0, restaLiquido) };
   }
 
+  /* ── VÁRIOS PAGAMENTOS DE UMA VEZ (v224) ───────────────
+     Nota antiga paga em 2 ou 3 vezes: a pessoa lança os créditos
+     juntos, pelo valor LÍQUIDO que caiu no banco, e diz no fim se
+     ainda consta saldo em aberto (o título continua a receber pelo
+     que falta) ou se a nota está quitada (a diferença vira glosa).
+     Tudo ou nada: se um pagamento é recusado, nenhum fica gravado —
+     metade das baixas registradas deixaria a nota num estado que
+     ninguém pediu. */
+  function receberBaixas(id, d) {
+    if (!pode('pagar')) return { erro: 'Seu perfil não dá baixa em recebimento.' };
+    const r = st.receber.find(function (x) { return x.id === id; });
+    if (!r) return { erro: 'Título não encontrado.' };
+    const lista = ((d && d.pagamentos) || []).filter(function (p) {
+      return p && !(p.valor === '' || p.valor === null || p.valor === undefined);
+    }).map(function (p) { return { data: p.data, valor: Number(p.valor), banco: p.banco || null }; });
+    if (!lista.length) return { erro: 'Informe ao menos um pagamento.' };
+    for (let i = 0; i < lista.length; i++) {
+      if (!isFinite(lista[i].valor) || lista[i].valor <= 0) return { erro: 'Pagamento ' + (i + 1) + ': valor tem de ser maior que zero.' };
+      if (!lista[i].data) return { erro: 'Pagamento ' + (i + 1) + ': informe a data do crédito.' };
+    }
+    lista.sort(function (a, b) { return String(a.data).localeCompare(String(b.data)); });
+    const decisao = d.decisao === 'quitar' ? 'quitar' : 'residual';
+    const antes = JSON.parse(JSON.stringify({
+      baixas: r.baixas || [], valor_recebido: r.valor_recebido || 0, recebido_em: r.recebido_em || null,
+      status: r.status, glosa_real: r.glosa_real || 0, valor_retido: r.valor_retido, valor_liquido: r.valor_liquido,
+      divergencia_retencao: r.divergencia_retencao || null }));
+    let res = null;
+    for (let i = 0; i < lista.length; i++) {
+      res = receberBaixa(id, Object.assign({}, lista[i], { decisao: i === lista.length - 1 ? decisao : 'residual' }));
+      if (res.erro || res.decidir) {
+        r.baixas = antes.baixas; r.valor_recebido = antes.valor_recebido; r.recebido_em = antes.recebido_em;
+        r.status = antes.status; r.glosa_real = antes.glosa_real; r.valor_retido = antes.valor_retido;
+        r.valor_liquido = antes.valor_liquido;
+        if (antes.divergencia_retencao) r.divergencia_retencao = antes.divergencia_retencao; else delete r.divergencia_retencao;
+        return { erro: (lista.length > 1 ? 'Pagamento de ' + U.fData(lista[i].data) + ' (' + U.brl(lista[i].valor) + '): ' : '') +
+          (res.erro || res.mensagem) + (lista.length > 1 ? ' Nenhum pagamento foi gravado.' : '') };
+      }
+    }
+    return { ok: true, n: lista.length, resta: saldoReceberDe(r), status: r.status, glosa: r.glosa_real || 0 };
+  }
+
   /* Estorno da baixa: desfaz a última, ou todas. Não apaga histórico —
      o log guarda o que houve. */
   function estornarRecebimento(id, tudo) {
@@ -23220,7 +23261,14 @@ ERP.store = (function () {
     const lista = r.retencoes || [];
     const retido = Number(r.valor_retido || 0);
     if (!lista.some(function (x) { return (x.valor || 0) > 0; }) && !(retido > 0.004)) return null;
-    return repartirRetencoes(lista, retido, Number(r.valor_liquido || 0) || (Number(r.valor_bruto || 0) - retido), quitado);
+    /* v224: nota quitada com GLOSA — o cliente reteve o imposto da nota
+       inteira; o que ele deixou de pagar é desconto, não retenção a
+       menos. A proporção é sobre o que de fato entrou, para a soma dos
+       recebimentos levar a retenção toda. */
+    const base = r.status === 'recebido' && (r.glosa_real || 0) > 0.004 && (r.valor_recebido || 0) > 0.004
+      ? Number(r.valor_recebido)
+      : (Number(r.valor_liquido || 0) || (Number(r.valor_bruto || 0) - retido));
+    return repartirRetencoes(lista, retido, base, quitado);
   }
   /* O número da NF do pagamento: o informado; sem ele, o que está na
      chave de acesso da NF-e (posições 26 a 34). */
@@ -23513,7 +23561,7 @@ ERP.store = (function () {
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
-    criarReceber, emitirFatura, proximoNumeroFatura, contasReceber, listarReceber, receberBaixa, estornarRecebimento, editarReceber,
+    criarReceber, emitirFatura, proximoNumeroFatura, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
     vencimentoPrevistoDe, origemDoPrazo,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,

@@ -3864,19 +3864,33 @@ ERP.faturamento = (function () {
 
   const jaLancada = n => S.contasReceber().some(function (r) { return r.numero === n.numero; });
 
-  // 42 linhas de projeto: a lista só é navegável agrupada por unidade
+  /* v224: AGRUPADO POR CLIENTE, como no cadastro de projetos, com os
+     projetos de cada cliente embaixo — antes era por unidade (cidade),
+     e o cliente não aparecia. Aqui entram também os projetos INATIVOS:
+     esta tela importa notas antigas, emitidas quando o projeto ainda
+     rodava. Os centros estruturais (Matriz, filiais) vão no fim. */
   function opcoesProjeto(sel2) {
-    const porUni = {};
-    D.centros.filter(function (c) { return c.ativo; }).forEach(function (c) {
-      const u = c.unidade || 'Estruturais';
-      (porUni[u] = porUni[u] || []).push(c);
+    const nomeCli = function (c) { const cl = D.clienteDoCentro ? D.clienteDoCentro(c.id) : null; return cl ? (cl.nome || '') : ''; };
+    const opt = function (c) {
+      return '<option value="' + c.id + '"' + (c.id === sel2 ? ' selected' : '') + '>' +
+        U.esc(c.curto || c.nome) + (c.ativo ? '' : ' · inativo') + '</option>';
+    };
+    const porCli = {};
+    D.centros.filter(function (c) { return c.tipo === 'projeto'; }).forEach(function (c) {
+      const k = nomeCli(c) || 'Sem cliente no cadastro';
+      (porCli[k] = porCli[k] || []).push(c);
     });
-    return Object.keys(porUni).sort().map(function (u) {
-      return '<optgroup label="' + U.esc(u) + '">' + porUni[u].map(function (c) {
-        return '<option value="' + c.id + '"' + (c.id === sel2 ? ' selected' : '') + '>' +
-          U.esc(c.curto || c.nome) + '</option>';
-      }).join('') + '</optgroup>';
-    }).join('');
+    const nomes = Object.keys(porCli).sort(function (a, b) {
+      if ((a === 'Sem cliente no cadastro') !== (b === 'Sem cliente no cadastro')) return a === 'Sem cliente no cadastro' ? 1 : -1;
+      return U.porNome({ nome: a }, { nome: b });
+    });
+    const estruturais = D.centros.filter(function (c) { return c.tipo !== 'projeto' && c.ativo; });
+    return nomes.map(function (k) {
+      return '<optgroup label="' + U.esc(k) + '">' + porCli[k].sort(function (a, b) {
+        return (b.ativo ? 1 : 0) - (a.ativo ? 1 : 0) || U.porNome({ nome: a.curto || a.nome }, { nome: b.curto || b.nome });
+      }).map(opt).join('') + '</optgroup>';
+    }).join('') +
+      (estruturais.length ? '<optgroup label="Estruturais">' + estruturais.map(opt).join('') + '</optgroup>' : '');
   }
 
   /* ── tela ───────────────────────────────────────────────*/
@@ -3940,7 +3954,7 @@ ERP.faturamento = (function () {
             U.esc(n.tomador.nome) + '<div class="sub">' + U.esc(n.tomador.documento) + ' · ' +
             U.esc(n.tomador.cidade) + '/' + U.esc(n.tomador.uf) + '</div></td>' +
           '<td>' + (n.cancelada ? '—' :
-            '<select data-centro="' + n.tomador.documento + '" style="min-width:130px">' +
+            '<select data-centro="' + n.tomador.documento + '" style="min-width:200px">' +
               '<option value="">Escolher…</option>' +
               opcoesProjeto(centro) + '</select>') + '</td>' +
           '<td>' + (n.cancelada
@@ -3978,6 +3992,7 @@ ERP.faturamento = (function () {
       });
     });
     U.el('fa-saida').querySelectorAll('[data-centro]').forEach(function (s2) {
+      if (U.selectComBusca) U.selectComBusca(s2, { placeholder: 'Digite o nome do projeto…', flutuante: true });
       s2.addEventListener('change', function () {
         mapa[this.dataset.centro] = this.value;   // vale para todas as notas do mesmo tomador
         render();
@@ -4263,52 +4278,113 @@ ERP.faturamento = (function () {
         outras.map(opt).join('') + '</optgroup>' : '');
   }
 
-  function perguntarResiduo(r, aoDecidir) {
-    ERP.app.modal({
-      titulo: 'Recebimento abaixo do esperado',
-      corpo: '<div class="ajuda">' + U.esc(r.mensagem) + '</div>' +
-        '<div class="ajuda">Feche esta janela (✕ ou "Fechar") se preferir não decidir agora.</div>',
-      acoes: [
-        { txt: 'Quitar (glosa de ' + U.brl(r.resta) + ')', cls: 'btn-pagar', fn: function () {
-            ERP.app.fecharModal(); aoDecidir('quitar');
-          } },
-        { txt: 'Manter resíduo em aberto', cls: 'btn-sm', fn: function () {
-            ERP.app.fecharModal(); aoDecidir('residual');
-          } }
-      ]
-    });
-  }
-
+  /* ── BAIXA COM VÁRIOS PAGAMENTOS (v224) ────────────────
+     A nota pode ter sido paga em 2 ou 3 vezes. Cada pagamento é uma
+     linha (data, valor LÍQUIDO que caiu no banco, conta); "Adicionar
+     pagamento" abre outra. Antes de registrar, a pessoa diz se ainda
+     CONSTA SALDO EM ABERTO — o título continua a receber pelo que
+     falta — ou se a nota está quitada e a diferença é glosa. A
+     retenção de cada pagamento é a proporção do que ele quitou: é o
+     número que vai para o imposto do mês do recebimento. */
   function baixar(id, depois) {
     const r = S.contasReceber().find(function (x) { return x.id === id; });
     if (!r) return;
+    const jaRec = Math.round((r.valor_recebido || 0) * 100) / 100;
+    const saldo = S.saldoReceberDe(r);
+    let n = 0;
+    const linhaPg = function (i, valor) {
+      return '<div class="rb-pg row3" data-pg="' + i + '" style="align-items:end">' +
+        '<div><label>Data do crédito</label><input type="date" class="rb-data" value="' + U.hoje() + '"></div>' +
+        '<div><label>Valor líquido recebido</label><input class="num rb-valor" value="' + (valor ? U.num(valor) : '') + '"></div>' +
+        '<div style="display:flex;gap:6px;align-items:end"><div style="flex:1"><label>Conta de crédito *</label>' +
+          '<select class="rb-banco">' + opcoesConta(r) + '</select></div>' +
+          (i > 0 ? '<button type="button" class="btn-sm btn-cancelar rb-tirar" title="tirar este pagamento">✕</button>' : '') +
+        '</div></div>';
+    };
     ERP.app.modal({
       titulo: 'Baixar recebimento · NF ' + r.numero,
       corpo:
         '<div class="resumo-linha"><span>Cliente</span><span class="v">' + U.esc(r.cliente_nome) + '</span></div>' +
         '<div class="resumo-linha"><span>Bruto</span><span class="v">' + U.brl(r.valor_bruto) + '</span></div>' +
         '<div class="resumo-linha"><span>Retido na fonte</span><span class="v">' + U.brl(r.valor_retido) + '</span></div>' +
-        '<div class="resumo-linha"><span>Esperado</span><span class="v">' + U.brl(r.valor_liquido) + '</span></div>' +
-        '<div class="row2"><div><label>Data do crédito</label><input type="date" id="rb-data" value="' + U.hoje() + '"></div>' +
-        '<div><label>Valor recebido</label><input id="rb-valor" class="num" value="' + U.num(r.valor_liquido) + '"></div></div>' +
-        '<div class="row2"><div><label>Conta de crédito *</label>' +
-          '<select id="rb-banco">' + opcoesConta(r) + '</select></div><div></div></div>' +
-        '<div class="ajuda">Entre o líquido e o bruto, o sistema vincula direto e sinaliza a ' +
-          'divergência de retenção. Abaixo do líquido, ele pergunta se quita com glosa ou mantém ' +
-          'o resíduo em aberto.</div>',
-      acoes: [{ txt: 'Registrar recebimento', cls: 'btn-pagar', fn: function () {
-        const tentar = function (decisao) {
-          const res = S.receberBaixa(id, { data: U.val('rb-data'),
-            valor: U.parseValor(U.val('rb-valor')), banco: U.val('rb-banco'), decisao: decisao });
-          if (res.erro) return ERP.app.aviso(res.erro, 'erro');
-          if (res.decidir) return perguntarResiduo(res, tentar);
-          ERP.app.fecharModal();
-          ERP.app.aviso('Recebimento registrado.', 'ok');
-          if (lote) render();
-          if (depois) depois();
-          ERP.app.atualizarContadores();
+        '<div class="resumo-linha"><span>Líquido da nota</span><span class="v">' + U.brl(r.valor_liquido) + '</span></div>' +
+        (jaRec > 0.004
+          ? '<div class="resumo-linha"><span>Já recebido</span><span class="v">' + U.brl(jaRec) + '</span></div>' +
+            '<div class="resumo-linha"><span><b>Saldo a receber</b></span><span class="v"><b>' + U.brl(saldo) + '</b></span></div>'
+          : '') +
+        '<div id="rb-pgs" style="margin-top:8px">' + linhaPg(n++, saldo) + '</div>' +
+        '<button type="button" class="btn-sm" id="rb-mais" style="margin-top:6px">+ Adicionar pagamento</button>' +
+        '<div id="rb-resumo" style="margin-top:10px"></div>' +
+        '<div id="rb-decide" style="margin-top:8px;display:none">' +
+          '<label style="font-weight:400;display:flex;gap:6px;align-items:flex-start"><input type="radio" name="rb-dec" value="residual" checked style="width:auto;margin-top:3px">' +
+            '<span><b>Consta saldo em aberto</b> — <span id="rb-resta-txt"></span> continua a receber deste cliente</span></label>' +
+          '<label style="font-weight:400;display:flex;gap:6px;align-items:flex-start;margin-top:4px"><input type="radio" name="rb-dec" value="quitar" style="width:auto;margin-top:3px">' +
+            '<span><b>Nota quitada</b> — a diferença é glosa ou desconto do cliente, não há mais nada a receber</span></label>' +
+        '</div>',
+      aoAbrir: function () {
+        const pgs = U.el('rb-pgs');
+        const ler = function () {
+          return Array.from(pgs.querySelectorAll('.rb-pg')).map(function (div) {
+            const v = div.querySelector('.rb-valor').value;
+            return { data: div.querySelector('.rb-data').value, valor: v.trim() === '' ? null : U.parseValor(v),
+              banco: div.querySelector('.rb-banco').value };
+          });
         };
-        tentar();
+        const atualizar = function () {
+          const ls = ler();
+          const tot = Math.round(ls.reduce(function (a, p) { return a + (isFinite(p.valor) && p.valor > 0 ? p.valor : 0); }, 0) * 100) / 100;
+          const resta = Math.round((saldo - tot) * 100) / 100;
+          const ret = S.retencoesDoRecebimento ? S.retencoesDoRecebimento(r, Math.min(tot, saldo)) : null;
+          U.el('rb-resumo').innerHTML =
+            '<div class="resumo-linha"><span>Total destes pagamentos</span><span class="v">' + U.brl(tot) + '</span></div>' +
+            (ret && ret.total > 0.004
+              ? '<div class="resumo-linha"><span>Retenção correspondente</span><span class="v">' + U.brl(ret.total) +
+                '<div class="sub">' + Object.keys(ret.por).map(function (k) { return k + ' ' + U.brl(ret.por[k]); }).join(' · ') + '</div></span></div>'
+              : '') +
+            '<div class="resumo-linha"><span>' + (resta > 0.004 ? 'Falta receber' : resta < -0.004 ? 'Acima do líquido' : 'Saldo') +
+              '</span><span class="v' + (resta > 0.004 ? ' erro' : '') + '">' + U.brl(Math.abs(resta)) + '</span></div>';
+          const abaixo = tot > 0 && resta > 0.004;
+          U.el('rb-decide').style.display = abaixo ? '' : 'none';
+          if (abaixo) U.el('rb-resta-txt').textContent = U.brl(resta);
+        };
+        pgs.addEventListener('input', atualizar);
+        pgs.addEventListener('change', atualizar);
+        pgs.addEventListener('click', function (e) {
+          const b = e.target.closest ? e.target.closest('.rb-tirar') : null;
+          if (b) { b.closest('.rb-pg').remove(); atualizar(); }
+        });
+        U.el('rb-mais').addEventListener('click', function () {
+          const ls = ler();
+          const tot = ls.reduce(function (a, p) { return a + (p.valor > 0 ? p.valor : 0); }, 0);
+          const resta = Math.max(0, Math.round((saldo - tot) * 100) / 100);
+          /* o primeiro vem com o saldo inteiro; ao abrir um segundo, quem
+             paga em partes já sabe o valor de cada uma — campo vazio */
+          pgs.insertAdjacentHTML('beforeend', linhaPg(n++, null));
+          const nova = pgs.lastElementChild;
+          nova.querySelector('.rb-banco').value = (ls[ls.length - 1] || {}).banco || nova.querySelector('.rb-banco').value;
+          nova.querySelector('.rb-valor').placeholder = resta > 0 ? 'falta ' + U.num(resta) : '';
+          nova.querySelector('.rb-valor').focus();
+          atualizar();
+        });
+        atualizar();
+      },
+      acoes: [{ txt: 'Registrar recebimento', cls: 'btn-pagar', fn: function () {
+        const pagamentos = Array.from(U.el('rb-pgs').querySelectorAll('.rb-pg')).map(function (div) {
+          const v = div.querySelector('.rb-valor').value;
+          return { data: div.querySelector('.rb-data').value, valor: v.trim() === '' ? null : U.parseValor(v),
+            banco: div.querySelector('.rb-banco').value };
+        }).filter(function (p) { return p.valor !== null; });
+        if (pagamentos.some(function (p) { return !p.banco; })) return ERP.app.aviso('Escolha a conta de crédito de cada pagamento.', 'erro');
+        const dec = (document.querySelector('input[name="rb-dec"]:checked') || {}).value || 'residual';
+        const res = S.receberBaixas(id, { pagamentos: pagamentos, decisao: dec });
+        if (ERP.app.erroDoRetorno(res)) return;
+        ERP.app.fecharModal();
+        ERP.app.aviso(res.n + ' pagamento(s) registrado(s).' +
+          (res.resta > 0.004 ? ' Continua a receber ' + U.brl(res.resta) + ' desta nota.'
+            : res.glosa > 0.004 ? ' Nota quitada, com glosa de ' + U.brl(res.glosa) + '.' : ' Nota quitada.'), 'ok');
+        if (lote) render();
+        if (depois) depois();
+        ERP.app.atualizarContadores();
       } }]
     });
   }

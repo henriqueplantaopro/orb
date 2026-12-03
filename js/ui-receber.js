@@ -353,7 +353,7 @@ ERP.receber = (function () {
     }
 
     U.el('rc-saida').innerHTML = painel +
-      '<table><thead><tr><th>Cliente</th><th class="num">Líquido</th><th>Previsão</th>' +
+      '<table class="rc-tab"><thead><tr><th>Cliente</th><th class="num">Líquido</th><th>Previsão</th>' +
       '<th>NF</th><th>Projeto</th><th>Comp.</th><th class="num">Bruto</th><th class="num">Retido</th>' +
       '<th>Situação</th><th></th></tr></thead><tbody>' +
       lista.map(function (r) {
@@ -368,14 +368,14 @@ ERP.receber = (function () {
           '<td class="mono">' + U.esc(r.numero) +
             (r.origem === 'previsao' ? '<div class="sub">' +
               (r.valor_confirmado_produtividade ? 'confirmado na produtividade' : 'da previsão') + '</div>' : '') + '</td>' +
-          '<td>' + U.esc(c.curto || '—') + '</td>' +
+          '<td class="rc-proj" title="' + U.esc(c.curto || c.nome || '') + '">' + U.esc(c.curto || '—') + '</td>' +
           '<td class="mono">' + U.fComp(r.competencia) +
             (r.competencia_presumida ? '<div class="sub">presumida</div>' : '') + '</td>' +
           '<td class="num">' + U.brl(r.valor_bruto) + '</td>' +
           '<td class="num">' + U.brl(r.valor_retido) +
             '<div class="sub">' + (r.retencao_origem === 'cadastro' ? 'do cadastro' : 'da nota') + '</div></td>' +
-          '<td>' + rotulo(r) +
-            (r.observacao ? '<div class="sub">' + U.esc(r.observacao) + '</div>' : '') + '</td>' +
+          '<td class="rc-sit">' + rotulo(r) +
+            (r.observacao ? '<div class="sub" title="' + U.esc(r.observacao) + '">' + U.esc(r.observacao) + '</div>' : '') + '</td>' +
           '<td class="acoes">' + (r.status === 'faturado' && S.pode('pagar')
             ? '<button class="btn-sm btn-pagar" data-baixar="' + r.id + '">Baixar</button>' : '') +
             (r.status !== 'recebido' && r.status !== 'cancelado' && r.status !== 'substituido' && S.pode('faturar')
@@ -394,7 +394,7 @@ ERP.receber = (function () {
               (vezesNum[String(r.numero || '').trim()] || 0) > 1 &&
               (S.notasDoFaturamento(r.centro, r.competencia).find(function (n) { return n.id === r.id; }) || {}).em_dobro
               ? '<button class="btn-sm btn-cancelar" data-dobro-rec="' + r.id + '" ' +
-                'title="esta NF está lançada mais de uma vez — tira este lançamento e a nota fica no outro">Lançada em dobro: tirar</button>'
+                'title="esta NF está lançada mais de uma vez — tira este lançamento e a nota fica no outro">Tirar dobro</button>'
               : '') + '</td>' +
         '</tr>';
       }).join('') + '</tbody></table>';

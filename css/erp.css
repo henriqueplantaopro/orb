@@ -1308,6 +1308,11 @@ table.tab-apr td.desc{
 .sel-busca-lista li.sel{font-weight:650;}
 .sel-busca-lista li.ativo,.sel-busca-lista li[data-i]:hover{background:var(--brand-soft);}
 .sel-busca-lista li.vazio{color:var(--ink3);cursor:default;}
+/* v224: faixa do cliente (optgroup) com os projetos dele recuados */
+.sel-busca-lista li.grupo{font-weight:650;font-size:12px;color:var(--ink2);background:var(--bg,#f6f7f9);cursor:default;
+  white-space:normal;padding:6px 9px 4px;border-top:1px solid var(--line);}
+.sel-busca-lista li.grupo:first-child{border-top:0;}
+.sel-busca-lista li.em-grupo{padding-left:20px;}
 
 /* v203 — CNPJ do cliente na esteira e o bloco "cliente que vai ser faturado" */
 /* A coluna nova cabe tirando folga das vizinhas: o projeto (que
@@ -1341,3 +1346,16 @@ tr[data-abre-linha], tr.linha-grupo, tr:has(> td > [data-dg-abre]) { cursor: poi
 
 #pa-tab{table-layout:fixed;width:100%}
 #pa-tab td{overflow-wrap:anywhere}
+
+/* v224 — contas a receber cabe na tela: cliente, projeto e situação
+   cortam com reticências (o nome inteiro fica no "title"), e os botões
+   Baixar / Editar / Cancelar empilham na última coluna em vez de
+   empurrar a tabela para o lado. */
+table.rc-tab{width:100%;}
+table.rc-tab td,table.rc-tab th{padding-left:6px;padding-right:6px;}
+table.rc-tab td.desc{max-width:230px;}
+table.rc-tab td.rc-proj{max-width:140px;overflow:hidden;text-overflow:ellipsis;}
+table.rc-tab td.rc-sit{max-width:150px;}
+table.rc-tab td.rc-sit .sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+table.rc-tab td.acoes{white-space:normal;width:1%;}
+table.rc-tab td.acoes > button{display:block;width:100%;margin:2px 0;white-space:nowrap;}
