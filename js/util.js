@@ -706,15 +706,49 @@ ERP.util = (function () {
         const t = norm(o.text);
         return palavras.every(function (p) { return t.indexOf(p) > -1; });
       });
+      /* v224: <optgroup> vira faixa de título na lista (o cliente, com os
+         projetos dele embaixo). A busca olha só o texto da OPÇÃO — quem
+         procura "neo" quer o projeto, não todo projeto do cliente que
+         tem "neo" no nome. A faixa aparece só se sobrou opção dela. */
+      let grupoAnt = null;
       lista.innerHTML = vis.length
         ? vis.map(function (o, i) {
-            return '<li role="option" data-i="' + i + '" class="' + (o.value === sel.value ? 'sel ' : '') +
+            const g = o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode.label : null;
+            const faixa = g && g !== grupoAnt ? '<li class="grupo" role="presentation">' + esc(g) + '</li>' : '';
+            grupoAnt = g;
+            return faixa + '<li role="option" data-i="' + i + '" class="' + (g ? 'em-grupo ' : '') +
+              (o.value === sel.value ? 'sel ' : '') +
               (i === marcado ? 'ativo' : '') + '">' + esc(o.text) + '</li>';
           }).join('')
         : '<li class="vazio">Nada encontrado com "' + esc(inp.value.trim()) + '"</li>';
       lista.hidden = false; inp.setAttribute('aria-expanded', 'true');
+      posicionar();
       const at = lista.querySelector('li.ativo');
       if (at && at.scrollIntoView) at.scrollIntoView({ block: 'nearest' });
+    }
+    /* v224: dentro de tabela com rolagem lateral, a lista aberta era
+       cortada pela borda da tabela. Com `flutuante`, ela fica presa à
+       janela (posição fixa) logo abaixo da caixa, e acompanha a rolagem. */
+    function posicionar() {
+      if (!opcoes.flutuante) return;
+      if (!inp.isConnected) {   // a tela redesenhou: solta os ouvintes desta caixa
+        window.removeEventListener('scroll', posicionar, true);
+        window.removeEventListener('resize', posicionar);
+        return;
+      }
+      if (lista.hidden) return;
+      const r = inp.getBoundingClientRect();
+      const baixo = window.innerHeight - r.bottom;
+      lista.style.position = 'fixed';
+      lista.style.left = Math.max(4, r.left) + 'px';
+      lista.style.right = 'auto';
+      lista.style.width = Math.max(r.width, 340) + 'px';
+      if (baixo < 220 && r.top > baixo) { lista.style.top = 'auto'; lista.style.bottom = (window.innerHeight - r.top + 2) + 'px'; }
+      else { lista.style.bottom = 'auto'; lista.style.top = (r.bottom + 2) + 'px'; }
+    }
+    if (opcoes.flutuante) {
+      window.addEventListener('scroll', posicionar, true);
+      window.addEventListener('resize', posicionar);
     }
     function fechar() { lista.hidden = true; marcado = -1; inp.setAttribute('aria-expanded', 'false'); }
     function escolher(o) {
