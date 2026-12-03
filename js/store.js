@@ -10939,6 +10939,7 @@ ERP.store = (function () {
        `criarTitulo`, então editar a parcela para o valor cheio fazia
        o desembolso virar bruto + retenções. */
     const tEdit = st.titulos.find(function (x) { return x.id === p.titulo_id; });
+    let brutoSemNota = null;
     if (dados.valor !== undefined && tEdit && tEdit.valor_bruto) {
       const outras = st.parcelas.filter(function (x) {
         return x.titulo_id === p.titulo_id && x.id !== p.id &&
@@ -10948,7 +10949,17 @@ ERP.store = (function () {
         return r.titulo_id === p.titulo_id && !r.cancelada;
       }).reduce(function (s2, r) { return s2 + r.valor; }, 0);
       const totalNovo = Math.round((outras + Number(dados.valor) + retido) * 100) / 100;
-      if (Math.abs(totalNovo - tEdit.valor_bruto) > 0.02) {
+      /* v220: SEM NOTA, NÃO HÁ "VALOR DA NOTA" A CONSERVAR. O bruto de
+         um título lançado sem NF é só o total digitado no lançamento —
+         quando o valor muda (o fornecedor reduziu, o combinado mudou), o
+         bruto acompanha. A trava continua para quem tem nota ou
+         retenção: aí o bruto é o da nota e não se mexe por edição. */
+      const vivasDoTitulo = st.parcelas.filter(function (x) {
+        return x.titulo_id === p.titulo_id && ['cancelado', 'substituido'].indexOf(x.status) < 0; });
+      const semNota = retido < 0.005 && !vivasDoTitulo.some(function (x) { return temNota(x); });
+      if (semNota && Math.abs(totalNovo - tEdit.valor_bruto) > 0.02) {
+        brutoSemNota = totalNovo;
+      } else if (Math.abs(totalNovo - tEdit.valor_bruto) > 0.02) {
         return { erro: 'As parcelas (' + U.brl(Math.round((outras + Number(dados.valor)) * 100) / 100) +
           ') mais as retenções (' + U.brl(retido) + ') somariam ' + U.brl(totalNovo) +
           ', e a nota é de ' + U.brl(tEdit.valor_bruto) + '.' };
@@ -11045,6 +11056,10 @@ ERP.store = (function () {
       if (antes !== depois) { mudou.push('centro de custo: ' + antes + ' → ' + depois); p.rateio = rat; p.centro = rat[0].centro; }
     }
     if (!mudou.length) return { ok: true, n: 0 };
+    if (brutoSemNota !== null && tEdit) {
+      mudou.push('total do título (sem NF): ' + U.brl(tEdit.valor_bruto) + ' → ' + U.brl(brutoSemNota));
+      tEdit.valor_bruto = brutoSemNota;
+    }
     recalcular(id);
     recalcularTotalTitulo(p.titulo_id);
     logar('conta_pagar', id, 'editou', mudou.join(' · '));
