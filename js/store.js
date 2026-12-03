@@ -13806,6 +13806,10 @@ ERP.store = (function () {
     const jaTem = { ass: {}, fit: {} };
     st.linhas.forEach(function (x) {
       if (x.banco !== bancoId) return;
+      /* v223: agendamento guardado não é o lançamento real — quando o
+         débito acontecer, o arquivo do dia traz a linha com a mesma data,
+         valor e histórico, e ela tem de entrar. */
+      if (agendadoGuardado(x)) return;
       (jaTem.ass[assinatura(x)] = jaTem.ass[assinatura(x)] || []).push(x.id);
       const f = porFitid(x);
       if (f) (jaTem.fit[f] = jaTem.fit[f] || []).push(x.id);
@@ -13830,12 +13834,22 @@ ERP.store = (function () {
        (DARF de 30/11, boletos de 10/12). Ainda não aconteceram — se
        entrassem, apareceriam como saída para conciliar e no saldo.
        Ficam de fora e entram no extrato do dia em que acontecerem. */
+    /* v223: o corte é a data em que o ARQUIVO foi gerado, não hoje.
+       O arquivo de 24/11 traz o DARF agendado para 30/11; importado no
+       dia 3/12, o DARF passava como débito feito — e o arquivo não
+       prova que ele aconteceu. A data de geração é o DTEND/DTASOF do
+       OFX (o Bradesco põe o dia da exportação; Itaú e Santander, o fim
+       do período e a data do saldo). Sem data no arquivo, vale hoje. */
     const hojeL = U.hoje();
+    const geradoEm = [lido.periodo && lido.periodo.fim, lido.saldo && lido.saldo.data]
+      .filter(function (d) { return /^\d{4}-\d{2}-\d{2}$/.test(d || ''); }).sort().pop() || '';
+    const corte = geradoEm && geradoEm < hojeL ? geradoEm : hojeL;
+    guardarAgendados(bancoId);
     let novos = 0, repetidos = 0, saldosIgnorados = 0, futuros = 0, manuaisConfirmadas = 0;
     const datas = [];
     lido.lancamentos.forEach(function (l) {
       if (ehLinhaDeSaldo(l.memo)) { saldosIgnorados++; return; }
-      if (l.data && l.data > hojeL) { futuros++; return; }
+      if (l.data && l.data > corte) { futuros++; return; }
       if (tirar(jaTem.fit[porFitid(l)]) || tirar(jaTem.ass[assinatura(l)])) { repetidos++; return; }
       const manual = tirar(jaTem.man[l.data + '|' + centavos(l.valor)]);
       if (manual) {
@@ -13880,6 +13894,45 @@ ERP.store = (function () {
       ' · ' + (D.banco ? '' : '') + U.fData(lido.periodo.ini));
     return { ok: true, novos: novos, repetidos: repetidos, saldos_ignorados: saldosIgnorados, futuros: futuros,
       manuais_confirmadas: manuaisConfirmadas, extrato: ext };
+  }
+
+  /* ── AGENDAMENTO DO BANCO NÃO É MOVIMENTO (v223) ────────
+     O Bradesco põe no OFX os débitos agendados (boleto de 10/12, DARF
+     de 30/11) com a data em que vão acontecer. Até a v195 eles
+     entravam como saída para conciliar — e, como o banco troca o FITID
+     a cada exportação, o mesmo boleto entrava de novo a cada arquivo.
+     Linha pendente com data posterior ao dia em que o arquivo foi
+     importado é agendamento: fica guardada como "não soma", com o
+     motivo escrito, e sai da conciliação. Se o débito acontecer, o
+     extrato do dia traz a linha real, que entra normalmente. */
+  const MOTIVO_AGENDADO = 'Agendamento do banco — ainda não tinha acontecido quando o extrato foi importado';
+  const agendadoGuardado = l => l.situacao === 'ignorado' && /^Agendamento do banco/.test(l.observacao || '');
+  function guardarAgendados(bancoId) {
+    const hojeG = U.hoje();
+    const diaImport = {};
+    (st.extratos || []).forEach(function (e) {
+      const v = e.criado_em || e.importado_em;
+      if (!v) return;
+      const d = new Date(v);
+      diaImport[e.id] = isNaN(d) ? String(v).slice(0, 10) : U.dataLocal(d);
+    });
+    let n = 0;
+    st.linhas.forEach(function (l) {
+      if (bancoId && l.banco !== bancoId) return;
+      if (l.situacao !== 'pendente' || l.alvo_id || l.alvo_tipo || ehLinhaManual(l) || !l.data) return;
+      const dia = diaImport[l.extrato_id];
+      if (!(l.data > hojeG || (dia && l.data > dia))) return;
+      l.situacao = 'ignorado';
+      l.ignorado_tipo = 'agendamento';
+      l.observacao = MOTIVO_AGENDADO;
+      n++;
+    });
+    if (n) {
+      logar('extrato', bancoId || '—', 'guardou agendamentos do extrato',
+        n + ' linha(s) com data posterior à importação saíram da conciliação');
+      if (typeof invalidarClassificacao === 'function') invalidarClassificacao();
+    }
+    return n;
   }
 
   const linhasExtrato = f => st.linhas.slice().filter(function (l) {
@@ -15041,9 +15094,10 @@ ERP.store = (function () {
   const copiaGuardada = l => l.situacao === 'ignorado' &&
     (l.ignorado_tipo === 'copia' || !!l.copia_de || /^cópia de linha/i.test(l.observacao || ''));
   const manualDesfeita = l => ehLinhaManual(l) && l.situacao === 'ignorado';
-  const naoSoma = l => linhaDeSaldoGuardada(l) || copiaGuardada(l) || manualDesfeita(l);
+  const naoSoma = l => linhaDeSaldoGuardada(l) || copiaGuardada(l) || manualDesfeita(l) || agendadoGuardado(l);
   function tipoDaLinha(l) {
     if (copiaGuardada(l)) return 'Cópia (não soma)';
+    if (agendadoGuardado(l)) return 'Agendamento (não soma)';
     if (l.situacao === 'pendente') return 'Pendente';
     if (l.situacao === 'ignorado') return 'Ignorada';
     if (l.alvo_tipo === 'receber') return 'Recebimento';
@@ -20511,7 +20565,7 @@ ERP.store = (function () {
     const ultimo = exts[exts.length - 1];
     const anterior = exts.length > 1 ? exts[exts.length - 2] : null;
     const base = anterior ? anterior.saldo : (b.saldo_inicial || 0);
-    const mov = st.linhas.filter(function (l) { return l.extrato_id === ultimo.id; })
+    const mov = st.linhas.filter(function (l) { return l.extrato_id === ultimo.id && !agendadoGuardado(l); })
       .reduce(function (s, l) { return s + (l.entrada || 0) - (l.saida || 0); }, 0);
     const calculado = Math.round((base + mov) * 100) / 100;
     const divergencia = Math.round((ultimo.saldo - calculado) * 100) / 100;
@@ -23475,7 +23529,7 @@ ERP.store = (function () {
     parametros, salvarParametros, salvarUsuario, eventos,
     perfilAtual, veModulo, salvarPerfil, excluirPerfil,
     efetivarPrevisto,
-    importarExtrato, linhasExtrato, candidatos, extratos,
+    importarExtrato, guardarAgendados, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
     classificarLinha, lancarLote, pagamentosAVista, custoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,

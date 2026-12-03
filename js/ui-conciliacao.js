@@ -119,7 +119,7 @@ ERP.conciliacao = (function () {
     ERP.app.aviso(r.novos + ' lançamento(s) importado(s)' +
       (r.repetidos ? ', ' + r.repetidos + ' já estavam no sistema' : '') +
       (r.saldos_ignorados ? ', ' + r.saldos_ignorados + ' linha(s) de saldo ignorada(s) (não são movimento)' : '') +
-      (r.futuros ? ', ' + r.futuros + ' agendamento(s) com data futura ficaram de fora (entram no extrato do dia em que acontecerem)' : '') +
+      (r.futuros ? ', ' + r.futuros + ' agendamento(s) do banco ficaram de fora — data depois do dia em que o arquivo foi gerado (entram no extrato do dia em que acontecerem)' : '') +
       (r.manuais_confirmadas ? ', ' + r.manuais_confirmadas + ' linha(s) incluída(s) à mão confirmada(s) pelo arquivo' : '') +
       '. Saldo do extrato: ' + U.brl(lido.saldo.valor) + '.' +
       (lido.aviso_conta ? ' ' + lido.aviso_conta : ''),
