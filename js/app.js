@@ -548,6 +548,38 @@ ERP.app = (function () {
      tela que redesenha a tabela. */
   const SETAS = '[data-est-exp], button.btn-abrir[data-grupo], [data-dg-abre]';
   let linhasLigadas = false;
+  /* v222: caixa "Sem NF" bloqueia o campo do número da NF. Vale para
+     qualquer caixa com data-trava-nf="<id do campo>": o lançamento, o
+     lançar da conciliação e o "Informar NF". Marcar limpa e trava;
+     desmarcar destrava. */
+  function aplicarTravaNF(cx) {
+    const campo = U.el(cx.getAttribute('data-trava-nf'));
+    if (!campo) return;
+    if (cx.checked) { campo.value = ''; campo.disabled = true; campo.placeholder = 'Sem NF'; }
+    else { campo.disabled = false; if (campo.placeholder === 'Sem NF') campo.placeholder = ''; }
+  }
+  let travaNFLigada = false;
+  function ligarTravaNF() {
+    if (travaNFLigada) return;
+    travaNFLigada = true;
+    document.addEventListener('change', function (e) {
+      const cx = e.target;
+      if (cx && cx.matches && cx.matches('input[type=checkbox][data-trava-nf]')) aplicarTravaNF(cx);
+    });
+    /* Modal que já abre com a caixa marcada (título salvo como sem NF)
+       e formulário limpo por código: o estado do campo acompanha. */
+    const conferir = function () {
+      document.querySelectorAll('input[type=checkbox][data-trava-nf]').forEach(function (cx) {
+        const campo = U.el(cx.getAttribute('data-trava-nf'));
+        if (campo && campo.disabled !== cx.checked) aplicarTravaNF(cx);
+      });
+    };
+    if (window.MutationObserver) {
+      new MutationObserver(conferir).observe(document.body, { childList: true, subtree: true });
+    }
+    document.addEventListener('focusin', conferir);
+  }
+
   function ligarLinhasQueAbrem() {
     if (linhasLigadas) return;   // defesa: dois ouvintes abririam e fechariam a linha no mesmo clique
     linhasLigadas = true;
@@ -649,6 +681,7 @@ ERP.app = (function () {
     ERP.dp.montar();
     ERP.habilitacao.montar();
     ligarLinhasQueAbrem();
+    ligarTravaNF();
     renderHome();
     U.el('btn-home').addEventListener('click', function () { abrirModulo('home'); });
     document.querySelectorAll('#area-fin button').forEach(function (b) {

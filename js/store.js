@@ -868,7 +868,12 @@ ERP.store = (function () {
        folha, compras) já tem a trava de origem_ref, e ali o mesmo
        "documento" se repete por desenho — um fechamento complementar do
        mesmo médico usa o mesmo número. */
-    if (dados.documento && !dados.confirmar_duplicado && !dados.origem_ref && !dados._interno) {
+    /* v222: só compara quando o documento TEM NÚMERO. Texto sem dígito
+       ("SEM NOTA", "DÉBITO AUTOMÁTICO") não identifica lançamento — um
+       parcelamento de imposto debitado todo mês repete o mesmo texto
+       para o mesmo credor por desenho. */
+    if (dados.documento && /\d/.test(String(dados.documento)) &&
+        !dados.confirmar_duplicado && !dados.origem_ref && !dados._interno) {
       const iguais = st.titulos.filter(function (t) {
         return t.credor === dados.credor &&
           String(t.doc || t.documento || '').trim().toLowerCase() ===

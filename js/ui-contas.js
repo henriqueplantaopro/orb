@@ -906,7 +906,7 @@ ERP.contas = (function () {
           '<div><label>Número da NF</label><input id="nf-doc" value="' + U.esc(p.doc || '') + '"></div>' +
           '<div><label>Chave de acesso (44 dígitos)</label><input id="nf-chave" value="' + U.esc(p.chave || '') + '"></div>' +
         '</div>' +
-        '<label style="font-weight:400;margin-top:6px"><input type="checkbox" id="nf-sem" style="width:auto"' +
+        '<label style="font-weight:400;margin-top:6px"><input type="checkbox" id="nf-sem" data-trava-nf="nf-doc" style="width:auto"' +
           (p.sem_nf ? ' checked' : '') + '> Sem NF (some do alerta só quando o número for informado)</label>' +
         '<label style="margin-top:10px">Arquivo da nota (PDF ou XML)</label>' +
         (anexo && !anexo.so_nome
