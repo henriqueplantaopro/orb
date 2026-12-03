@@ -1359,3 +1359,6 @@ table.rc-tab td.rc-sit{max-width:150px;}
 table.rc-tab td.rc-sit .sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 table.rc-tab td.acoes{white-space:normal;width:1%;}
 table.rc-tab td.acoes > button{display:block;width:100%;margin:2px 0;white-space:nowrap;}
+
+/* v226 — produto com o mesmo saldo em dois armazéns (Posição e custos) */
+tr.alerta td{background:#fff7e6;}

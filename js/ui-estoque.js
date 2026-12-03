@@ -134,66 +134,124 @@ ERP.estoque = (function () {
     return linhas;
   }
 
-  function somaPor(linhas, chave) {
+  /* ── POSIÇÃO E CUSTOS, LEGÍVEL (v226) ──────────────────
+     Três blocos (Hospital, Setor, Armazém) repetiam o mesmo total
+     agrupado de jeitos diferentes, o almoxarifado aparecia com o nome
+     do hospital, "itens" contava produto × armazém e a coluna
+     Quantidade somava caixa com ampola. Agora:
+       · o resumo diz PRODUTOS (diferentes) e, à parte, em quantos
+         armazéns eles estão;
+       · um quadro só, "Onde está o estoque": hospital › armazém, com o
+         almoxarifado chamado de Almoxarifado, e % do valor;
+       · sem soma de quantidade entre produtos diferentes;
+       · o detalhe é UMA linha por produto, com o saldo de cada
+         armazém lado a lado e o total;
+       · produto com o MESMO saldo em dois armazéns é destacado — é o
+         sinal de entrada em dobro (contagem lançada nos dois lados). */
+  const nomeArmazemRel = l => l.setor === '(almoxarifado)' ? 'Almoxarifado' : l.armazem_nome;
+  /* coluna do almoxarifado com vários hospitais: "Almoxarifado · <hospital>",
+     sem repetir a palavra quando o hospital já se chama "Almoxarifado …" */
+  const rotuloAlmox = h => /^almoxarifado\b/i.test(h) ? h : 'Almoxarifado · ' + h;
+  function posicaoPorProduto(linhas) {
+    const por = {};
+    linhas.forEach(function (l) {
+      const k = l.produto.id;
+      por[k] = por[k] || { produto: l.produto, saldo: 0, valor: 0, onde: [] };
+      por[k].saldo = Math.round((por[k].saldo + l.saldo) * 1000) / 1000;
+      por[k].valor = Math.round((por[k].valor + l.valor) * 100) / 100;
+      por[k].onde.push({ hospital: l.hospital, armazem: nomeArmazemRel(l), saldo: l.saldo, valor: l.valor });
+    });
+    return Object.keys(por).map(function (k) {
+      const x = por[k];
+      x.medio = x.saldo > 0 ? Math.round(x.valor / x.saldo * 10000) / 10000 : 0;
+      /* mesmo saldo em 2+ armazéns do mesmo hospital */
+      const vistos = {};
+      x.igual = x.onde.some(function (o) {
+        const c = o.hospital + '|' + o.saldo;
+        if (vistos[c]) return true; vistos[c] = 1; return false;
+      });
+      return x;
+    }).sort(function (a, b) { return a.produto.descricao.localeCompare(b.produto.descricao, 'pt-BR'); });
+  }
+  function ondeEsta(linhas) {
     const m = {};
     linhas.forEach(function (l) {
-      const k = l[chave] || '—';
-      m[k] = m[k] || { chave: k, itens: 0, qtd: 0, valor: 0 };
-      m[k].itens++;
-      m[k].qtd = Math.round((m[k].qtd + l.saldo) * 1000) / 1000;
+      const k = l.hospital + '|' + nomeArmazemRel(l);
+      m[k] = m[k] || { hospital: l.hospital, armazem: nomeArmazemRel(l), almox: l.setor === '(almoxarifado)', produtos: 0, valor: 0 };
+      m[k].produtos++;
       m[k].valor = Math.round((m[k].valor + l.valor) * 100) / 100;
     });
-    return Object.keys(m).map(function (k) { return m[k]; })
-      .sort(function (a, b) { return b.valor - a.valor; });
+    return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) {
+      return a.hospital.localeCompare(b.hospital, 'pt-BR') || (b.almox ? 1 : 0) - (a.almox ? 1 : 0) || b.valor - a.valor;
+    });
   }
 
   function relPosicao() {
     const linhas = posicaoAgrupada();
-    const total = linhas.reduce(function (s, l) { return s + l.valor; }, 0);
-    const tab = (titulo, dados) =>
-      '<h3 style="font-size:12px;margin:14px 0 4px">' + titulo + '</h3>' +
-      '<table><thead><tr><th>' + titulo + '</th><th class="num" style="width:110px">Itens</th>' +
-      '<th class="num" style="width:120px">Quantidade</th>' +
-      (veCusto() ? '<th class="num" style="width:140px">Valor</th>' : '') +
-      '</tr></thead><tbody>' +
-      dados.map(function (x) {
-        return '<tr><td class="desc">' + U.esc(x.chave) + '</td>' +
-          '<td class="num sub">' + x.itens + '</td>' +
-          '<td class="num sub">' + U.num(x.qtd) + '</td>' +
-          (veCusto() ? '<td class="num">' + U.brl(x.valor) + '</td>' : '') + '</tr>';
-      }).join('') +
-      (veCusto() ? '<tr style="border-top:2px solid var(--ink)"><td><b>Total</b></td>' +
-        '<td class="num sub">' + dados.reduce(function (s, x) { return s + x.itens; }, 0) + '</td>' +
-        '<td></td><td class="num"><b>' + U.brl(dados.reduce(function (s, x) {
-          return s + x.valor; }, 0)) + '</b></td></tr>' : '') +
-      '</tbody></table>';
+    const total = Math.round(linhas.reduce(function (s, l) { return s + l.valor; }, 0) * 100) / 100;
+    const prods = posicaoPorProduto(linhas);
+    const onde = ondeEsta(linhas);
+    const armazens = onde.map(function (o) { return o.hospital + '|' + o.armazem; });
+    const emVarios = prods.filter(function (x) { return x.onde.length > 1; }).length;
+    const iguais = prods.filter(function (x) { return x.igual; });
+    const pct = v => total > 0 ? U.num(Math.round(v / total * 1000) / 10) + '%' : '—';
+    const custo = veCusto();
+    /* colunas do detalhe: um par (hospital, armazém) por coluna */
+    const colunas = onde.map(function (o) { return { k: o.hospital + '|' + o.armazem, rot: o.armazem, hosp: o.hospital }; });
+    const variosHosp = onde.some(function (o) { return o.hospital !== onde[0].hospital; });
 
-    return timbreEstoque('posição por hospital, setor e armazém', 'Posição de hoje') +
+    let hospAnt = null;
+    return timbreEstoque('posição e custos', 'Posição de hoje') +
       '<div class="filtros"><button class="btn-sm" id="re-exportar-posicao">Exportar</button></div>' +
       '<div class="pr-confere">' +
-        '<span>' + linhas.length + ' item(ns) com saldo</span>' +
-        (veCusto() ? '<span>Valor total <b>' + U.brl(total) + '</b></span>' : '') +
+        '<span><b>' + prods.length + '</b> produto(s) com saldo</span>' +
+        '<span>em <b>' + armazens.length + '</b> armazém(ns)' +
+          (emVarios ? ' · ' + emVarios + ' produto(s) estão em mais de um' : '') + '</span>' +
+        (custo ? '<span>Valor total <b>' + U.brl(total) + '</b></span>' : '') +
       '</div>' +
-      tab('Hospital', somaPor(linhas, 'hospital')) +
-      tab('Setor', somaPor(linhas, 'setor')) +
-      tab('Armazém', somaPor(linhas, 'armazem_nome')) +
-      '<h3 style="font-size:12px;margin:14px 0 4px">Detalhe por material</h3>' +
-      '<div class="tabela-rolagem"><table><thead><tr><th>Material</th>' +
-        '<th style="width:150px">Armazém</th><th style="width:130px">Hospital</th>' +
-        '<th class="num" style="width:100px">Saldo</th>' +
-        (veCusto() ? '<th class="num" style="width:110px">Custo médio</th>' +
-                     '<th class="num" style="width:120px">Valor</th>' : '') +
-        '</tr></thead><tbody>' +
-        linhas.slice().sort(function (a, b) {
-          return a.produto.descricao.localeCompare(b.produto.descricao, 'pt-BR'); })
-          .map(function (l) {
-            return '<tr><td class="desc">' + U.esc(l.produto.descricao) + '</td>' +
-              '<td class="sub col-material">' + U.esc(l.armazem_nome) + '</td>' +
-              '<td class="sub col-material">' + U.esc(l.hospital) + '</td>' +
-              '<td class="num">' + U.num(l.saldo) + '</td>' +
-              (veCusto() ? '<td class="num sub">' + U.brl(l.medio) + '</td>' +
-                           '<td class="num">' + U.brl(l.valor) + '</td>' : '') + '</tr>';
+      (iguais.length
+        ? '<div class="aviso" style="margin:10px 0"><b>' + iguais.length + ' produto(s) com o mesmo saldo em dois armazéns ' +
+          'do mesmo hospital</b> (marcados na lista abaixo). Reposição de setor quase nunca deixa os dois lados iguais: ' +
+          'confira no histórico do produto se a quantidade não entrou duas vezes — por exemplo, a mesma contagem ' +
+          'lançada no almoxarifado e no setor, sem transferência entre eles.</div>'
+        : '') +
+      '<h3 style="font-size:12px;margin:14px 0 4px">Onde está o estoque</h3>' +
+      '<table><thead><tr><th>Hospital</th><th>Armazém</th><th class="num" style="width:110px">Produtos</th>' +
+        (custo ? '<th class="num" style="width:140px">Valor</th><th class="num" style="width:90px">% do total</th>' : '') +
+      '</tr></thead><tbody>' +
+      onde.map(function (o) {
+        const h = o.hospital !== hospAnt ? o.hospital : ''; hospAnt = o.hospital;
+        return '<tr><td class="desc">' + U.esc(h) + '</td><td>' + U.esc(o.armazem) + '</td>' +
+          '<td class="num sub">' + o.produtos + '</td>' +
+          (custo ? '<td class="num">' + U.brl(o.valor) + '</td><td class="num sub">' + pct(o.valor) + '</td>' : '') + '</tr>';
+      }).join('') +
+      (custo ? '<tr style="border-top:2px solid var(--ink)"><td colspan="2"><b>Total</b></td>' +
+        '<td class="num sub">' + prods.length + ' produto(s)</td><td class="num"><b>' + U.brl(total) + '</b></td>' +
+        '<td class="num sub">100%</td></tr>' : '') +
+      '</tbody></table>' +
+      '<div class="ajuda">"Produtos" conta produtos diferentes em cada armazém. Quantidade não é somada entre ' +
+        'produtos diferentes: caixa, ampola e frasco não se somam — veja a quantidade produto a produto abaixo.</div>' +
+      '<h3 style="font-size:12px;margin:14px 0 4px">Por produto</h3>' +
+      '<div class="tabela-rolagem"><table><thead><tr><th>Material</th><th style="width:70px">Unid.</th>' +
+        colunas.map(function (c) {
+          return '<th class="num" style="width:120px" title="' + U.esc(c.hosp + ' · ' + c.rot) + '">' +
+            U.esc(variosHosp && c.rot === 'Almoxarifado' ? rotuloAlmox(c.hosp) : c.rot) + '</th>';
+        }).join('') +
+        (colunas.length > 1 ? '<th class="num" style="width:100px">Saldo total</th>' : '') +
+        (custo ? '<th class="num" style="width:110px">Custo médio</th><th class="num" style="width:120px">Valor</th>' : '') +
+      '</tr></thead><tbody>' +
+      prods.map(function (x) {
+        return '<tr' + (x.igual ? ' class="alerta"' : '') + '><td class="desc">' + U.esc(x.produto.descricao) +
+            (x.igual ? '<div class="sub erro">mesmo saldo em dois armazéns — conferir</div>' : '') + '</td>' +
+          '<td class="sub">' + U.esc(x.produto.unidade || '') + '</td>' +
+          colunas.map(function (c) {
+            const o = x.onde.find(function (y) { return y.hospital + '|' + y.armazem === c.k; });
+            return '<td class="num' + (o ? '' : ' sub') + '">' + (o ? U.num(o.saldo) : '—') + '</td>';
           }).join('') +
+          (colunas.length > 1 ? '<td class="num"><b>' + U.num(x.saldo) + '</b></td>' : '') +
+          (custo ? '<td class="num sub">' + U.brl(x.medio) + '</td><td class="num">' + U.brl(x.valor) + '</td>' : '') +
+        '</tr>';
+      }).join('') +
       '</tbody></table></div>';
   }
 
@@ -366,39 +424,41 @@ ERP.estoque = (function () {
        sem as colunas de custo — a mesma regra da tela. */
     const e3 = U.el('re-exportar-posicao');
     if (e3) e3.addEventListener('click', function () {
-      const linhas = posicaoAgrupada().sort(function (a, b) {
-        return String(a.hospital).localeCompare(String(b.hospital), 'pt-BR') ||
-          String(a.armazem_nome).localeCompare(String(b.armazem_nome), 'pt-BR') ||
-          a.produto.descricao.localeCompare(b.produto.descricao, 'pt-BR');
-      });
-      if (!linhas.length) return ERP.app.aviso('Nenhum material com saldo.', 'erro');
+      const base = posicaoAgrupada();
+      if (!base.length) return ERP.app.aviso('Nenhum material com saldo.', 'erro');
       const custo = veCusto();
-      const total = Math.round(linhas.reduce(function (s, l) { return s + l.valor; }, 0) * 100) / 100;
-      const resumo = function (titulo, chave) {
-        return [[], [titulo, 'Itens', 'Quantidade'].concat(custo ? ['Valor'] : [])].concat(
-          somaPor(linhas, chave).map(function (x) { return [x.chave, String(x.itens), x.qtd].concat(custo ? [x.valor] : []); }));
-      };
+      const prods = posicaoPorProduto(base);
+      const onde = ondeEsta(base);
+      const total = Math.round(base.reduce(function (s, l) { return s + l.valor; }, 0) * 100) / 100;
+      const variosHosp = onde.some(function (o) { return o.hospital !== onde[0].hospital; });
+      /* Mesmo formato da tela: uma linha por produto, uma coluna de
+         saldo por armazém, total, custo médio e valor. */
+      const colArm = onde.map(function (o) {
+        const k = o.hospital + '|' + o.armazem;
+        return { titulo: variosHosp && o.armazem === 'Almoxarifado' ? rotuloAlmox(o.hospital) : o.armazem, largura: 16, tipo: 'numero',
+          valor: x => { const y = x.onde.find(function (z) { return z.hospital + '|' + z.armazem === k; }); return y ? y.saldo : null; } };
+      });
       ERP.exportar.abrir({
         nome: 'estoque-posicao-e-custos-' + U.hoje(),
         titulo: 'Posição e custos do estoque',
         subtitulo: 'Posição de ' + U.fData(U.hoje()),
         colunas: [
-          { titulo: 'Material', largura: 40, valor: l => l.produto.descricao },
-          { titulo: 'Código', largura: 14, valor: l => l.produto.codigo || '' },
-          { titulo: 'Unidade', largura: 9, valor: l => l.produto.unidade || '' },
-          { titulo: 'Hospital', largura: 26, valor: l => l.hospital },
-          { titulo: 'Setor', largura: 22, valor: l => l.setor },
-          { titulo: 'Armazém', largura: 26, valor: l => l.armazem_nome },
-          { titulo: 'Projeto', largura: 20, valor: l => l.projeto },
-          { titulo: 'Saldo', largura: 11, tipo: 'numero', valor: l => l.saldo }
-        ].concat(custo ? [
-          { titulo: 'Custo médio', largura: 13, tipo: 'numero', valor: l => l.medio || 0 },
-          { titulo: 'Valor', largura: 15, tipo: 'numero', valor: l => l.valor || 0 }
-        ] : []),
-        linhas: linhas,
+          { titulo: 'Material', largura: 40, valor: x => x.produto.descricao },
+          { titulo: 'Código', largura: 14, valor: x => x.produto.codigo || '' },
+          { titulo: 'Unidade', largura: 9, valor: x => x.produto.unidade || '' }
+        ].concat(colArm,
+          colArm.length > 1 ? [{ titulo: 'Saldo total', largura: 12, tipo: 'numero', valor: x => x.saldo }] : [],
+          custo ? [
+            { titulo: 'Custo médio', largura: 13, tipo: 'numero', valor: x => x.medio || 0 },
+            { titulo: 'Valor', largura: 15, tipo: 'numero', valor: x => x.valor || 0 }
+          ] : [],
+          [{ titulo: 'Conferir', largura: 26, valor: x => x.igual ? 'mesmo saldo em dois armazéns' : '' }]),
+        linhas: prods,
         cabecalho: cabecalhoExport('Posição e custos — posição de ' + U.fData(U.hoje())),
-        rodape: [[], ['Itens com saldo', String(linhas.length)]].concat(custo ? [['Valor total do estoque', total]] : [])
-          .concat(resumo('Por hospital', 'hospital'), resumo('Por setor', 'setor'), resumo('Por armazém', 'armazem_nome'))
+        rodape: [[], ['Produtos com saldo', String(prods.length)]]
+          .concat(custo ? [['Valor total do estoque', total]] : [])
+          .concat([[], ['Onde está o estoque', 'Armazém', 'Produtos'].concat(custo ? ['Valor'] : [])])
+          .concat(onde.map(function (o) { return [o.hospital, o.armazem, String(o.produtos)].concat(custo ? [o.valor] : []); }))
       });
     });
 
