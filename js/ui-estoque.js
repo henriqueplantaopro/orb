@@ -169,6 +169,7 @@ ERP.estoque = (function () {
       '</tbody></table>';
 
     return timbreEstoque('posição por hospital, setor e armazém', 'Posição de hoje') +
+      '<div class="filtros"><button class="btn-sm" id="re-exportar-posicao">Exportar</button></div>' +
       '<div class="pr-confere">' +
         '<span>' + linhas.length + ' item(ns) com saldo</span>' +
         (veCusto() ? '<span>Valor total <b>' + U.brl(total) + '</b></span>' : '') +
@@ -354,6 +355,50 @@ ERP.estoque = (function () {
           { titulo: 'Usuário', largura: 20, valor: m => m.usuario || '' }
         ],
         linhas: movs, cabecalho: cabecalhoExport('Movimentações de estoque')
+      });
+    });
+
+    /* v224: Posição e custos ganha o mesmo Exportar dos outros
+       relatórios (Excel/PDF, cabeçalho da empresa, total no rodapé).
+       Uma linha por material e armazém, com hospital, setor e projeto
+       para filtrar na planilha; os resumos por hospital, setor e
+       armazém vão no rodapé, como na tela. Quem não vê custo exporta
+       sem as colunas de custo — a mesma regra da tela. */
+    const e3 = U.el('re-exportar-posicao');
+    if (e3) e3.addEventListener('click', function () {
+      const linhas = posicaoAgrupada().sort(function (a, b) {
+        return String(a.hospital).localeCompare(String(b.hospital), 'pt-BR') ||
+          String(a.armazem_nome).localeCompare(String(b.armazem_nome), 'pt-BR') ||
+          a.produto.descricao.localeCompare(b.produto.descricao, 'pt-BR');
+      });
+      if (!linhas.length) return ERP.app.aviso('Nenhum material com saldo.', 'erro');
+      const custo = veCusto();
+      const total = Math.round(linhas.reduce(function (s, l) { return s + l.valor; }, 0) * 100) / 100;
+      const resumo = function (titulo, chave) {
+        return [[], [titulo, 'Itens', 'Quantidade'].concat(custo ? ['Valor'] : [])].concat(
+          somaPor(linhas, chave).map(function (x) { return [x.chave, String(x.itens), x.qtd].concat(custo ? [x.valor] : []); }));
+      };
+      ERP.exportar.abrir({
+        nome: 'estoque-posicao-e-custos-' + U.hoje(),
+        titulo: 'Posição e custos do estoque',
+        subtitulo: 'Posição de ' + U.fData(U.hoje()),
+        colunas: [
+          { titulo: 'Material', largura: 40, valor: l => l.produto.descricao },
+          { titulo: 'Código', largura: 14, valor: l => l.produto.codigo || '' },
+          { titulo: 'Unidade', largura: 9, valor: l => l.produto.unidade || '' },
+          { titulo: 'Hospital', largura: 26, valor: l => l.hospital },
+          { titulo: 'Setor', largura: 22, valor: l => l.setor },
+          { titulo: 'Armazém', largura: 26, valor: l => l.armazem_nome },
+          { titulo: 'Projeto', largura: 20, valor: l => l.projeto },
+          { titulo: 'Saldo', largura: 11, tipo: 'numero', valor: l => l.saldo }
+        ].concat(custo ? [
+          { titulo: 'Custo médio', largura: 13, tipo: 'numero', valor: l => l.medio || 0 },
+          { titulo: 'Valor', largura: 15, tipo: 'numero', valor: l => l.valor || 0 }
+        ] : []),
+        linhas: linhas,
+        cabecalho: cabecalhoExport('Posição e custos — posição de ' + U.fData(U.hoje())),
+        rodape: [[], ['Itens com saldo', String(linhas.length)]].concat(custo ? [['Valor total do estoque', total]] : [])
+          .concat(resumo('Por hospital', 'hospital'), resumo('Por setor', 'setor'), resumo('Por armazém', 'armazem_nome'))
       });
     });
 
