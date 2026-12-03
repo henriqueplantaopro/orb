@@ -561,24 +561,73 @@ ERP.util = (function () {
      pode pular ou repetir linhas. `montar` devolve a consulta já
      com select (com count: 'exact') e order. */
   const PAGINA = 1000;
+  /* v227: AS PÁGINAS RESTANTES VÊM JUNTAS, E CADA LEITURA É MEDIDA.
+
+     Antes cada página só era pedida depois que a anterior chegava:
+     uma tabela de 20 mil linhas eram 20 idas e voltas em fila. A
+     primeira página traz a contagem total; sabendo quantas faltam, as
+     outras são pedidas todas ao mesmo tempo — o tempo passa a ser o
+     de duas viagens, qualquer que seja o tamanho. Se a tabela mudar
+     no meio (linha nova), a leitura continua em fila até fechar a
+     contagem, como antes.
+
+     `medicoes` guarda, por tabela, o tempo, as linhas e as páginas da
+     última leitura — é o que o painel "Carga do sistema" mostra. */
+  const medicoes = {};
+  let cargaIni = null;
+  function marcarInicioCarga() { cargaIni = Date.now(); Object.keys(medicoes).forEach(function (k) { delete medicoes[k]; }); }
+  function medicaoDaCarga() {
+    const ls = Object.keys(medicoes).map(function (k) { return medicoes[k]; })
+      .sort(function (a, b) { return b.ms - a.ms; });
+    const fim = ls.reduce(function (m, x) { return Math.max(m, x.fim || 0); }, 0);
+    return { inicio: cargaIni, total_ms: cargaIni && fim ? fim - cargaIni : null, tabelas: ls,
+      linhas: ls.reduce(function (s, x) { return s + (x.linhas || 0); }, 0) };
+  }
   async function lerTudo(montar, oQue) {
-    let todos = [], total = null;
-    /* Avança pelo que CHEGOU, não pelo tamanho pedido: se o banco
-       estiver configurado para devolver menos que mil por vez, pular
-       de mil em mil deixaria buracos (e pedir além do fim dá 416). */
+    const t0 = Date.now();
+    let todos = [], total = null, paginas = 0;
+    const anotar = function () {
+      const nome = oQue || '?';
+      medicoes[nome] = { tabela: nome, ms: Date.now() - t0, linhas: todos.length, paginas: paginas, fim: Date.now() };
+    };
+    const pagina = async function (de) {
+      paginas++;
+      return comPrazo(montar().range(de, de + PAGINA - 1), oQue);
+    };
+    const r0 = await pagina(0);
+    if (r0.error) { anotar(); return { data: null, error: r0.error }; }
+    todos = (r0.data || []).slice();
+    if (typeof r0.count === 'number') total = r0.count;
+    /* páginas que faltam, em paralelo */
+    if (total !== null && todos.length === PAGINA && total > PAGINA) {
+      const inicios = [];
+      for (let de = PAGINA; de < total; de += PAGINA) inicios.push(de);
+      const rs = await Promise.all(inicios.map(pagina));
+      for (let i = 0; i < rs.length; i++) {
+        if (rs[i].error) {
+          if (rs[i].status === 416 || /range not satisfiable/i.test(rs[i].error.message || '')) break;
+          anotar(); return { data: null, error: rs[i].error };
+        }
+        todos = todos.concat(rs[i].data || []);
+      }
+    }
+    /* sem contagem, ou a tabela cresceu no meio: segue em fila até fechar */
     for (let volta = 0; volta < 100000; volta++) {
+      const ultimaCheia = todos.length > 0 && todos.length % PAGINA === 0;
+      const falta = total !== null ? todos.length < total : ultimaCheia;
+      if (!falta || (total === null && !ultimaCheia)) break;
       const de = todos.length;
-      const r = await comPrazo(montar().range(de, de + PAGINA - 1), oQue);
+      const r = await pagina(de);
       if (r.error) {
-        if (de > 0 && (r.status === 416 || /range not satisfiable/i.test(r.error.message || ''))) break;
-        return { data: null, error: r.error };
+        if (r.status === 416 || /range not satisfiable/i.test(r.error.message || '')) break;
+        anotar(); return { data: null, error: r.error };
       }
       const d = r.data || [];
-      if (total === null && typeof r.count === 'number') total = r.count;
-      todos = todos.concat(d);
       if (!d.length) break;
-      if (total !== null ? todos.length >= total : d.length < PAGINA) break;
+      todos = todos.concat(d);
+      if (d.length < PAGINA && total === null) break;
     }
+    anotar();
     return { data: todos, error: null, count: total };
   }
 
@@ -788,7 +837,7 @@ ERP.util = (function () {
     ligarData: ligarData,
     ajustarColunas: ajustarColunas,
     PRAZO_CARGA: PRAZO_CARGA,
-    comPrazo: comPrazo, lerTudo: lerTudo, avisarCarga: avisarCarga, andamento: andamento,
+    comPrazo: comPrazo, lerTudo: lerTudo, marcarInicioCarga: marcarInicioCarga, medicaoDaCarga: medicaoDaCarga, avisarCarga: avisarCarga, andamento: andamento,
     slug,
     porNome: porNome, emOrdemDeNome: emOrdemDeNome,
     mesesEntre,
