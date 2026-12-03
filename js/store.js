@@ -3869,7 +3869,16 @@ ERP.store = (function () {
     /* As duas travas da produtividade (fechamento confirmado; médico
        não bloqueado) — uma regra só, em `travaDaProdutividade`. */
     const travaProd = travaDaProdutividade(p);
-    if (travaProd) return { erro: travaProd.texto };
+    /* v221: A TRAVA SEGURA O PAGAMENTO, NÃO O EXTRATO. Ela existe para o
+       financeiro não MANDAR pagar médico antes de a gestão confirmar o
+       fechamento. Na conciliação o dinheiro já saiu do banco — recusar a
+       baixa só deixa o título "em aberto" com o pagamento feito (e o
+       risco de pagar duas vezes). Do extrato, registra-se o fato; o
+       pagamento fica marcado com o que estava pendente, para a gestão ver. */
+    if (travaProd && !d.de_extrato) return { erro: travaProd.texto };
+    if (travaProd && d.de_extrato) {
+      d.obs = (d.obs ? d.obs + ' · ' : '') + 'pago antes de: ' + travaProd.curto;
+    }
     if (emCursoDe(pid).length && !d.situacao) {
       return { erro: 'Esta parcela já tem pagamento em andamento.' };
     }
@@ -14822,7 +14831,7 @@ ERP.store = (function () {
         data: l.data, valor: principal, juros: juros, multa: multa, banco: l.banco,
         situacao: 'liquidado', forma: l.meio || 'Identificado no extrato',
         doc: l.documento, obs: 'Conciliação bancária · ' + l.memo,
-        confirmar_cruzamento: true, origem_cruzamento: 'extrato'
+        confirmar_cruzamento: true, origem_cruzamento: 'extrato', de_extrato: true
       });
       if (r.erro) return r;
       l.pagamento_id = r.id || null;
@@ -15319,7 +15328,8 @@ ERP.store = (function () {
       const r = registrarPagamento(p.id, {
         data: l.data, valor: saldos[i], banco: l.banco, situacao: 'liquidado',
         forma: l.meio || 'Identificado no extrato', doc: l.documento,
-        obs: 'Conciliação bancária (pagamento único de ' + ps.length + ' títulos) · ' + (l.memo || '')
+        obs: 'Conciliação bancária (pagamento único de ' + ps.length + ' títulos) · ' + (l.memo || ''),
+        de_extrato: true
       });
       if (r.erro) {
         st.pagamentos.forEach(function (pg) {
@@ -15523,7 +15533,7 @@ ERP.store = (function () {
     const rp = registrarPagamento(p.id, {
       data: l.data, valor: Math.abs(l.valor), banco: l.banco, situacao: 'liquidado',
       forma: l.meio || 'Identificado no extrato', doc: l.documento,
-      obs: 'Conciliação bancária'
+      obs: 'Conciliação bancária', de_extrato: true
     });
     if (rp.erro) {
       return { erro: 'Título criado (' + (r.titulo.doc || r.titulo.id) + '), mas a baixa falhou: ' +
