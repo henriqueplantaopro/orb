@@ -1105,6 +1105,39 @@ ERP.persistencia = (function () {
   const comPrazo = (p, oQue) => ERP.util.comPrazo(p, oQue);
   const diz = (txt, f, t) => ERP.util.andamento(txt, f, t);
 
+  /* ── BUSCA DOS MOVIMENTOS (v227) ──────────────────────
+     Só a parte de rede da carga: as leituras de todas as coleções,
+     juntas. O processamento (esvaziar as listas, desempacotar o
+     `extra`) continua em `carregar`, na hora certa. */
+  let preBusca = null;
+  function buscarMovimentos(c) {
+    const nomes = Object.keys(MAPA);
+    let feitos = 0;
+    return Promise.all(nomes.map(function (nome) {
+      const fonte = fonteDeLeitura(nome, MAPA[nome].tabela);
+      const conta = function () { diz('carregando os lançamentos', ++feitos, nomes.length); };
+      return ERP.util.lerTudo(function () {
+        return c.from(fonte).select('*', { count: 'exact' }).order('id');
+      }, fonte).then(function (r) {
+        conta();
+        return { nome: nome, fonte: fonte, data: r.data, error: r.error };
+      }, function (e) {
+        conta();
+        return { nome: nome, fonte: fonte, data: null, error: { message: e.message } };
+      });
+    }));
+  }
+  /* Chamado na entrada, assim que a sessão existe: dispara a busca
+     dos movimentos enquanto os cadastros ainda estão chegando. */
+  function preBuscar() {
+    const c = cliente();
+    if (!c || preBusca) return false;
+    preBusca = buscarMovimentos(c);
+    /* erro aqui não pode virar promessa sem dono: `carregar` trata */
+    preBusca.catch(function () {});
+    return true;
+  }
+
   async function carregar() {
     const c = cliente();
     if (!c) return { erro: 'Sem conexão com o banco.' };
@@ -1122,21 +1155,13 @@ ERP.persistencia = (function () {
        bem mais em internet ruim. Em paralelo é o tempo da mais
        lenta. */
     const nomes = Object.keys(MAPA);
-    let feitos = 0;
-    diz('carregando os cadastros', 0, nomes.length);
-    const respostas = await Promise.all(nomes.map(function (nome) {
-      const fonte = fonteDeLeitura(nome, MAPA[nome].tabela);
-      const conta = function () { diz('carregando os cadastros', ++feitos, nomes.length); };
-      return ERP.util.lerTudo(function () {
-        return c.from(fonte).select('*', { count: 'exact' }).order('id');
-      }, fonte).then(function (r) {
-        conta();
-        return { nome: nome, fonte: fonte, data: r.data, error: r.error };
-      }, function (e) {
-        conta();
-        return { nome: nome, fonte: fonte, data: null, error: { message: e.message } };
-      });
-    }));
+    diz('carregando os lançamentos', 0, nomes.length);
+    /* v227: se a busca já foi disparada junto com os cadastros
+       (`preBuscar`, chamado na entrada), usa ela — as duas fases da
+       carga passam a correr ao mesmo tempo em vez de uma depois da
+       outra. Na recarga sem pré-busca, busca agora. */
+    const respostas = await (preBusca || buscarMovimentos(c));
+    preBusca = null;
     respostas.forEach(function (r) {
       if (r.error) {
         degradadas.push({ nome: r.nome, tabela: r.fonte, erro: r.error.message });
@@ -1182,27 +1207,25 @@ ERP.persistencia = (function () {
       catch (e) { degradadas.push({ nome: nome, tabela: oQue, erro: e.message }); }
     };
 
+    /* v227: A TRILHA NÃO É MAIS BAIXADA INTEIRA. Ela cresce a cada
+       clique de cada usuário, e a cada F5 o sistema lia todos os ids
+       só para saber o que já tinha subido — a parte da carga que mais
+       ia crescer. A trilha da sessão nasce vazia a cada abertura (o
+       store não a lê do banco), então não há o que conferir aqui; se
+       um envio esbarrar num id que já existe, `gravarEventos`
+       pergunta ao banco só por aqueles ids. */
     eventosEnviados = {};
-    diz('conferindo a trilha de auditoria', nomes.length, nomes.length + 4);
-    await tentar('eventos', 'eventos', async function () {
-      /* Paginado: com mais de mil eventos, os que passavam da
-         primeira página pareciam "não enviados" e iam de novo —
-         duplicate key a cada gravação. */
-      const { data: evs } = await ERP.util.lerTudo(function () {
-        return c.from('eventos').select('app_id', { count: 'exact' }).not('app_id', 'is', null).order('app_id');
-      }, 'eventos');
-      (evs || []).forEach(function (e) { if (e.app_id) eventosEnviados[e.app_id] = true; });
-    });
-
-    diz('carregando o estoque', nomes.length + 1, nomes.length + 4);
-    await tentar('posicoes', POSICOES.tabela, function () { return lerIndexado(POSICOES); });
-    await tentar('minimos', MINIMOS.tabela, function () { return lerIndexado(MINIMOS); });
-
-    /* A sequência de ids vive no banco: dois navegadores gerando
-       `p12` ao mesmo tempo criariam dois registros com a mesma
-       chave. A partir daqui, o id vem de lá. */
-    diz('reservando a numeração', nomes.length + 3, nomes.length + 4);
-    await tentar('sequencia', 'reservar_ids', function () { return alinharSequencia(); });
+    /* v227: as três leituras finais vão juntas — eram três idas e
+       voltas em fila depois de todas as outras. */
+    diz('carregando o estoque e a numeração', nomes.length + 1, nomes.length + 4);
+    await Promise.all([
+      tentar('posicoes', POSICOES.tabela, function () { return lerIndexado(POSICOES); }),
+      tentar('minimos', MINIMOS.tabela, function () { return lerIndexado(MINIMOS); }),
+      /* A sequência de ids vive no banco: dois navegadores gerando
+         `p12` ao mesmo tempo criariam dois registros com a mesma
+         chave. A partir daqui, o id vem de lá. */
+      tentar('sequencia', 'reservar_ids', function () { return alinharSequencia(); })
+    ]);
 
     diz('montando a tela', nomes.length + 4, nomes.length + 4);
     tirarFoto();
@@ -1419,7 +1442,16 @@ ERP.persistencia = (function () {
      metade do valor: ela impede, mas não prova. */
   let eventosEnviados = {};
 
+  /* v227: um envio da trilha por vez. Dois ciclos de gravação que se
+     cruzavam mandavam o mesmo evento duas vezes — era daí que vinha o
+     "duplicate key" da trilha. O que chegar no meio vai no próximo. */
+  let enviandoEventos = false;
   async function gravarEventos() {
+    if (enviandoEventos) return null;
+    enviandoEventos = true;
+    try { return await gravarEventosAgora(); } finally { enviandoEventos = false; }
+  }
+  async function gravarEventosAgora() {
     const c = cliente();
     if (!c) return null;
     const novos = (ERP.store.st.eventos || []).filter(function (e) {
@@ -1444,7 +1476,19 @@ ERP.persistencia = (function () {
       /* Já estavam lá: o `app_id` é único justamente para o reenvio
          não duplicar a trilha. */
       if (/duplicate key|23505/i.test(error.message || '')) {
-        novos.forEach(function (e) { eventosEnviados[e.id] = true; });
+        /* v227: o lote tem pelo menos um id que já subiu (dois envios
+           que se cruzaram). Marcar o lote inteiro como enviado perderia
+           os novos que vinham junto; perguntar ao banco quais já estão
+           lá não serve, porque só a administração LÊ a trilha. Então
+           reenvia um por um: o repetido é recusado sozinho e ignorado,
+           o novo entra. O lote costuma ser de poucos eventos. */
+        for (let i = 0; i < linhas.length; i++) {
+          const r1 = await c.from('eventos').insert([linhas[i]]);
+          if (r1.error && !/duplicate key|23505/i.test(r1.error.message || '')) {
+            return 'trilha de auditoria: ' + r1.error.message;
+          }
+          eventosEnviados[linhas[i].app_id] = true;
+        }
         return null;
       }
       return 'trilha de auditoria: ' + error.message;
@@ -1997,7 +2041,7 @@ ERP.persistencia = (function () {
     if (sombra[nome]) delete sombra[nome][id];
   }
 
-  return { iniciar: iniciar, sincronizar: sincronizar, carregar: carregar,
+  return { iniciar: iniciar, sincronizar: sincronizar, carregar: carregar, preBuscar: preBuscar,
            limparMovimentoLocal: limparMovimentoLocal,
            aindaNaoGravados: aindaNaoGravados, refotografar: refotografar,
            esquecerDaFoto: esquecerDaFoto, gravando: () => salvando,

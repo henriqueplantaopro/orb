@@ -8328,7 +8328,7 @@ function liberarParaFaturar(centro, competencia) {
     /return diferencas\(\)\.length > 0;/.test(pers) &&
     !/function alteracaoNaoGravada\(\) \{ return !!agendado/.test(pers), '');
   verificar('v151 — e a recarga adiada volta sozinha, para a tela nao envelhecer',
-    /esperando = setTimeout\(function \(\) \{ esperando = null; recarregar\(true\); \}, 1000\)/.test(rem), '');
+    /esperando = setTimeout\(function \(\) \{ esperando = null; recarregar\(true(, guardado)?\); \}, 1000\)/.test(rem), '');
 
   /* E a sombra acompanha a recarga: sem isso, o cadastro que veio
      do banco era comparado com a foto antiga e reenviado a cada
@@ -9182,7 +9182,8 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v104 — o resumo vem na carga da sessão, não da tela',
     /habilitacaoResumo/.test(remoto) && /hab_documento_vigente/.test(remoto), '');
   verificar('v104 — e a falta das tabelas não derruba a carga',
-    /try \{[\s\S]{0,400}hab_documento_vigente[\s\S]{0,400}catch/.test(remoto), '');
+    (/try \{[\s\S]{0,400}hab_documento_vigente[\s\S]{0,400}catch/.test(remoto) ||
+      /hab_documento_vigente[\s\S]{0,300}\.catch\(function \(\) \{ return \{ error: true \}; \}\)/.test(remoto) && /try \{\s*const hb = await pHab;/.test(remoto)), '');
 })();
 
 // ── ERP teste2 v105: a pasta inteira de uma vez ───────────────
@@ -10658,9 +10659,9 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      Mesmo número de viagens; o que muda é não esperar na porta
      entre uma e outra. O laço antigo somava os tempos. */
   verificar('v121 — os cadastros são lidos JUNTOS, não um esperando o outro',
-    /await Promise\.all\(MAPA\.map/.test(rem), '');
+    /await Promise\.all\((MAPA|mapaAgora)\.map/.test(rem), '');
   verificar('v121 — e o resultado é processado na ordem do mapa, não na de quem respondeu',
-    /for \(let i = 0; i < MAPA\.length; i\+\+\)/.test(rem), '');
+    /for \(let i = 0; i < (MAPA|mapaAgora)\.length; i\+\+\)/.test(rem), '');
 
   /* ── a tela da espera ─────────────────────────────────
      O defeito relatado foi "fica numa tela só com o cabeçalho".
@@ -10686,9 +10687,9 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      por motivo errado ensina a ignora-la. */
   verificar('v121 — a espera da carga tem catch: recusa que estoura também é mostrada',
     /try \{\s*\n\s*r = await ERP\.dadosRemoto\.carregar\([^)]*\);\s*\n\s*\} catch/.test(aut), '');
-  verificar('v121 — as quatro leituras fora do laço também degradam sozinhas',
+  verificar('v121 — as leituras fora do laço também degradam sozinhas (v227: a trilha não é mais lida)',
     /const tentar = async function/.test(per) &&
-    /tentar\('eventos'/.test(per) && /tentar\('sequencia'/.test(per), '');
+    /tentar\('posicoes'/.test(per) && /tentar\('minimos'/.test(per) && /tentar\('sequencia'/.test(per), '');
 
   /* ── Documentação: a lista do que vence ───────────────── */
   /* O que tem de sumir é o CARTÃO — a chamada `cartao('Vencem em 7
@@ -10840,7 +10841,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      pode estar pela metade, e diagnostico com estado incompleto
      erra na hora em que alguem precisa dele. */
   verificar('v124 — o perfil chega por parametro, nao por consulta indireta',
-    /async function carregar\(perfilDeQuemEntrou\)/.test(rem) &&
+    /async function carregar\(perfilDeQuemEntrou(, apenas)?\)/.test(rem) &&
     /carregar\(s\.usuario && s\.usuario\.perfil\)/.test(aut), '');
 
   /* As tres sao a espinha: sem elas NENHUM modulo monta. */

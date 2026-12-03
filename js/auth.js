@@ -349,6 +349,13 @@ ERP.auth = (function () {
          aqui dentro — rede caindo, prazo estourado — virava
          promessa rejeitada sem dono: a montagem parava no meio,
          nada era dito e a tela ficava como estava, para sempre. */
+      /* v227: mede a carga e dispara a busca dos lançamentos JÁ, em
+         paralelo com a dos cadastros — antes a segunda fase só
+         começava quando a primeira terminava. */
+      if (ERP.util.marcarInicioCarga) ERP.util.marcarInicioCarga();
+      if (ERP.persistencia && ERP.persistencia.preBuscar) {
+        try { ERP.persistencia.preBuscar(); } catch (e) { /* a carga normal busca de novo */ }
+      }
       let r;
       try {
         r = await ERP.dadosRemoto.carregar(s.usuario && s.usuario.perfil);

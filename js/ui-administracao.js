@@ -25,7 +25,10 @@ ERP.administracao = (function () {
           return S.tributosProcedimentos().length; } }
     ] },
     { titulo: 'Registro', itens: [
-      { id: 'auditoria', nome: 'Trilha de auditoria', conta: function () { return S.eventos().length; } }
+      { id: 'auditoria', nome: 'Trilha de auditoria', conta: function () { return S.eventos().length; } },
+      { id: 'carga', nome: 'Carga do sistema', conta: function () {
+          const m = U.medicaoDaCarga ? U.medicaoDaCarga() : null;
+          return m && m.total_ms ? U.num(m.total_ms / 1000, 1) + ' s' : ''; } }
     ] }
   ];
 
@@ -116,6 +119,37 @@ ERP.administracao = (function () {
         'RPS — é um cadastro só.</div>';
   }
 
+  /* ── CARGA DO SISTEMA (v227) ────────────────────────────
+     Quanto a última abertura levou e onde o tempo foi: cada tabela
+     com as linhas que vieram, as páginas pedidas e o tempo. É o
+     número para acompanhar o crescimento — a tabela que começar a
+     subir para o topo é a que pede cuidado. */
+  function carga() {
+    const m = U.medicaoDaCarga ? U.medicaoDaCarga() : null;
+    if (!m || !m.tabelas.length) {
+      return '<div class="vazio"><strong>Sem medição nesta sessão.</strong>' +
+        'A medição é feita na entrada do sistema; atualize a página (F5) e volte aqui.</div>';
+    }
+    const s2 = ms => U.num(ms / 1000, 2) + ' s';
+    return '<div class="pr-confere">' +
+        '<span>Última abertura <b>' + (m.total_ms ? s2(m.total_ms) : '—') + '</b></span>' +
+        '<span>Tabelas lidas <b>' + m.tabelas.length + '</b></span>' +
+        '<span>Linhas recebidas <b>' + U.num(m.linhas, 0) + '</b></span>' +
+        '<span>Em ' + U.fDataHora(new Date(m.inicio)) + '</span>' +
+      '</div>' +
+      '<table style="margin-top:10px"><thead><tr><th>Tabela</th>' +
+        '<th class="num" style="width:120px">Linhas</th><th class="num" style="width:120px">Páginas</th>' +
+        '<th class="num" style="width:120px">Tempo</th></tr></thead><tbody>' +
+      m.tabelas.map(function (t) {
+        return '<tr><td class="mono">' + U.esc(t.tabela) + '</td>' +
+          '<td class="num">' + U.num(t.linhas, 0) + '</td>' +
+          '<td class="num sub">' + t.paginas + '</td>' +
+          '<td class="num">' + s2(t.ms) + '</td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<div class="ajuda">As tabelas são lidas ao mesmo tempo, então a abertura leva o tempo da mais lenta, ' +
+        'não a soma. Cada página traz até 1.000 linhas; a partir da segunda, as páginas também vêm juntas.</div>';
+  }
+
   function lerImpostos() {
     const lista = S.tributosProcedimentos(D.PATE_CENTRO).map(function (t) {
       return Object.assign({}, t);
@@ -140,6 +174,7 @@ ERP.administracao = (function () {
       aba === 'bancos'     ? bancos() :
       aba === 'fiscal'     ? fiscal() :
       aba === 'impostos'   ? impostos() :
+      aba === 'carga'      ? carga() :
                              auditoria();
     ligar();
   }

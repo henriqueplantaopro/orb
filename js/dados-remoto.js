@@ -162,8 +162,18 @@ ERP.dadosRemoto = (function () {
   let recarregando = false;
 
   let esperando = null;
-  async function recarregar(silencioso) {
-    if (recarregando) return { ok: false, motivo: 'já em andamento' };
+  /* `apenas` (v227): tabelas a reler; nulo = todas. Quando a recarga
+     é adiada, o que estava pedido é somado ao próximo pedido — nada
+     do que mudou se perde. */
+  let pedidoAdiado;
+  async function recarregar(silencioso, apenas) {
+    if (recarregando) {
+      /* junta com o que já estava esperando; nulo (tudo) vence */
+      const novo = apenas || null;
+      pedidoAdiado = pedidoAdiado === undefined ? novo
+        : (pedidoAdiado === null || novo === null) ? null : Object.assign({}, pedidoAdiado, novo);
+      return { ok: false, motivo: 'já em andamento' };
+    }
     /* Nunca no meio de uma gravação. O que está sendo enviado ainda
        não está na foto nem no banco, e recarregar por cima disso é
        trocar o chão enquanto alguém anda nele. A recarga seguinte
@@ -177,7 +187,8 @@ ERP.dadosRemoto = (function () {
        a gravação já terminou, e a recarga acontece. */
     const maisTarde = function (motivo) {
       if (esperando) clearTimeout(esperando);
-      esperando = setTimeout(function () { esperando = null; recarregar(true); }, 1000);
+      const guardado = apenas || null;
+      esperando = setTimeout(function () { esperando = null; recarregar(true, guardado); }, 1000);
       return { ok: false, motivo: motivo };
     };
     if (ERP.persistencia && ERP.persistencia.gravando && ERP.persistencia.gravando()) {
@@ -202,7 +213,7 @@ ERP.dadosRemoto = (function () {
     }
     recarregando = true;
     try {
-      const r = await carregar();
+      const r = await carregar(undefined, apenas || null);
       if (!r.erro && !silencioso && ERP.app && ERP.app.aviso) {
         ERP.app.aviso('Dados atualizados.', 'ok');
       }
@@ -212,6 +223,11 @@ ERP.dadosRemoto = (function () {
       return r;
     } finally {
       recarregando = false;
+      /* pedido que chegou durante esta recarga: roda agora */
+      if (pedidoAdiado !== undefined) {
+        const p = pedidoAdiado; pedidoAdiado = undefined;
+        setTimeout(function () { recarregar(true, p); }, 0);
+      }
     }
   }
 
@@ -238,11 +254,24 @@ ERP.dadosRemoto = (function () {
     if (!c || !c.channel) return false;
     if (canal) return true;
 
-    const aoMudar = function () {
+    /* v227: o aviso diz QUAL tabela mudou. Só cadastro (e matriz de
+       acesso e parâmetros) é relido por aqui; mudança em lançamento
+       não dispara releitura nenhuma — antes cada pagamento de cada
+       pessoa fazia todas as telas abertas relerem os cadastros
+       inteiros. Os avisos de um segundo se juntam numa leitura só. */
+    const DE_CADASTRO = {};
+    MAPA.forEach(function (item) { DE_CADASTRO[item.tabela] = true; });
+    DE_CADASTRO.matriz_acesso = true; DE_CADASTRO.parametros = true;
+    let juntas = {};
+    const aoMudar = function (aviso) {
+      const t = aviso && aviso.table;
+      if (t && !DE_CADASTRO[t]) return;
+      if (t) juntas[t] = true; else juntas = null;   // sem nome: relê tudo
       if (agendado) clearTimeout(agendado);
       agendado = setTimeout(function () {
         agendado = null;
-        recarregar(true);
+        const quais = juntas; juntas = {};
+        recarregar(true, quais && Object.keys(quais).length ? quais : null);
       }, 1000);
     };
 
@@ -287,7 +316,9 @@ ERP.dadosRemoto = (function () {
      preenchido, e um diagnostico que depende de estado pela metade
      erra justamente na hora em que alguem precisa dele. Quem chama
      sabe o perfil; basta dizer. */
-  async function carregar(perfilDeQuemEntrou) {
+  /* `apenas`: { nome_da_tabela: true } — só essas são relidas (recarga
+     por aviso de tempo real). Sem ele, a carga é completa. */
+  async function carregar(perfilDeQuemEntrou, apenas) {
     const c = ERP.auth && ERP.auth.cliente && ERP.auth.cliente();
     if (!c) return { erro: 'Sem conexão com o banco.' };
     const D = ERP.dados;
@@ -331,25 +362,45 @@ ERP.dadosRemoto = (function () {
        que as respostas chegarem: a ordem do mapa é a das chaves
        estrangeiras, e trocá-la por quem respondeu primeiro faria o
        sistema montar diferente a cada entrada. */
-    diz('carregando os cadastros', 0, MAPA.length);
+    /* v227: matriz de acesso, parâmetros e resumo da habilitação
+       saem JUNTO com os cadastros. Eram três idas e voltas em fila,
+       depois de todas as outras. As respostas só são usadas mais
+       abaixo, no mesmo ponto de antes. */
+    const pMatriz = apenas && !apenas.matriz_acesso ? null
+      : comPrazo(c.from('matriz_acesso').select('*'), 'matriz_acesso')
+        .catch(function (e) { return { data: null, error: { message: e.message } }; });
+    const pParam = apenas && !apenas.parametros ? null
+      : comPrazo(c.from('parametros').select('chave, valor'), 'parametros')
+        .catch(function () { return { data: null }; });
+    const pHab = apenas ? null : Promise.resolve().then(function () {
+      return c.from('hab_documento_vigente')
+        .select('id, empresa, tipo, tipo_nome, tipo_sem_validade, validade_efetiva, dias_para_vencer');
+    }).catch(function () { return { error: true }; });
+
+    /* v227: recarga PARCIAL — o aviso de tempo real diz qual tabela
+       mudou, e só ela é relida. Antes qualquer gravação de qualquer
+       pessoa (até um pagamento, que nem é cadastro) fazia todas as
+       telas abertas relerem os cadastros inteiros. */
+    const mapaAgora = apenas ? MAPA.filter(function (item) { return apenas[item.tabela]; }) : MAPA;
+    diz('carregando os cadastros', 0, mapaAgora.length);
     let prontas = 0;
-    const respostas = await Promise.all(MAPA.map(function (item) {
+    const respostas = await Promise.all(mapaAgora.map(function (item) {
       /* Paginado (ver `lerTudo`): os credores já passam de 850 —
          na milésima linha o cadastro novo deixaria de aparecer. */
       return ERP.util.lerTudo(function () {
         return c.from(item.tabela).select('*', { count: 'exact' }).order(item.ordem);
       }, item.tabela)
         .then(function (r) {
-          diz('carregando os cadastros', ++prontas, MAPA.length);
+          diz('carregando os cadastros', ++prontas, mapaAgora.length);
           return r;
         }, function (e) {
-          diz('carregando os cadastros', ++prontas, MAPA.length);
+          diz('carregando os cadastros', ++prontas, mapaAgora.length);
           return { data: null, error: { message: e.message } };
         });
     }));
 
-    for (let i = 0; i < MAPA.length; i++) {
-      const item = MAPA[i];
+    for (let i = 0; i < mapaAgora.length; i++) {
+      const item = mapaAgora[i];
       const { data, error } = respostas[i];
       if (error) {
         return { erro: 'Não foi possível ler ' + item.tabela + ': ' + error.message };
@@ -450,9 +501,7 @@ ERP.dadosRemoto = (function () {
     });
 
     diz('aplicando as permissões', MAPA.length, MAPA.length + 2);
-    const { data: mz, error: errMz } =
-      await comPrazo(c.from('matriz_acesso').select('*'), 'matriz_acesso')
-        .catch(function (e) { return { data: null, error: { message: e.message } }; });
+    const { data: mz, error: errMz } = pMatriz ? await pMatriz : { data: null, error: null };
     if (errMz) return { erro: 'Não foi possível ler a matriz de acesso: ' + errMz.message };
     if (mz && mz.length) {
       const nova = montarMatriz(mz);
@@ -463,9 +512,7 @@ ERP.dadosRemoto = (function () {
     /* Parâmetros do DP (tabelas de INSS e IRRF, alíquotas): vivem em
        chave/valor porque mudam por lei, não por versão do sistema. */
     diz('aplicando as políticas', MAPA.length + 1, MAPA.length + 2);
-    const { data: par } =
-      await comPrazo(c.from('parametros').select('chave, valor'), 'parametros')
-        .catch(function () { return { data: null }; });
+    const { data: par } = pParam ? await pParam : { data: null };
     (par || []).forEach(function (p) {
       if (p.chave === 'tabela_inss' && p.valor) Object.assign(D.tabelaINSS, p.valor);
       if (p.chave === 'tabela_irrf' && p.valor) Object.assign(D.tabelaIRRF, p.valor);
@@ -494,14 +541,16 @@ ERP.dadosRemoto = (function () {
        ainda não está no banco, e é justamente isso que o faz ser
        gravado no próximo ciclo. */
     if (ERP.persistencia && ERP.persistencia.refotografar) {
-      MAPA.forEach(function (item) {
+      mapaAgora.forEach(function (item) {
         if (ERP.store.st && Array.isArray(ERP.store.st[item.destino])) {
           ERP.persistencia.refotografar(item.destino);
         }
       });
       /* E então tira da foto o que foi segurado, que a linha acima
          acabou de fotografar junto. */
-      Object.keys(segurar).forEach(function (nome) {
+      Object.keys(segurar).filter(function (nome) {
+        return mapaAgora.some(function (item) { return item.destino === nome; });
+      }).forEach(function (nome) {
         segurar[nome].forEach(function (x) { ERP.persistencia.esquecerDaFoto(nome, x.id); });
       });
     }
@@ -518,14 +567,15 @@ ERP.dadosRemoto = (function () {
        43-habilitacao.sql não tiver rodado, as tabelas não existem.
        Derrubar a carga por causa disso deixaria o sistema inteiro
        sem subir por um módulo que é acessório. */
-    D.habilitacaoResumo = [];
-    try {
-      const hb = await c.from('hab_documento_vigente')
-        .select('id, empresa, tipo, tipo_nome, tipo_sem_validade, validade_efetiva, dias_para_vencer');
-      if (!hb.error) D.habilitacaoResumo = hb.data || [];
-    } catch (e) { /* módulo ainda não instalado no banco */ }
+    if (pHab) {
+      D.habilitacaoResumo = [];
+      try {
+        const hb = await pHab;
+        if (hb && !hb.error) D.habilitacaoResumo = hb.data || [];
+      } catch (e) { /* módulo ainda não instalado no banco */ }
+    }
 
-    lidoEm = Date.now();
+    if (!apenas) lidoEm = Date.now();   // recarga parcial não conta como leitura completa
     return { ok: true, tabelas: MAPA.length, matriz: (mz || []).length };
   }
 
