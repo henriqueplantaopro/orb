@@ -4444,8 +4444,18 @@ ERP.store = (function () {
       .forEach(function (l) { (lancados[l.centro] = lancados[l.centro] || []).push(l); });
     return projetos.map(function (c) {
       const lotes = lancados[c.id] || [];
+      /* v234: "não tem produtividade NESTE MÊS". A marca do cadastro
+         vale para sempre; esta vale só para a competência — o projeto
+         que num mês não teve plantão (contrato suspenso, mês sem
+         escala) sai da pendência sem perder a cobrança nos outros. */
+      const pv = previsaoDe(c.id, competencia);
+      const semMes = pv && pv.sem_produtividade_em && !lotes.length ? pv : null;
       return {
         centro: c.id, lote: lotes[0] || null, lotes: lotes,
+        sem_no_mes: !!semMes,
+        sem_no_mes_motivo: semMes ? (semMes.sem_produtividade_motivo || '') : '',
+        sem_no_mes_por: semMes ? (semMes.sem_produtividade_por || '') : '',
+        sem_no_mes_em: semMes ? semMes.sem_produtividade_em : null,
         /* Se este projeto DEVERIA ter produtividade. Sem isso, a
            lista completa misturaria locação com serviço médico e a
            contagem de "faltando" perderia o sentido. */
@@ -5437,8 +5447,47 @@ ERP.store = (function () {
     if (parseInt(hoje.slice(8, 10), 10) <= 10) return { competencia: null, faltando: [] };
     const d = new Date(hoje + 'T00:00:00Z');
     const comp = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
-    const faltando = coberturaProdutividade(comp).filter(function (x) { return !x.lote; }).map(function (x) { return x.centro; });
+    const faltando = coberturaProdutividade(comp).filter(function (x) { return !x.lote && !x.sem_no_mes; })
+      .map(function (x) { return x.centro; });
     return { competencia: comp, faltando: faltando };
+  }
+
+  /* v234: marcar / desmarcar "não tem produtividade neste mês". Mora
+     na previsão do projeto na competência (cria uma, zerada, se ainda
+     não houver — o mesmo que "sem faturamento" já faz). Exige o
+     motivo: três meses depois, a marca sem motivo é indistinguível de
+     esquecimento. */
+  function marcarSemProdutividadeMes(centro, comp, motivo) {
+    if (!podeMover('produtividade') && !pode('lancar')) return { erro: 'Seu perfil não lança produtividade.' };
+    const c = D.centro(centro);
+    if (!c || c.tipo !== 'projeto') return { erro: 'Projeto não encontrado.' };
+    if (!/^\d{4}-\d{2}$/.test(comp || '')) return { erro: 'Competência inválida.' };
+    motivo = String(motivo || '').trim();
+    if (!motivo) return { erro: 'Diga o motivo — ex.: contrato suspenso no mês, sem escala, projeto encerrado.' };
+    if (fechamentosVivosDe(centro, comp).length) {
+      return { erro: (c.curto || c.nome) + ' já tem produtividade lançada em ' + U.fComp(comp) + '.' };
+    }
+    let pv = previsaoDe(centro, comp);
+    if (!pv) {
+      pv = { id: novoId('pv'), centro: centro, competencia: comp, tipo: 'receita',
+        faturamento: 0, produtividade: 0, status: 'estimada', criado_em: new Date() };
+      st.previsoes.push(pv);
+    }
+    pv.sem_produtividade_motivo = motivo;
+    pv.sem_produtividade_por = (usuario() || {}).nome || '';
+    pv.sem_produtividade_em = new Date().toISOString();
+    logar('previsao', pv.id, 'marcou sem produtividade no mês',
+      (c.curto || c.nome || '') + ' · ' + U.fComp(comp) + ' · ' + motivo);
+    return { ok: true, previsao: pv };
+  }
+  function desmarcarSemProdutividadeMes(centro, comp) {
+    if (!podeMover('produtividade') && !pode('lancar')) return { erro: 'Seu perfil não lança produtividade.' };
+    const pv = previsaoDe(centro, comp);
+    if (!pv || !pv.sem_produtividade_em) return { erro: 'Este projeto não está marcado sem produtividade no mês.' };
+    pv.sem_produtividade_motivo = null; pv.sem_produtividade_por = null; pv.sem_produtividade_em = null;
+    logar('previsao', pv.id, 'desfez sem produtividade no mês',
+      ((D.centro(centro) || {}).curto || '') + ' · ' + U.fComp(comp));
+    return { ok: true };
   }
 
   /* ══════════════════════════════════════════════════════════
@@ -18572,7 +18621,10 @@ ERP.store = (function () {
     const semProdutividade = !lotes.length;
     /* Projeto marcado "não tem produtividade" no cadastro: a falta de
        fechamento é o normal dele, não há o que confirmar. */
-    const naoTemProd = centrosProd.every(function (id) { return !D.temRepasse(D.centro(id)); });
+    const naoTemProd = centrosProd.every(function (id) {
+      const pvm = previsaoDe(id, d.competencia);
+      return !D.temRepasse(D.centro(id)) || !!(pvm && pvm.sem_produtividade_em);
+    });
     if (semProdutividade && !d.confirmar_sem_produtividade && !naoTemProd) {
       return { erro: 'Não há produtividade lançada para ' + (c.curto || '') + ' em ' +
         U.fComp(d.competencia) + '. Confirme que o valor vem de outra fonte (medição do órgão, ' +
@@ -23828,7 +23880,7 @@ ERP.store = (function () {
     confirmarLoteProdutividade, bloquearPagamentoMedico, liberarPagamentoMedico, situacaoLoteProdutividade,
     substituirFechamento, editarLoteProdutividade, confirmarMedicoProdutividade, desfazerConfirmacaoMedico,
     desconfirmarLoteProdutividade, voltarFaturamentoParaPrevisao, fechamentosVivosDe, fechamentosSemTitulos, compararFechamento,
-    coberturaProdutividade, produtividadePendente, coberturaFaturamento, faturamentoPendente,
+    coberturaProdutividade, produtividadePendente, marcarSemProdutividadeMes, desmarcarSemProdutividadeMes, coberturaFaturamento, faturamentoPendente,
     empresaDaConta, empresaDoCentro, empresaDoTitulo, empresaDaParcela, contaDoExtrato, anexoDaParcela,
     empresaEmissora, origemDaEmpresaEmissora, definirEmpresaEmissora, apelidoEmpresa,
     dadosDaEmpresaParaRps, empresaDoLoteRps, anexarNotaEmitida,
