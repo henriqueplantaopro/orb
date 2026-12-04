@@ -978,6 +978,25 @@ ERP.persistencia = (function () {
      id, descrição e o valor do campo citado na restrição. Só roda
      no erro, e no máximo nas primeiras 60 linhas — é diagnóstico,
      não caminho normal. */
+  async function umaAUma(c, tabela, linhas, originais) {
+    const nomes = [];
+    let gravadas = 0, recusadas = 0;
+    const campoDe = function (msg) { return (String(msg).match(/"\w+?_(\w+?)_fkey"/) || [])[1] || ''; };
+    for (let i = 0; i < linhas.length && i < 2000; i++) {
+      const r = await c.from(tabela).upsert([linhas[i]], { onConflict: 'id', defaultToNull: false }).select('id');
+      if (!r.error && (r.data || []).length) { gravadas++; continue; }
+      recusadas++;
+      if (nomes.length < 6) {
+        const o = originais[i] || {};
+        const campo = r.error ? campoDe(r.error.message) : '';
+        nomes.push([o.id, o.codigo, o.descricao || o.nome].filter(Boolean).join(' · ') +
+          (campo && o[campo] !== undefined ? ' — ' + campo + ' = ' + o[campo] : '') +
+          (r.error ? '' : ' — o banco não devolveu a linha (permissão)'));
+      }
+    }
+    return { gravadas: gravadas, recusadas: recusadas,
+      texto: nomes.length ? ' — recusada(s): ' + nomes.join('; ') + (recusadas > nomes.length ? ' e mais ' + (recusadas - nomes.length) : '') : '' };
+  }
   async function culpadas(c, tabela, linhas, originais, mensagem) {
     if (!/violates (foreign key|check|not-null|unique)|duplicate key/i.test(mensagem || '')) return '';
     if (!linhas.length || linhas.length > 60) return '';
@@ -1722,8 +1741,14 @@ ERP.persistencia = (function () {
              acontece quando a tabela tem outra chave única. */
           tirarFotoDe(m.nome, m.foto, m.sumiram);
         } else if (error) {
-          falhas.push(m.def.tabela + ': ' + error.message +
-            await culpadas(c, m.def.tabela, linhas, m.novos, error.message));
+          /* v245: UMA LINHA RECUSADA NÃO DERRUBA AS OUTRAS. O lote ia
+             inteiro ou nada: um médico recusado levava os outros 44
+             junto, e depois todos os títulos deles. Agora, recusado o
+             lote, cada linha vai sozinha — o que é válido grava, e o
+             aviso nomeia só as que o banco recusou. */
+          const r1 = await umaAUma(c, m.def.tabela, linhas, m.novos);
+          falhas.push(m.def.tabela + ': ' + error.message + r1.texto +
+            (r1.gravadas ? ' — as outras ' + r1.gravadas + ' linha(s) foram gravadas' : ''));
         } else {
           const f2 = await conferirEscrita(c, m,
             linhas.map(function (l) { return l.id; }),

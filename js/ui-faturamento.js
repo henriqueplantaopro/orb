@@ -195,6 +195,7 @@ ERP.faturamento = (function () {
      recebido. É a tela de abertura do módulo: quem opera começa o dia
      olhando o que pede ação. */
   let stComp = '', stCentro = '', stStatus = '';
+  const stAbertos = new Set();
   function renderStatus() {
     const box = U.el('fa-aba-status');
     if (!box) return;
@@ -241,9 +242,12 @@ ERP.faturamento = (function () {
               liberado: 'b-aprovado', autorizado: 'b-aguardando', confirmado: 'b-aguardando',
               previsao: 'b-pendente', faturado: 'b-pago', recebido: 'b-pago',
               recebido_parcial: 'b-parcial' }[l.status] || 'b-pendente';
-            return '<tr><td class="desc">' + U.esc(l.projeto.curto || l.projeto.nome) + marcaSemClass(l) +
+            const chG = l.eh_grupo ? l.grupo + '|' + l.competencia : '';
+            const abertoG = l.eh_grupo && stAbertos.has(chG);
+            return '<tr' + (l.eh_grupo ? ' class="cn-grupo" style="cursor:pointer" data-st-grupo="' + U.esc(chG) + '"' : '') + '><td class="desc">' +
+                (l.eh_grupo ? (abertoG ? '▾ ' : '▸ ') : '') + U.esc(l.projeto.curto || l.projeto.nome) + marcaSemClass(l) +
                 (l.eh_grupo ? '<div class="sub">nota única · ' + l.especialidades.length +
-                  ' especialidades</div>' : '') + '</td>' +
+                  ' especialidades — clique para ' + (abertoG ? 'recolher' : 'ver o detalhe') + '</div>' : '') + '</td>' +
               '<td class="mono">' + U.fComp(l.competencia) + '</td>' +
               '<td><span class="badge ' + badge + '">' + U.esc(S.NOME_STATUS_FAT[l.status] || l.status) + '</span></td>' +
               /* Sem previsão lançada, mostra a estimativa do cadastro
@@ -255,13 +259,29 @@ ERP.faturamento = (function () {
               '<td class="sub">' + U.esc((l.notas || []).join(', ') || '—') + '</td>' +
               '<td class="num">' + (l.recebido ? U.brl(l.recebido) : '—') + '</td>' +
               '<td class="num sub">' + (['faturado', 'recebido'].indexOf(l.status) > -1 ? '—' : l.dias + ' dias') +
-              '</td></tr>';
+              '</td></tr>' +
+              /* v244: o detalhe do grupo — cada setor com a sua etapa, o seu
+                 valor (a parte da nota, ou o previsto) e as notas */
+              (abertoG ? S.setoresDoGrupo(l.grupo, l.competencia).map(function (x) {
+                const stS = x.faturado > 0 ? 'faturado' : x.sem_previsao ? 'sem_previsao' : x.etapa;
+                return '<tr class="cn-no-grupo"><td class="desc" style="padding-left:24px">' + U.esc(x.projeto.curto || x.projeto.nome || x.centro) + '</td>' +
+                  '<td class="mono">' + U.fComp(l.competencia) + '</td>' +
+                  '<td><span class="sub">' + U.esc(S.NOME_STATUS_FAT[stS] || stS || '') + '</span></td>' +
+                  '<td class="num">' + (x.valor ? U.brl(x.valor) : '—') +
+                    (x.faturado > 0 ? '<div class="sub">parte da nota</div>' : x.previsto ? '<div class="sub">previsto</div>' : '') + '</td>' +
+                  '<td class="sub">' + U.esc(x.notas.join(', ') || '—') + '</td><td class="num sub">—</td><td class="num sub">—</td></tr>';
+              }).join('') : '');
           }).join('') + '</tbody></table></div>'
         : '<div class="vazio">Nada nesta combinação de filtros.</div>');
     if (U.el('st-complemento')) U.el('st-complemento').addEventListener('click', novoComplemento);
     U.el('st-comp').addEventListener('change', function () { stComp = this.value; renderStatus(); });
     U.el('st-centro').addEventListener('change', function () { stCentro = this.value; renderStatus(); });
     U.el('st-status').addEventListener('change', function () { stStatus = this.value; renderStatus(); });
+    box.querySelectorAll('[data-st-grupo]').forEach(function (tr) {
+      tr.addEventListener('click', function () {
+        const k = this.dataset.stGrupo; stAbertos.has(k) ? stAbertos.delete(k) : stAbertos.add(k); renderStatus();
+      });
+    });
   }
 
   /* Complemento de nota já faturada: faturei 2 milhões do HGB e chegou
@@ -313,6 +333,7 @@ ERP.faturamento = (function () {
      mês em andamento, e a margem que sai disso não descreve nenhum
      dos dois. */
   let resComp = U.hoje().slice(0, 7), resCentro = '', resStatus = '';
+  const resAbertos = new Set();
   /* Filtro de status do faturamento do Resultado (v176). "Já
      faturado" junta faturado e recebido (em parte ou todo): o que
      recebeu também foi faturado, e é isso que a pergunta quer. */
@@ -465,8 +486,13 @@ ERP.faturamento = (function () {
               '<td class="num' + (lu < 0 ? ' erro' : '') + '">' + U.brl(lu) + '</td>' +
               '<td class="num">' + (f > 0 ? U.pct(Math.round(lu / f * 1000) / 10) : '—') + '</td></tr>' +
               ls.map(function (l) {
-                return '<tr><td class="desc" style="padding-left:24px">' +
-                    U.esc(l.projeto.curto || l.projeto.nome) + '</td>' +
+                const chR = l.eh_grupo ? l.grupo + '|' + l.competencia : '';
+                const abertoR = l.eh_grupo && resAbertos.has(chR);
+                return '<tr' + (l.eh_grupo ? ' class="cn-grupo" style="cursor:pointer" data-res-grupo="' + U.esc(chR) + '"' : '') +
+                    '><td class="desc" style="padding-left:24px">' + (l.eh_grupo ? (abertoR ? '▾ ' : '▸ ') : '') +
+                    U.esc(l.projeto.curto || l.projeto.nome) +
+                    (l.eh_grupo ? '<div class="sub">nota única · ' + (l.especialidades || []).length + ' setores — clique para ' +
+                      (abertoR ? 'recolher' : 'ver cada setor') + '</div>' : '') + '</td>' +
                   '<td class="sub">' + U.esc(S.NOME_STATUS_FAT[l.status] || l.status) + '</td>' +
                   '<td class="sub" data-res-prod="' + l.prod_situacao + '">' +
                     U.esc(S.NOME_SITUACAO_PROD[l.prod_situacao] || '') + '</td>' +
@@ -476,7 +502,19 @@ ERP.faturamento = (function () {
                   '<td class="num sub">' + U.brl(l.impostos) +
                     ' <span class="sub">' + U.pct(l.impostos_pct) + '</span></td>' +
                   '<td class="num ' + (l.lucro < 0 ? 'erro' : '') + '">' + U.brl(l.lucro) + '</td>' +
-                  '<td class="num">' + (l.margem === null ? '—' : U.pct(l.margem)) + '</td></tr>';
+                  '<td class="num">' + (l.margem === null ? '—' : U.pct(l.margem)) + '</td></tr>' +
+                  /* v244: cada setor do grupo, com a sua parte da nota */
+                  (abertoR ? S.setoresDoGrupo(l.grupo, l.competencia).map(function (x) {
+                    const stS = x.faturado > 0 ? 'faturado' : x.sem_previsao ? 'sem_previsao' : x.etapa;
+                    return '<tr class="cn-no-grupo"><td class="desc" style="padding-left:44px">' + U.esc(x.projeto.curto || x.projeto.nome || x.centro) + '</td>' +
+                      '<td class="sub">' + U.esc(S.NOME_STATUS_FAT[stS] || stS || '') + '</td>' +
+                      '<td class="sub">' + U.esc(S.NOME_SITUACAO_PROD[x.prod_situacao] || '') + '</td>' +
+                      '<td class="num">' + U.brl(x.valor) + '</td>' +
+                      '<td class="num">' + U.brl(x.produtividade) + '<div class="sub">produtividade</div></td>' +
+                      '<td class="num sub">' + U.brl(x.impostos) + ' <span class="sub">' + U.pct(x.impostos_pct) + '</span></td>' +
+                      '<td class="num ' + (x.lucro < 0 ? 'erro' : '') + '">' + U.brl(x.lucro) + '</td>' +
+                      '<td class="num">' + (x.margem === null ? '—' : U.pct(x.margem)) + '</td></tr>';
+                  }).join('') : '');
               }).join('');
           }).join('') + '</tbody></table></div>'
         : '<div class="vazio"><strong>Nada em ' + U.fComp(resComp) +
@@ -492,6 +530,11 @@ ERP.faturamento = (function () {
       renderResultado();
     });
     U.el('res-centro').addEventListener('change', function () { resCentro = this.value; renderResultado(); });
+    box.querySelectorAll('[data-res-grupo]').forEach(function (tr) {
+      tr.addEventListener('click', function () {
+        const k = this.dataset.resGrupo; resAbertos.has(k) ? resAbertos.delete(k) : resAbertos.add(k); renderResultado();
+      });
+    });
   }
 
   /* ── RPS em lote ────────────────────────────────────────
@@ -3605,6 +3648,90 @@ ERP.faturamento = (function () {
      Mesma lógica da cobertura da produtividade: numa competência,
      quem já faturou e quem ainda não. */
   let covComp = null;
+  /* v244: linhas da Cobertura — projeto, e grupo de nota única (abre ao clicar) */
+  const COB_ROT = {
+    faturado: { t: 'faturado', c: 'sit-pago' },
+    aguardando_nf: { t: 'aguardando autorização do órgão', c: 'sit-parcial' },
+    aguardando_liberacao: { t: 'autorizado — aguardando liberação', c: 'sit-parcial' },
+    liberado: { t: 'liberado para emissão de NF', c: 'sit-parcial' },
+    sem_faturamento: { t: 'nada lançado ainda', c: 'sit-lancado' },
+    encerrado: { t: 'sem faturamento neste mês', c: 'sit-cancelado' },
+    sem_base_no_grupo: { t: 'sem produtividade no mês', c: 'sit-neutro' },
+    faturado_no_grupo: { t: 'coberto pela nota do grupo', c: 'sit-pago' }
+  };
+  const covAbertos = new Set();
+  function linhaCob(x, noGrupo) {
+    const r = COB_ROT[x.situacao];
+    return '<tr' + (noGrupo ? ' class="cn-no-grupo"' : '') + '><td class="desc"' + (noGrupo ? ' style="padding-left:24px"' : '') + '>' +
+        U.esc(x.projeto.curto || x.projeto.nome) + marcaSemClass(x) +
+        '<div class="sub">' + U.esc(x.projeto.unidade || '') + '</div></td>' +
+      '<td><span class="badge ' + r.c + '">' + r.t + '</span>' +
+        (x.confirmado_por ? '<div class="sub">por ' + U.esc(x.confirmado_por) + '</div>' : '') + '</td>' +
+      '<td class="num sub">' + (x.previsto ? U.brl(x.previsto) : '—') + '</td>' +
+      '<td class="num">' + (x.confirmado !== null ? U.brl(x.confirmado) : '—') + '</td>' +
+      '<td class="num">' + (x.faturado ? U.brl(x.faturado) : '—') + '</td>' +
+      '<td class="num' + (x.falta_faturar > 0 ? ' erro' : ' sub') + '">' +
+        (x.falta_faturar > 0 ? U.brl(x.falta_faturar) : '—') + '</td>' +
+      '<td class="mono">' + (x.docs.length ? U.esc(x.docs.map(function (r2) { return r2.numero; }).join(', ')) : '—') + '</td>' +
+      /* "Não fatura nesta competência": encerra só ESTE projeto no mês.
+         Projeto de grupo sem base não precisa de ação: a nota do grupo
+         resolve. */
+      '<td class="acoes">' + (['faturado', 'sem_base_no_grupo', 'faturado_no_grupo'].indexOf(x.situacao) > -1 ? ''
+        : x.encerrado
+          ? '<button class="btn-sm" data-reabrir="' + x.centro + '">Voltar a faturar</button>'
+          : '<button class="btn-sm" data-encerrar="' + x.centro + '">Não tem faturamento</button>') + '</td></tr>';
+  }
+  function linhaGrupoCob(g, xs) {
+    const soma = k => Math.round(xs.reduce(function (a, x) { return a + (x[k] || 0); }, 0) * 100) / 100;
+    const conf = xs.some(function (x) { return x.confirmado !== null; }) ? soma('confirmado') : null;
+    const notas = S.notasDoGrupo(g, covComp);
+    const pendente = notas.some(function (r) { return S.rateioAFazer(r); });
+    const ordS = ['aguardando_nf', 'aguardando_liberacao', 'liberado', 'sem_faturamento', 'faturado', 'faturado_no_grupo', 'sem_base_no_grupo', 'encerrado'];
+    const sit = notas.length ? 'faturado'
+      : xs.map(function (x) { return x.situacao; }).sort(function (a, b) { return ordS.indexOf(a) - ordS.indexOf(b); })[0];
+    const rt = COB_ROT[sit] || COB_ROT.sem_faturamento;
+    const fat = Math.round(notas.reduce(function (a, r) { return a + (r.valor_bruto || 0); }, 0) * 100) / 100;
+    const falta = soma('falta_faturar');
+    const aberto = covAbertos.has(g);
+    const setores = aberto ? S.setoresDoGrupo(g, covComp) : [];
+    return '<tr class="cn-grupo" data-cov-grupo="' + U.esc(g) + '" style="cursor:pointer"><td class="desc"><b>' + (aberto ? '▾ ' : '▸ ') + U.esc(g) + '</b>' +
+        '<div class="sub">nota única · ' + xs.length + ' setor(es) — clique para ' + (aberto ? 'recolher' : 'ver os setores') + '</div></td>' +
+      '<td><span class="badge ' + rt.c + '">' + rt.t + '</span>' +
+        (pendente ? '<div><span class="badge b-reprovado">rateio a definir</span></div>' : '') + '</td>' +
+      '<td class="num sub">' + (soma('previsto') ? U.brl(soma('previsto')) : '—') + '</td>' +
+      '<td class="num">' + (conf !== null ? U.brl(conf) : '—') + '</td>' +
+      '<td class="num"><b>' + (fat ? U.brl(fat) : '—') + '</b></td>' +
+      '<td class="num' + (falta > 0 && !fat ? ' erro' : ' sub') + '">' + (falta > 0 && !fat ? U.brl(falta) : '—') + '</td>' +
+      '<td class="mono">' + (notas.length ? U.esc(notas.map(function (r) { return r.numero; }).filter(Boolean).join(', ')) : '—') + '</td>' +
+      '<td></td></tr>' +
+      (aberto
+        ? xs.slice().sort(function (a, b) { return String(a.projeto.curto).localeCompare(String(b.projeto.curto), 'pt-BR'); })
+            .map(function (x) { return linhaCob(x, true); }).join('') +
+          notas.map(function (r) {
+            const edita = S.pode('faturar') || S.pode('lancar');
+            const parte = id => { const p = (r.rateio_centros || []).find(function (x) { return x.centro === id; }); return p ? p.valor : 0; };
+            const vale = !S.rateioAFazer(r);
+            return '<tr class="cn-no-grupo"><td colspan="8" style="padding:8px 14px 12px 24px">' +
+              '<div class="aviso-linha' + (vale ? '' : ' erro') + '" style="margin:0 0 6px"><b>NF ' + U.esc(r.numero || '—') + '</b> · ' +
+                U.brl(r.valor_bruto) + ' · ' + (vale ? 'valor de cada setor (vai para o resultado de cada projeto)'
+                  : 'rateio a definir — digite o valor de cada setor; até lá ela está inteira em um setor só') + '</div>' +
+              '<table class="parcelas" style="max-width:560px"><thead><tr><th>Setor</th><th class="num">Previsto</th>' +
+                '<th class="num">Valor na nota</th></tr></thead><tbody>' +
+              setores.map(function (st2) {
+                return '<tr><td class="desc">' + U.esc(st2.projeto.curto || st2.projeto.nome || st2.centro) + '</td>' +
+                  '<td class="num sub">' + (st2.previsto ? U.brl(st2.previsto) : '—') + '</td>' +
+                  '<td class="num">' + (edita
+                    ? '<input class="num" style="width:130px" data-rat-nota="' + r.id + '" data-rat-centro="' + st2.centro + '" inputmode="decimal" value="' +
+                      U.num(vale ? parte(st2.centro) : 0) + '">'
+                    : U.brl(parte(st2.centro))) + '</td></tr>';
+              }).join('') +
+              '</tbody></table>' +
+              (edita ? '<div style="margin-top:6px"><span class="sub" data-rat-soma="' + r.id + '"></span> ' +
+                '<button class="btn-sm btn-aprovar" data-rat-gravar="' + r.id + '">Gravar valores dos setores</button></div>' : '') +
+              '</td></tr>';
+          }).join('')
+        : '');
+  }
   function renderCobertura() {
     const box = U.el('fa-aba-cobertura');
     if (!covComp) {
@@ -3668,39 +3795,27 @@ ERP.faturamento = (function () {
       '<div class="tabela-rolagem" style="margin:0 -14px"><table><thead><tr><th>Projeto</th><th>Situação</th>' +
         '<th class="num">Previsto</th><th class="num">Confirmado</th><th class="num">Faturado</th>' +
         '<th class="num">Falta faturar</th><th>Documento</th><th></th></tr></thead><tbody>' +
-      linhas.sort(function (a, b) {
+      (function () {
+        /* v244: O GRUPO É UMA LINHA. As especialidades do GHC apareciam
+           soltas, cada uma com a sua parte da nota — e a nota única
+           antiga, importada sem rateio, caía inteira numa delas. Agora o
+           grupo mostra o total; clicar abre os setores e, para cada nota
+           do grupo, o valor de cada setor (o rateio que vai para o
+           resultado). */
         const ord = { aguardando_nf: 0, aguardando_liberacao: 1, liberado: 2, sem_faturamento: 3,
           faturado: 4, faturado_no_grupo: 5, sem_base_no_grupo: 6, encerrado: 7 };
-        return ord[a.situacao] - ord[b.situacao] ||
-          String(a.projeto.curto).localeCompare(String(b.projeto.curto));
-      }).map(function (x) {
-        const r = rot[x.situacao];
-        return '<tr><td class="desc">' + U.esc(x.projeto.curto || x.projeto.nome) + marcaSemClass(x) +
-            '<div class="sub">' + U.esc(x.projeto.unidade || '') + '</div></td>' +
-          '<td><span class="badge ' + r.c + '">' + r.t + '</span>' +
-            (x.confirmado_por ? '<div class="sub">por ' + U.esc(x.confirmado_por) + '</div>' : '') +
-            (x.grupo ? '<div class="sub">nota única: ' + U.esc(x.grupo) + '</div>' : '') + '</td>' +
-          '<td class="num sub">' + (x.previsto ? U.brl(x.previsto) : '—') + '</td>' +
-          '<td class="num">' + (x.confirmado !== null ? U.brl(x.confirmado) : '—') + '</td>' +
-          '<td class="num">' + (x.faturado ? U.brl(x.faturado) : '—') + '</td>' +
-          '<td class="num' + (x.falta_faturar > 0 ? ' erro' : ' sub') + '">' +
-            (x.falta_faturar > 0 ? U.brl(x.falta_faturar) : '—') + '</td>' +
-          '<td class="mono">' + (x.docs.length
-            ? U.esc(x.docs.map(function (r2) { return r2.numero; }).join(', ')) +
-              (x.docs.some(function (r2) { return r2.do_grupo; })
-                ? '<div class="sub">nota única · ' + U.esc(x.grupo || '') + '</div>' : '')
-            : '—') + '</td>' +
-          /* "Não fatura nesta competência": encerra só ESTE projeto no
-             mês, em vez de inativar o projeto (que o apagaria também
-             dos meses passados). É o que tira do alerta os projetos sem
-             faturamento esperado. */
-          /* Projeto de grupo sem base no mês não precisa de ação
-             nenhuma: a nota do grupo resolve, e não há o que encerrar. */
-          '<td class="acoes">' + (['faturado', 'sem_base_no_grupo', 'faturado_no_grupo'].indexOf(x.situacao) > -1 ? ''
-            : x.encerrado
-              ? '<button class="btn-sm" data-reabrir="' + x.centro + '">Voltar a faturar</button>'
-              : '<button class="btn-sm" data-encerrar="' + x.centro + '">Não tem faturamento</button>') + '</td></tr>';
-      }).join('') + '</tbody></table></div>' +
+        const ordenadas = linhas.slice().sort(function (a, b) {
+          return ord[a.situacao] - ord[b.situacao] ||
+            String(a.projeto.curto).localeCompare(String(b.projeto.curto));
+        });
+        const feitos = {};
+        return ordenadas.map(function (x) {
+          if (!x.grupo) return linhaCob(x, false);
+          if (feitos[x.grupo]) return '';
+          feitos[x.grupo] = true;
+          return linhaGrupoCob(x.grupo, linhas.filter(function (y) { return y.grupo === x.grupo; }));
+        }).join('');
+      })() + '</tbody></table></div>' +
       /* Grupos de faturamento (uma nota para vários projetos) ganham um
          resumo próprio: é por ele que o gestor decide emitir a nota. */
       (function () {
@@ -3730,6 +3845,39 @@ ERP.faturamento = (function () {
       b.addEventListener('click', function () { notaDoGrupo(this.dataset.fatGrupo); });
     });
     U.el('fa-cov-comp').addEventListener('change', function () { covComp = this.value; renderCobertura(); });
+    box.querySelectorAll('[data-cov-grupo]').forEach(function (tr) {
+      tr.addEventListener('click', function () {
+        const g = this.dataset.covGrupo;
+        covAbertos.has(g) ? covAbertos.delete(g) : covAbertos.add(g);
+        renderCobertura();
+      });
+    });
+    const somaRateio = function (id) {
+      const el = box.querySelector('[data-rat-soma="' + id + '"]');
+      if (!el) return;
+      const r = S.contasReceber().find(function (x) { return x.id === id; }) || {};
+      const t = Array.prototype.slice.call(box.querySelectorAll('[data-rat-nota="' + id + '"]'))
+        .reduce(function (a, e) { return Math.round((a + U.parseValor(e.value)) * 100) / 100; }, 0);
+      const dif = Math.round(((r.valor_bruto || 0) - t) * 100) / 100;
+      el.innerHTML = 'Soma ' + U.brl(t) + (Math.abs(dif) <= 0.01 ? ' <span class="dif ok">fecha com a nota</span>'
+        : ' <span class="erro">' + (dif > 0 ? 'faltam ' : 'passa ') + U.brl(Math.abs(dif)) + '</span>');
+    };
+    box.querySelectorAll('[data-rat-nota]').forEach(function (e) {
+      e.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      e.addEventListener('input', function () { somaRateio(this.dataset.ratNota); });
+    });
+    box.querySelectorAll('[data-rat-soma]').forEach(function (e) { somaRateio(e.dataset.ratSoma); });
+    box.querySelectorAll('[data-rat-gravar]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const id = this.dataset.ratGravar;
+        const partes = Array.prototype.slice.call(box.querySelectorAll('[data-rat-nota="' + id + '"]'))
+          .map(function (e) { return { centro: e.dataset.ratCentro, valor: U.parseValor(e.value) }; });
+        const r = S.definirRateioNota(id, partes);
+        if (ERP.app.erroDoRetorno(r)) return;
+        renderCobertura();
+        ERP.app.aviso('Valores dos setores gravados na NF ' + (r.receber.numero || '') + '.', 'ok');
+      });
+    });
     box.querySelectorAll('[data-encerrar]').forEach(function (b) {
       b.addEventListener('click', function () {
         const cc = this.dataset.encerrar;

@@ -4719,6 +4719,81 @@ ERP.store = (function () {
     return parte ? (Number(parte.valor) || 0) : (r.valor_bruto || 0);
   }
 
+  /* ── SETORES DE UM GRUPO DE NOTA ÚNICA (v244) ──────────
+     A mesma composição para a Cobertura, o Status e o Resultado: o
+     grupo é uma linha, e ao abrir cada setor mostra o seu previsto, a
+     sua parte das notas do grupo, a produtividade e o resultado. */
+  function notasDoGrupo(grupo, competencia) {
+    const ids = projetosDoGrupo(grupo);
+    return st.receber.filter(function (r) {
+      if (r.competencia !== competencia || ['cancelado', 'substituido'].indexOf(r.status) > -1) return false;
+      if (['nota', 'fatura', 'avulso'].indexOf(r.origem) < 0) return false;
+      return r.grupo_faturamento === grupo || ids.some(function (id) { return cobreCentro(r, id); });
+    });
+  }
+  /* Nota do grupo cujo rateio ainda não foi feito: importada sem base
+     (marcada), ou com o grupo inteiro numa especialidade só. */
+  function rateioAFazer(r) {
+    if (!r || !r.grupo_faturamento) return false;
+    if (r.rateio_pendente) return true;
+    return (r.rateio_centros || []).length <= 1 && projetosDoGrupo(r.grupo_faturamento).length > 1;
+  }
+  function setoresDoGrupo(grupo, competencia) {
+    const notas = notasDoGrupo(grupo, competencia);
+    return projetosDoGrupo(grupo).map(function (id) {
+      const c = D.centro(id) || { id: id };
+      const pv = previsaoDe(id, competencia);
+      const faturado = Math.round(notas.filter(function (r) { return cobreCentro(r, id); })
+        .reduce(function (a, r) { return a + parteDoCentro(r, id); }, 0) * 100) / 100;
+      const previsto = pv ? (pv.faturamento || 0) : 0;
+      const prod = statusProdutividade(id, competencia);
+      const valor = faturado > 0 ? faturado : previsto;
+      const imp = c.impostos || {};
+      const pct = (imp.iss || 0) + (imp.pis_cofins || 0) + (imp.irpj || 0) + (imp.csll || 0);
+      const impostos = Math.round(valor * pct) / 100;
+      const lucro = Math.round((valor - (prod.valor || 0) - impostos) * 100) / 100;
+      return {
+        centro: id, projeto: c, previsto: previsto,
+        confirmado: pv && pv.status === 'confirmada_prod' ? pv.faturamento : null,
+        faturado: faturado, valor: valor,
+        etapa: etapaDaPrevisao(pv), sem_previsao: !pv,
+        produtividade: prod.valor || 0, prod_situacao: situacaoProdutividadeDe(id, competencia),
+        impostos: impostos, impostos_pct: Math.round(pct * 100) / 100, lucro: lucro,
+        margem: valor > 0 ? Math.round(lucro / valor * 1000) / 10 : null,
+        notas: notas.filter(function (r) { return cobreCentro(r, id); }).map(function (r) { return r.numero; }).filter(Boolean)
+      };
+    });
+  }
+  /* Repartir a nota do grupo entre os setores — é o número que vai
+     para o resultado de cada projeto. A soma tem de fechar com a nota. */
+  function definirRateioNota(receberId, partes) {
+    if (!pode('faturar') && !pode('lancar')) return { erro: 'Seu perfil não altera o faturamento.' };
+    const r = st.receber.find(function (x) { return x.id === receberId; });
+    if (!r) return { erro: 'Nota não encontrada.' };
+    if (!r.grupo_faturamento) return { erro: 'Esta nota não é de grupo: ela é toda do projeto dela.' };
+    const ids = projetosDoGrupo(r.grupo_faturamento);
+    const ps = (partes || []).map(function (x) { return { centro: x.centro, valor: Math.round((Number(x.valor) || 0) * 100) / 100 }; })
+      .filter(function (x) { return x.valor > 0; });
+    if (!ps.length) return { erro: 'Informe o valor de ao menos um setor.' };
+    const fora = ps.filter(function (x) { return ids.indexOf(x.centro) < 0; });
+    if (fora.length) return { erro: 'Setor fora do grupo ' + r.grupo_faturamento + '.' };
+    if (ps.some(function (x) { return x.valor < 0; })) return { erro: 'Valor de setor não pode ser negativo.' };
+    const soma = Math.round(ps.reduce(function (a, x) { return a + x.valor; }, 0) * 100) / 100;
+    if (Math.abs(soma - (r.valor_bruto || 0)) > 0.01) {
+      return { erro: 'A soma dos setores (' + U.brl(soma) + ') tem de fechar com o valor da nota (' + U.brl(r.valor_bruto) +
+        ') — faltam ' + U.brl(Math.round(((r.valor_bruto || 0) - soma) * 100) / 100) + '.' };
+    }
+    const antes = (r.rateio_centros || []).map(function (x) { return ((D.centro(x.centro) || {}).curto || x.centro) + ' ' + U.brl(x.valor); }).join(', ');
+    r.rateio_centros = ps.map(function (x) { return { centro: x.centro, valor: x.valor, base: 0 }; });
+    r.rateio_pendente = false;
+    /* o principal da nota passa a ser o setor de maior parte */
+    r.centro = ps.slice().sort(function (a, b) { return b.valor - a.valor; })[0].centro;
+    logar('conta_receber', r.id, 'repartiu a nota entre os setores',
+      'nº ' + (r.numero || '—') + ' · ' + ps.map(function (x) { return ((D.centro(x.centro) || {}).curto || x.centro) + ' ' + U.brl(x.valor); }).join(', ') +
+      (antes ? ' (antes: ' + antes + ')' : ''));
+    return { ok: true, receber: r };
+  }
+
   /* Base do grupo numa competência: soma do que cada projeto confirmou
      (ou, na falta, previu), com a lista para o gestor conferir. */
   function baseDoGrupo(grupo, competencia) {
@@ -19378,8 +19453,15 @@ ERP.store = (function () {
     const global = grupoValorGlobal(d.grupo);
     const principalG = global ? principalDoGrupo(d.grupo) : null;
     if (global && !d.forcar_sem_liberacao) {
-      const pvP = principalG ? previsaoDe(principalG, d.competencia) : null;
-      if (!pvP || !pvP.liberado_em) {
+      /* O valor global mora em UM projeto — normalmente o principal,
+         mas pode estar noutro (lançado antes de o grupo virar global).
+         Confere-se a liberação de onde o valor está. */
+      const comValorG = base.itens.filter(function (i) { return i.previsao && (i.previsao.faturamento || 0) > 0; });
+      const pvP = comValorG.length ? null : (principalG ? previsaoDe(principalG, d.competencia) : null);
+      const liberadoG = comValorG.length
+        ? comValorG.some(function (i) { return !!i.previsao.liberado_em; })
+        : !!(pvP && pvP.liberado_em);
+      if (!liberadoG) {
         return { erro: 'O valor global do grupo ' + d.grupo + ' ainda não foi liberado para faturar em ' +
           U.fComp(d.competencia) + '. Veja a esteira.' };
       }
@@ -19396,7 +19478,7 @@ ERP.store = (function () {
          uma vez ao mandar para o faturamento. Nenhum projeto precisa
          de valor próprio; o que se confere é a liberação do VALOR
          GLOBAL, que mora no principal. */
-      return !global || i.centro === principalG;
+      return !global;
     });
     if (travados.length && !d.forcar_sem_liberacao) {
       return { erro: travados.length + ' de ' + base.projetos + ' projeto(s) do grupo ainda não foram ' +
@@ -19407,9 +19489,14 @@ ERP.store = (function () {
     /* v237: NOTA ANTIGA DO PORTAL não tem previsão nem produtividade
        para ratear — e a nota existe. Fica inteira no projeto principal
        do grupo (a mesma regra do grupo de valor global sem base). */
+    let rateioPendente = false;
     if (!partes.length && d.sem_base_no_principal) {
       const pr = principalDoGrupo(d.grupo);
       if (pr) partes = [{ centro: pr, valor: Math.round(d.valor * 100) / 100, base: 0 }];
+      /* v244: é só um lugar para o valor até alguém repartir — a nota é
+         do GRUPO, não da especialidade principal. A Cobertura mostra
+         "rateio a definir" e deixa digitar o valor de cada setor. */
+      rateioPendente = true;
     }
     if (!partes.length) return { erro: 'Não há base (confirmada ou prevista) para ratear o documento.' };
     const principal = partes[0].centro;
@@ -19435,6 +19522,7 @@ ERP.store = (function () {
       forcar_sem_liberacao: true   // a checagem do grupo já foi feita acima
     });
     if (r.erro) return r;
+    if (rateioPendente) r.receber.rateio_pendente = true;
     logar('conta_receber', r.receber.id, 'faturou grupo',
       d.grupo + ' · ' + U.fComp(d.competencia) + ' · ' + U.brl(d.valor) + ' · ' +
       partes.length + ' projeto(s)');
@@ -24282,7 +24370,7 @@ ERP.store = (function () {
     confirmarLoteProdutividade, bloquearPagamentoMedico, liberarPagamentoMedico, situacaoLoteProdutividade,
     substituirFechamento, editarLoteProdutividade, confirmarMedicoProdutividade, desfazerConfirmacaoMedico,
     desconfirmarLoteProdutividade, voltarFaturamentoParaPrevisao, fechamentosVivosDe, fechamentosSemTitulos, compararFechamento,
-    coberturaProdutividade, produtividadePendente, marcarSemProdutividadeMes, desmarcarSemProdutividadeMes, coberturaFaturamento, faturamentoPendente,
+    coberturaProdutividade, produtividadePendente, marcarSemProdutividadeMes, desmarcarSemProdutividadeMes, coberturaFaturamento, faturamentoPendente, setoresDoGrupo, notasDoGrupo, rateioAFazer, definirRateioNota,
     empresaDaConta, empresaDoCentro, empresaDoTitulo, empresaDaParcela, contaDoExtrato, anexoDaParcela,
     empresaEmissora, origemDaEmpresaEmissora, definirEmpresaEmissora, apelidoEmpresa,
     dadosDaEmpresaParaRps, empresaDoLoteRps, anexarNotaEmitida,

@@ -10841,7 +10841,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      pode estar pela metade, e diagnostico com estado incompleto
      erra na hora em que alguem precisa dele. */
   verificar('v124 — o perfil chega por parametro, nao por consulta indireta',
-    /async function carregar\(perfilDeQuemEntrou(, apenas)?\)/.test(rem) &&
+    /async function carregar\(perfilDeQuemEntrou(, apenas(, opcoes)?)?\)/.test(rem) &&
     /carregar\(s\.usuario && s\.usuario\.perfil\)/.test(aut), '');
 
   /* As tres sao a espinha: sem elas NENHUM modulo monta. */
