@@ -14469,7 +14469,27 @@ ERP.store = (function () {
            nome só é comparado para quem já passou no teto. */
         const v = saldoDe(p) || p.valor;
         const dif = Math.round((alvo - v) * 100) / 100;
-        if (Math.abs(dif) > TETO) return;
+        /* v232: PRODUTIVIDADE PAGA EM PARTE. O repasse às vezes sai com
+           35% ou 50% de cada médico, e o resto depois. Fora do teto de
+           valor, título de produtividade ainda é candidato quando o
+           favorecido é o médico sem dúvida (duas palavras do nome, uma
+           distintiva): abaixo do saldo, é pagamento PARCIAL — diz o
+           percentual e o saldo que fica; acima, é PAGO A MAIS — e o
+           sistema avisa em vez de esconder. Nunca é certeza: vai para
+           os possíveis, para quem concilia conferir. */
+        let parcialProd = null;
+        if (Math.abs(dif) > TETO) {
+          if (p.origem !== 'produtividade' || !(p.valor > 0)) return;
+          const nbF = nomeBate((D.credor(p.credor) || {}).nome || '', l);
+          if (!(nbF.ok && nbF.bate >= 2 && nbF.fortes >= 1)) return;
+          const pct = Math.round(alvo / p.valor * 10000) / 10000;
+          if (alvo < v) {
+            if (pct < 0.05) return;
+            parcialProd = { tipo: 'parcial', pct: pct, resta: Math.round((v - alvo) * 100) / 100 };
+          } else {
+            parcialProd = { tipo: 'acima', pct: pct, excesso: Math.round((alvo - v) * 100) / 100 };
+          }
+        }
         const nome = (D.credor(p.credor) || {}).nome || '';
         const nb = nomeBate(nome, l);
         /* Sem nome de verdade em algum dos dois lados — TED ou PIX
@@ -14511,9 +14531,18 @@ ERP.store = (function () {
           projeto: cp.curto || cp.nome || '', codigo_hospital: cp.codigo_hospital || '',
           detalhe: (p.status === 'previsto' ? 'previsto' : 'em aberto') + ' · ' + U.brl(v) +
             ' · vence ' + U.fData(p.venc),
-          certeza: perto(v) && nb.bate >= 2 && nb.fortes >= 1 && !outroMes,
+          certeza: !parcialProd && perto(v) && nb.bate >= 2 && nb.fortes >= 1 && !outroMes,
           outroMes: outroMes,
-          motivo: (nb.ok ? 'favorecido bate com o credor' : 'sem favorecido específico dos dois lados — valor decide') +
+          parcial: parcialProd ? parcialProd.tipo : null,
+          pct: parcialProd ? parcialProd.pct : null,
+          excesso: parcialProd && parcialProd.excesso ? parcialProd.excesso : 0,
+          valor_medico: p.valor,
+          fechamento: parcialProd ? ((fechamentoDoAlvo({ tipo: 'parcela', id: p.id }) || {}).chave || null) : null,
+          motivo: parcialProd
+            ? (parcialProd.tipo === 'parcial'
+                ? 'pagamento parcial: ' + U.num(parcialProd.pct * 100) + '% do valor do médico — fica ' + U.brl(parcialProd.resta) + ' a pagar'
+                : 'PAGO A MAIS: o extrato passa do saldo do médico em ' + U.brl(parcialProd.excesso))
+            : (nb.ok ? 'favorecido bate com o credor' : 'sem favorecido específico dos dois lados — valor decide') +
             (perto(v) ? ' e o valor confere' : '') +
             (outroMes
               ? ' — mas vence em outra competência, e há parcela do mesmo valor vencendo neste mês'
@@ -14760,7 +14789,7 @@ ERP.store = (function () {
   /* ── produtividade: o fechamento sai picado no extrato ──
      Um PIX por médico. Agrupa as linhas por fechamento e mostra quem
      já foi identificado e quem falta. */
-  const ORDEM_PROD = { nao_pago: 0, identificado: 1, pago: 2, sem_pagamento: 3 };
+  const ORDEM_PROD = { acima: -1, nao_pago: 0, parcial: 1, identificado_parcial: 1, identificado: 2, pago: 3, sem_pagamento: 4 };
 
   /* ── MÉDICO QUE NÃO VAI SER PAGO ───────────────────────
      Médico do fechamento que não vai receber (desligou, recebeu por
@@ -14851,32 +14880,75 @@ ERP.store = (function () {
       const pago = p.status === 'pago';
       const semPg = p.status === 'cancelado' && !!p.sem_pagamento;
       const saldo = semPg ? 0 : saldoDe(p);
-      const achou = (pago || feita || semPg) ? null : pend.find(function (l) {
-        const dif = Math.abs(Math.abs(l.valor) - (saldo || p.valor));
-        const sim = Math.max(parecido(nome, l.contraparte), parecido(nome, l.memo));
-        return !l.usada && (dif <= 0.05 || (sim >= 0.6 && dif / (p.valor || 1) < 0.02)) && sim >= 0.4;
-      });
+      /* v232: parcela PAGA EM PARTE continua procurando a próxima saída
+         dela no extrato. E o PIX do médico é reconhecido pelo nome
+         mesmo com valor diferente do saldo: abaixo é parcial (35%, 50%
+         do repasse), acima é pago a mais — os dois aparecem, com o
+         valor, em vez de o médico ficar "não pago". */
+      const achou = (pago || semPg || (feita && !(saldo > 0.004))) ? null : (function () {
+        const cands = pend.filter(function (l) {
+          if (l.usada) return false;
+          const dif = Math.abs(Math.abs(l.valor) - (saldo || p.valor));
+          const sim = Math.max(parecido(nome, l.contraparte), parecido(nome, l.memo));
+          return ((dif <= 0.05 || (sim >= 0.6 && dif / (p.valor || 1) < 0.02)) && sim >= 0.4) || sim >= 0.6;
+        });
+        /* o de valor certo primeiro; depois o mais perto do saldo */
+        cands.sort(function (a, b) {
+          return Math.abs(Math.abs(a.valor) - saldo) - Math.abs(Math.abs(b.valor) - saldo);
+        });
+        return cands[0] || null;
+      })();
       if (achou) achou.usada = true;
+      const pagoAntes = semPg ? 0 : Math.round((p.valor - saldo) * 100) / 100;
+      const noExtrato = achou ? Math.round(Math.abs(achou.valor) * 100) / 100 : 0;
+      const sitAchou = !achou ? null
+        : noExtrato < saldo - 0.05 ? 'identificado_parcial'
+        : noExtrato > saldo + 0.05 ? 'acima'
+        : 'identificado';
       fechamentos[k].itens.push({
         parcela: p, medico: nome, valor: p.valor, saldo: saldo,
         status: p.status, pago: pago,
         pago_em: p.pago_em || null,
         linha: achou || feita || null,
-        conciliada: !!feita,
-        /* três estados, nesta ordem de urgência: não pago, saiu no
-           extrato mas ainda não conciliado, e pago. */
+        conciliada: !!feita && !achou,
+        pago_antes: pagoAntes,
+        no_extrato: noExtrato,
+        /* saldo depois de conciliar o que está no extrato agora */
+        saldo_depois: achou ? Math.max(0, Math.round((saldo - noExtrato) * 100) / 100) : saldo,
+        excesso: sitAchou === 'acima' ? Math.round((noExtrato - saldo) * 100) / 100 : 0,
+        /* percentual do repasse do médico que ESTA saída representa
+           (ou o já pago, na parcial conciliada) */
+        pct: p.valor > 0 ? Math.round((achou ? noExtrato : pagoAntes) / p.valor * 10000) / 10000 : 0,
         sem_pagamento: semPg ? p.sem_pagamento : null,
-        situacao: semPg ? 'sem_pagamento' : pago ? 'pago' : (achou ? 'identificado' : 'nao_pago')
+        situacao: semPg ? 'sem_pagamento' : pago ? 'pago' : sitAchou ? sitAchou
+          : (p.status === 'parcial' ? 'parcial' : 'nao_pago')
       });
     });
     pend.forEach(function (l) { delete l.usada; });
 
     return Object.keys(fechamentos).map(function (k) {
       const f = fechamentos[k];
-      const achados = f.itens.filter(function (i) { return i.linha && !i.conciliada; });
+      const achados = f.itens.filter(function (i) { return i.linha && !i.conciliada && i.situacao !== 'acima'; });
       const pagos = f.itens.filter(function (i) { return i.pago; });
       const semPagamento = f.itens.filter(function (i) { return i.situacao === 'sem_pagamento'; });
       const naoPagos = f.itens.filter(function (i) { return !i.pago && i.situacao !== 'sem_pagamento'; });
+      /* v232: O PADRÃO DO PAGAMENTO PARCIAL. Quando vários médicos do
+         mesmo fechamento recebem o mesmo percentual (35%, 50%), esse é
+         o padrão; quem sai do padrão — percentual diferente, ou acima
+         do saldo — é destacado, porque é onde costuma estar o erro. */
+      const parciais = f.itens.filter(function (i) {
+        return (i.situacao === 'identificado_parcial' || i.situacao === 'parcial') && i.pct > 0;
+      });
+      const contaPct = {};
+      parciais.forEach(function (i) { const c = String(Math.round(i.pct * 1000)); contaPct[c] = (contaPct[c] || 0) + 1; });
+      const topo = Object.keys(contaPct).sort(function (a, b) { return contaPct[b] - contaPct[a]; })[0];
+      const padrao = topo && contaPct[topo] >= 2 ? { pct: Number(topo) / 1000, n: contaPct[topo] } : null;
+      if (padrao) {
+        parciais.forEach(function (i) {
+          if (Math.abs(i.pct * 100 - padrao.pct * 100) > 0.1) i.fora_padrao = true;
+        });
+      }
+      const acima = f.itens.filter(function (i) { return i.situacao === 'acima'; });
       /* v231: ORDEM ALFABÉTICA. Antes: não pago, saiu no extrato, pago,
          e só então o nome. Quem concilia confere contra o relatório da
          produtividade, que vem em ordem alfabética — a situação já
@@ -14894,8 +14966,15 @@ ERP.store = (function () {
         noExtrato: f.itens.filter(function (i) { return i.linha; }).length,
         faltando: naoPagos.filter(function (i) { return !i.linha; }),
         itens: f.itens,
-        valorPago: soma(pagos),
-        valorAberto: soma(naoPagos),
+        /* v232: pago e em aberto pelo que de fato saiu: parcial conta
+           o que já foi pago, e o aberto é o saldo de cada médico. */
+        valorPago: Math.round(f.itens.reduce(function (s2, i) { return s2 + (i.sem_pagamento ? 0 : i.pago_antes); }, 0) * 100) / 100,
+        valorAberto: Math.round(f.itens.reduce(function (s2, i) { return s2 + (i.sem_pagamento ? 0 : i.saldo); }, 0) * 100) / 100,
+        parciais: f.itens.filter(function (i) { return i.situacao === 'parcial' || i.situacao === 'identificado_parcial'; }).length,
+        padrao: padrao,
+        foraPadrao: parciais.filter(function (i) { return i.fora_padrao; }).length,
+        acima: acima.length,
+        valorAcima: Math.round(acima.reduce(function (s2, i) { return s2 + i.excesso; }, 0) * 100) / 100,
         valorSemPagamento: soma(semPagamento),
         valorIdentificado: Math.round(achados.reduce(function (s2, i) {
           return s2 + Math.abs(i.linha.valor); }, 0) * 100) / 100,
@@ -15005,6 +15084,17 @@ ERP.store = (function () {
       if (principal <= 0) return { erro: 'Juros e multa (' + U.brl(juros + multa) + ') não podem ser o valor pago inteiro.' };
       if (p.status !== 'previsto') {
         const saldo = Math.round(saldoDe(p) * 100) / 100;
+        if (principal > saldo + 0.004 && p.origem === 'produtividade' && !comEncargos) {
+          /* v232: repasse de médico não tem juros nem multa. Extrato
+             acima do saldo é PAGO A MAIS — erro de pagamento a tratar,
+             não encargo. Não concilia sozinho: o excesso precisa de
+             decisão (descontar no próximo repasse ou pedir devolução). */
+          const dif = Math.round((principal - saldo) * 100) / 100;
+          return { erro: 'Pago a mais para ' + (((D.credor(p.credor) || {}).nome) || 'este médico') + ': o extrato (' +
+              U.brl(total) + ') passa do saldo a pagar (' + U.brl(saldo) + ') em ' + U.brl(dif) + '. Não concilio sozinho — ' +
+              'o excesso precisa de tratamento (descontar no próximo repasse ou pedir a devolução).',
+            pago_a_mais_produtividade: true, diferenca: dif, saldo: saldo, total: total };
+        }
         if (principal > saldo + 0.004) {
           const dif = Math.round((principal - saldo) * 100) / 100;
           return { erro: comEncargos
