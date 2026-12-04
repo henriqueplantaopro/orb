@@ -311,6 +311,39 @@ ERP.produtividade = (function () {
     document.querySelectorAll('[data-cob-importar]').forEach(function (b) {
       b.addEventListener('click', function () { importarDaCobertura(this.dataset.cobImportar, U.val('pr-cob-comp')); });
     });
+    /* v234: projeto que não teve produtividade NESTE MÊS sai da
+       pendência (e do alerta de atraso), com o motivo registrado. */
+    document.querySelectorAll('[data-cob-semmes]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const centro = this.dataset.cobSemmes, comp = U.val('pr-cob-comp');
+        const c = D.centro(centro) || {};
+        ERP.app.modal({
+          titulo: 'Sem produtividade neste mês',
+          corpo: '<div class="ajuda"><b>' + U.esc(c.curto || c.nome || '') + '</b> · ' + U.fComp(comp) +
+            '. O projeto deixa de aparecer como pendente só nesta competência — nos outros meses continua ' +
+            'sendo cobrado. Dá para desfazer, e se a produtividade chegar depois é só importar.</div>' +
+            '<label for="cob-sm-motivo">Por quê?</label>' +
+            '<input id="cob-sm-motivo" placeholder="ex.: contrato suspenso, sem escala no mês, projeto encerrado">',
+          acoes: [{ txt: 'Confirmar', cls: 'btn-aprovar', fn: function () {
+            const r = S.marcarSemProdutividadeMes(centro, comp, U.val('cob-sm-motivo'));
+            if (ERP.app.erroDoRetorno(r)) return;
+            ERP.app.fecharModal(); desenharCobertura();
+            atualizarAlerta(); if (ERP.app.atualizarContadores) ERP.app.atualizarContadores();
+            ERP.app.aviso((c.curto || c.nome) + ' marcado sem produtividade em ' + U.fComp(comp) + '.', 'ok');
+          } }]
+        });
+        setTimeout(function () { const i = U.el('cob-sm-motivo'); if (i) i.focus(); }, 50);
+      });
+    });
+    document.querySelectorAll('[data-cob-desfaz]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const r = S.desmarcarSemProdutividadeMes(this.dataset.cobDesfaz, U.val('pr-cob-comp'));
+        if (ERP.app.erroDoRetorno(r)) return;
+        desenharCobertura();
+        atualizarAlerta(); if (ERP.app.atualizarContadores) ERP.app.atualizarContadores();
+        ERP.app.aviso('Desfeito — o projeto voltou a aparecer como pendente.', 'ok');
+      });
+    });
     const b2 = U.el('pr-cob-todos');
     if (b2) {
       b2.addEventListener('click', function () {
@@ -368,19 +401,21 @@ ERP.produtividade = (function () {
     const todasLinhas = S.coberturaProdutividade(comp, cobTodos);
     const linhas = todasLinhas.filter(function (x) {
       if (cobStatus === 'lancado') return !!x.lote;
-      if (cobStatus === 'sem') return x.esperado && !x.lote;
-      if (cobStatus === 'nao_tem') return !x.esperado && !x.lote;
+      if (cobStatus === 'sem') return x.esperado && !x.lote && !x.sem_no_mes;
+      if (cobStatus === 'mes') return !x.lote && x.sem_no_mes;
+      if (cobStatus === 'nao_tem') return !x.esperado && !x.lote && !x.sem_no_mes;
       return true;
     });
     /* Falta = esperado e não lançado. Projeto de locação não entra
        na conta, senão o número "faltando" assusta sem motivo. */
-    const faltando = todasLinhas.filter(function (x) { return x.esperado && !x.lote; }).length;
+    const faltando = todasLinhas.filter(function (x) { return x.esperado && !x.lote && !x.sem_no_mes; }).length;
+    const semNoMes = todasLinhas.filter(function (x) { return !x.lote && x.sem_no_mes; }).length;
     const extras = todasLinhas.filter(function (x) { return !x.esperado && x.lote; }).length;
     const podeImportar = S.podeMover('produtividade') || S.pode('lancar');
     U.el('pr-cob-tabela').innerHTML =
       '<div class="filtros" style="margin:6px 0">' +
         '<div class="f"><label for="pr-cob-status">Situação</label><select id="pr-cob-status">' +
-          [['', 'todas'], ['lancado', 'lançado'], ['sem', 'sem produtividade'], ['nao_tem', 'não tem produtividade']]
+          [['', 'todas'], ['lancado', 'lançado'], ['sem', 'sem produtividade'], ['mes', 'não teve neste mês'], ['nao_tem', 'não tem produtividade']]
             .map(function (o) {
               return '<option value="' + o[0] + '"' + (o[0] === cobStatus ? ' selected' : '') + '>' + o[1] + '</option>';
             }).join('') + '</select></div>' +
@@ -392,6 +427,7 @@ ERP.produtividade = (function () {
       (cobTodos ? ' (todos os ativos)' : ' com produtividade') + ' — ' +
       (faltando ? '<b>' + faltando + ' sem produtividade lançada</b> nesta competência.'
                 : 'todos os esperados já lançados nesta competência.') +
+      (semNoMes ? ' ' + semNoMes + ' marcado(s) como sem produtividade neste mês.' : '') +
       (extras ? ' ' + extras + ' projeto(s) lançaram sem estar marcados como de produtividade — ' +
         'vale conferir a marcação no cadastro.' : '') + '</div>' +
       /* A autorização do órgão fica AQUI, ao lado do fechamento: quem
@@ -410,20 +446,30 @@ ERP.produtividade = (function () {
         /* Vermelho só no que é falta de verdade: esperado e não
            lançado. Pintar projeto de locação de vermelho faria a
            tela parecer cheia de problema todo mês. */
-        return '<tr' + (x.esperado && !x.lote ? ' class="atrasada"' : '') + '>' +
+        const falta = x.esperado && !x.lote && !x.sem_no_mes;
+        return '<tr' + (falta ? ' class="atrasada"' : '') + '>' +
           '<td class="desc">' + U.esc(c.curto || c.nome) + '</td>' +
           '<td class="sub">' + U.esc(c.unidade || '—') + '</td>' +
           '<td>' + (x.lote
             ? '<span class="badge b-pago">lançado</span>' +
               (x.qtd_lotes > 1 ? ' <span class="sub">' + x.qtd_lotes + ' fechamentos</span>' : '')
+            : x.sem_no_mes
+              ? '<span class="badge b-aguardando">não teve neste mês</span>' +
+                '<div class="sub">' + U.esc(x.sem_no_mes_motivo) +
+                  (x.sem_no_mes_por ? ' · ' + U.esc(x.sem_no_mes_por) : '') +
+                  (x.sem_no_mes_em ? ' em ' + U.fData(U.dataLocal(x.sem_no_mes_em)) : '') + '</div>'
             : x.esperado
               ? '<span class="badge b-reprovado">sem produtividade</span>'
               : '<span class="badge b-aguardando">não tem produtividade</span>') + '</td>' +
           '<td class="num">' + (x.lote ? x.medicos : '—') + '</td>' +
           '<td class="num">' + (x.lote ? U.brl(x.valor) : '—') + '</td>' +
           '<td>' + etapaFat(x.centro, comp) + '</td>' +
-          (podeImportar ? '<td>' + (x.lote ? ''
-            : '<button class="btn-sm" data-cob-importar="' + x.centro + '">Importar produtividade</button>') + '</td>' : '') +
+          (podeImportar ? '<td class="acoes">' + (x.lote ? ''
+            : x.sem_no_mes
+              ? '<button class="btn-sm" data-cob-desfaz="' + x.centro + '">Desfazer</button>'
+              : '<button class="btn-sm" data-cob-importar="' + x.centro + '">Importar produtividade</button>' +
+                (x.esperado ? '<button class="btn-sm" data-cob-semmes="' + x.centro + '">Não teve neste mês</button>' : '')) +
+            '</td>' : '') +
           '</tr>';
       }).join('') + '</tbody></table>' +
       '<div class="ajuda">A autorização do órgão e a liberação para emitir a NF ficam em ' +
