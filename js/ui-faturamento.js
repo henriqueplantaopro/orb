@@ -12,6 +12,13 @@ ERP.faturamento = (function () {
   let lote = null;
   let mapa = {};       // documento do tomador -> centro de custo
   let comps = {};      // número da nota -> competência corrigida na tela
+  /* v236: PROJETO POR NOTA. A escolha era guardada pelo CNPJ do
+     tomador, e a Iron Trainers (quatro projetos, um CNPJ) não
+     conseguia ter quatro notas em quatro projetos: mudar uma mudava
+     todas. Agora cada nota guarda o seu; o "usar nas outras" é um
+     clique explícito, não um efeito colateral. */
+  let porNota = {};    // número da nota -> centro escolhido na tela
+  const centroDaNota = n => porNota[n.numero] || mapa[n.tomador.documento] || sugerirCentro(n);
   let sel = new Set();
 
   const ROT_ORIGEM = {
@@ -3765,7 +3772,7 @@ ERP.faturamento = (function () {
         lote = ERP.nfse.comoLote({ notas: todas }, xmls.map(function (x) { return x.nome; }).join(', '));
         lote.problemas = falhas;
         lote.arquivos = xmls.length;
-        comps = {};
+        comps = {}; porNota = {};
         sel = new Set(lote.notas.filter(function (n) { return !n.cancelada; })
           .map(function (n) { return n.numero; }));
         render();
@@ -3773,7 +3780,7 @@ ERP.faturamento = (function () {
       }
       lote = ERP.nfseEmitidas.consolidar(arquivos);
       lote.arquivos = arquivos.length;
-      comps = {};
+      comps = {}; porNota = {};
       sel = new Set(lote.notas.filter(function (n) { return !n.cancelada; }).map(function (n) { return n.numero; }));
       render();
     }).catch(function (err) {
@@ -3831,7 +3838,7 @@ ERP.faturamento = (function () {
     const cli = clientePorDoc(nota.tomador.documento);
     /* Prioridade: percentual do PROJETO (é por contrato), depois as
        alíquotas do cliente, e só então o que vem destacado na NF. */
-    const centro = D.centro(mapa[nota.tomador.documento] || sugerirCentro(nota));
+    const centro = D.centro(centroDaNota(nota));
     if (centro && centro.retencao_pct) {
       const v = Math.round(nota.valor * centro.retencao_pct) / 100;
       return {
@@ -3942,8 +3949,13 @@ ERP.faturamento = (function () {
       '<th class="num">Líquido</th><th>Situação</th></tr></thead><tbody>' +
       L.notas.map(function (n) {
         const lancada = jaLancada(n);
-        const centro = sugerirCentro(n);
+        const centro = centroDaNota(n);
         const ret = retencaoDe(n);
+        /* outras notas do mesmo cliente ainda sem escolha própria */
+        const irmas = porNota[n.numero] ? L.notas.filter(function (o) {
+          return o !== n && !o.cancelada && !jaLancada(o) && !porNota[o.numero] &&
+            o.tomador.documento === n.tomador.documento;
+        }).length : 0;
         return '<tr class="' + (n.cancelada ? 'cancelada' : (sel.has(n.numero) && !lancada ? 'sel' : '')) + '">' +
           '<td>' + (n.cancelada || lancada ? '' :
             '<input type="checkbox" style="width:auto" data-nf="' + n.numero + '"' +
@@ -3954,9 +3966,11 @@ ERP.faturamento = (function () {
             U.esc(n.tomador.nome) + '<div class="sub">' + U.esc(n.tomador.documento) + ' · ' +
             U.esc(n.tomador.cidade) + '/' + U.esc(n.tomador.uf) + '</div></td>' +
           '<td>' + (n.cancelada ? '—' :
-            '<select data-centro="' + n.tomador.documento + '" style="min-width:200px">' +
+            '<select data-centro-nf="' + U.esc(n.numero) + '" style="min-width:200px">' +
               '<option value="">Escolher…</option>' +
-              opcoesProjeto(centro) + '</select>') + '</td>' +
+              opcoesProjeto(centro) + '</select>' +
+            (irmas ? '<div><button class="btn-ghost" data-centro-irmas="' + U.esc(n.numero) + '">Usar nas outras ' + irmas +
+              ' nota(s) deste cliente</button></div>' : '')) + '</td>' +
           '<td>' + (n.cancelada
             ? '<span class="mono">' + U.fComp(n.competencia) + '</span>'
             : '<input type="month" data-comp="' + n.numero + '" value="' + compDe(n) + '" style="min-width:112px">' +
@@ -3991,10 +4005,21 @@ ERP.faturamento = (function () {
         render();
       });
     });
-    U.el('fa-saida').querySelectorAll('[data-centro]').forEach(function (s2) {
+    U.el('fa-saida').querySelectorAll('[data-centro-nf]').forEach(function (s2) {
       if (U.selectComBusca) U.selectComBusca(s2, { placeholder: 'Digite o nome do projeto…', flutuante: true });
       s2.addEventListener('change', function () {
-        mapa[this.dataset.centro] = this.value;   // vale para todas as notas do mesmo tomador
+        porNota[this.dataset.centroNf] = this.value;   // só esta nota
+        render();
+      });
+    });
+    U.el('fa-saida').querySelectorAll('[data-centro-irmas]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const base = L.notas.find(function (x) { return x.numero === this.dataset.centroIrmas; }.bind(this));
+        if (!base) return;
+        L.notas.forEach(function (o) {
+          if (o !== base && !o.cancelada && !jaLancada(o) && !porNota[o.numero] &&
+              o.tomador.documento === base.tomador.documento) porNota[o.numero] = porNota[base.numero];
+        });
         render();
       });
     });
@@ -4170,7 +4195,7 @@ ERP.faturamento = (function () {
     });
     let feitas = 0, semProjeto = 0, aConferir = 0, erros = [];
     alvo.forEach(function (n) {
-      const centro = mapa[n.tomador.documento] || sugerirCentro(n);
+      const centro = centroDaNota(n);
       if (!centro) { semProjeto++; return; }
       const ret = retencaoDe(n);
       const r = S.criarReceber({
