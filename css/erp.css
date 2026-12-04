@@ -1368,3 +1368,11 @@ tr.cn-grupo{cursor:pointer;background:var(--bg,#f6f7f9);}
 tr.cn-grupo td{border-top:1px solid var(--line);}
 tr.cn-no-grupo td:nth-child(2){padding-left:18px;}
 tr.cn-separa td{background:transparent;padding-top:12px;font-size:12px;}
+
+/* v233: filtro de várias escolhas (marcar mais de uma situação) */
+.filtros .f .rotulo{display:block;font-size:12px;font-weight:600;color:var(--muted,#666);margin-bottom:4px;}
+.f-marcas{display:flex;flex-wrap:wrap;gap:6px;}
+.f-marcas label{display:inline-flex;align-items:center;gap:6px;margin:0;padding:5px 10px;border:1px solid var(--line,#d8d8d8);
+  border-radius:999px;background:#fff;font-weight:400;cursor:pointer;white-space:nowrap;}
+.f-marcas label input{width:auto;margin:0;}
+.f-marcas label.sel{background:var(--brand);border-color:var(--brand);color:#fff;}

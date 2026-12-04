@@ -499,8 +499,8 @@ ERP.produtividade = (function () {
     }
     const pago = S.pagoDe(p.id);
     if (p.status === 'pago' || S.saldoDe(p) <= 0.004) return { cls: 'sit-pago', txt: 'pago' };
-    if (pago > 0.004) return { cls: 'sit-parcial', txt: 'pago em parte' };
-    return { cls: 'sit-lancado', txt: 'lançado' };
+    if (pago > 0.004) return { cls: 'sit-parcial', txt: 'pago parcialmente' };
+    return { cls: 'sit-lancado', txt: 'sem pagamento' };
   }
   function situacaoLote(l) {
     if (l.cancelado) return { cls: 'sit-cancelado', txt: 'cancelado' };
@@ -509,9 +509,14 @@ ERP.produtividade = (function () {
     const pagos = ps.filter(function (p) { return S.saldoDe(p) <= 0.004; }).length;
     const comAlgum = ps.filter(function (p) { return S.pagoDe(p.id) > 0.004; }).length;
     if (pagos === ps.length) return { cls: 'sit-pago', txt: 'pago' };
-    if (comAlgum > 0) return { cls: 'sit-parcial', txt: 'pago em parte (' + pagos + '/' + ps.length + ')' };
-    return { cls: 'sit-lancado', txt: 'lançado' };
+    if (comAlgum > 0) return { cls: 'sit-parcial', txt: 'pago parcialmente (' + pagos + '/' + ps.length + ')' };
+    return { cls: 'sit-lancado', txt: 'sem pagamento' };
   }
+  /* v233: filtro de situação com MAIS DE UMA escolha. "Sem pagamento"
+     + "Pago parcialmente" = tudo que está em aberto; "Pago
+     parcialmente" + "Pago" = projetos que já tiveram algum pagamento.
+     Nada marcado = todas. */
+  const SIT_LOTE = [['lancado', 'Sem pagamento'], ['parcial', 'Pago parcialmente'], ['pago', 'Pago']];
 
   /* Quem ainda não recebeu a produtividade. O filtro que interessa de
      verdade: médicos que ficaram de fora de um fechamento onde os
@@ -659,10 +664,9 @@ ERP.produtividade = (function () {
       const dataImp = U.dataLocal(l.criado_em);
       if (fLote.de && dataImp < fLote.de) return false;
       if (fLote.ate && dataImp > fLote.ate) return false;
-      if (fLote.sit) {
+      if (fLote.sit && fLote.sit.length) {
         const s = situacaoLote(l);
-        if (fLote.sit === 'pendente' && s.cls === 'sit-pago') return false;
-        if (fLote.sit !== 'pendente' && s.cls !== 'sit-' + fLote.sit) return false;
+        if (fLote.sit.indexOf(s.cls.replace('sit-', '')) < 0) return false;
       }
       if (fLote.busca) {
         const c = D.centro(l.centro) || {};
@@ -682,9 +686,12 @@ ERP.produtividade = (function () {
           projs.map(function (c) { return '<option value="' + c.id + '"' + (fLote.centro === c.id ? ' selected' : '') + '>' + U.esc(c.curto || c.nome) + '</option>'; }).join('') + '</select></div>' +
         '<div class="f"><label for="lp-f-de">Importado de</label><input type="date" id="lp-f-de" value="' + (fLote.de || '') + '"></div>' +
         '<div class="f"><label for="lp-f-ate">até</label><input type="date" id="lp-f-ate" value="' + (fLote.ate || '') + '"></div>' +
-        '<div class="f"><label for="lp-f-sit">Situação</label><select id="lp-f-sit">' +
-          [['', 'Todas'], ['lancado', 'Lançado'], ['parcial', 'Pago em parte'], ['pago', 'Pago'], ['pendente', 'Falta pagar (lançado + parcial)']]
-            .map(function (o) { return '<option value="' + o[0] + '"' + (fLote.sit === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div>' +
+        '<div class="f"><span class="rotulo">Situação</span><div class="f-marcas" id="lp-f-sit">' +
+          SIT_LOTE.map(function (o) {
+            const on = (fLote.sit || []).indexOf(o[0]) > -1;
+            return '<label class="' + (on ? 'sel' : '') + '"><input type="checkbox" value="' + o[0] + '"' +
+              (on ? ' checked' : '') + '> ' + o[1] + '</label>';
+          }).join('') + '</div></div>' +
         '<div class="f"><label for="lp-f-busca">Buscar</label><input id="lp-f-busca" placeholder="projeto, quem importou…" value="' + U.esc(fLote.busca || '') + '"></div>' +
         '<button class="btn-sm" id="lp-f-limpar" style="align-self:flex-end">Limpar</button>' +
         '<label style="font-weight:400;display:flex;gap:6px;align-items:center;align-self:flex-end;margin:0 0 6px">' +
@@ -1181,8 +1188,10 @@ ERP.produtividade = (function () {
       if (!el) return;
       const ev = id === 'lp-f-busca' ? 'input' : 'change';
       el.addEventListener(ev, function () {
+        const sit = Array.prototype.slice.call(document.querySelectorAll('#lp-f-sit input:checked'))
+          .map(function (c) { return c.value; });
         fLote = { comp: U.val('lp-f-comp'), centro: U.val('lp-f-proj'), de: U.val('lp-f-de'),
-          ate: U.val('lp-f-ate'), sit: U.val('lp-f-sit'), busca: U.val('lp-f-busca') };
+          ate: U.val('lp-f-ate'), sit: sit, busca: U.val('lp-f-busca'), mostrarCanc: fLote.mostrarCanc };
         renderLotes();
         if (id === 'lp-f-busca' && U.el('lp-f-busca')) { U.el('lp-f-busca').focus(); }
       });
