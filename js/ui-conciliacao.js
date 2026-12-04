@@ -528,12 +528,86 @@ ERP.conciliacao = (function () {
   }
 
   /* ── possíveis: um a um, com escolha ────────────────────*/
+  /* v232: PAGAMENTO PARCIAL EM PADRÃO. Repasse pago com 35% (ou 50%)
+     de cada médico cai aqui — o valor não é o saldo, então não é
+     certeza. Quando dois ou mais médicos do mesmo fechamento têm o
+     MESMO percentual, eles viram um grupo: uma caixa marca todos, e o
+     "Vincular" baixa a parte paga de cada um, deixando o saldo. Quem
+     está no fechamento com percentual diferente fica fora do grupo,
+     marcado, porque é ali que costuma estar o erro. */
+  function linhaPossivel(i, recuo) {
+    const c = i.cands[0];
+    const vExtrato = Math.abs(i.linha.valor);
+    return '<tr class="' + (sel.has(i.linha.id) ? 'sel' : '') + (recuo ? ' cn-no-grupo' : '') +
+        (c.parcial === 'acima' ? ' alerta' : '') + '">' + ladoExtrato(i.linha, true) +
+      ladoSistema(c, vExtrato).replace('</td>', (i.cands.length > 1
+        ? '<div class="sub">e mais ' + (i.cands.length - 1) + ' candidato(s)</div>' : '') + '</td>') +
+      difCelula(vExtrato, c) +
+      '<td class="sub' + (c.parcial === 'acima' || i.foraPadrao ? ' erro' : '') + '">' + U.esc((c.motivo || '').slice(0, 90)) +
+        (i.foraPadrao ? '<div><b>fora do padrão de ' + i.foraPadrao + ' deste fechamento</b></div>' : '') + '</td>' +
+      '<td class="acoes"><button class="btn-sm btn-aprovar" data-cn-ver="' + i.linha.id + '">' +
+        (abertaLinha === i.linha.id ? 'Fechar' : 'Escolher') + '</button></td></tr>' +
+      (abertaLinha === i.linha.id ? painel(i.linha, i.cands) : '');
+  }
   function telaPossiveis(itensTodos) {
     const itens = porDirecao(itensTodos);
     const soma = somaSel(itens);
+    /* agrupa os parciais de produtividade por fechamento e percentual */
+    gruposConc = {};
+    const porFech = {};
+    itens.forEach(function (i) {
+      const c = i.cands[0];
+      if (!c || c.parcial !== 'parcial' || !c.fechamento) return;
+      const k = 'parc|' + c.fechamento + '|' + Math.round(c.pct * 1000);
+      (gruposConc[k] = gruposConc[k] || { f: S.fechamentoDoAlvo(c) || { projeto: c.projeto || 'Produtividade', comp: '' },
+        pct: c.pct, itens: [] }).itens.push(i);
+      (porFech[c.fechamento] = porFech[c.fechamento] || []).push(k);
+    });
+    /* grupo de um só não é padrão: volta para a lista, e se o fechamento
+       tem um padrão de 2+, ele é marcado como fora do padrão */
+    Object.keys(gruposConc).forEach(function (k) {
+      const g = gruposConc[k];
+      if (g.itens.length >= 2) return;
+      const fk = k.split('|').slice(1, -1).join('|');
+      const maior = (porFech[fk] || []).map(function (x) { return gruposConc[x]; })
+        .filter(function (x) { return x && x.itens.length >= 2; })
+        .sort(function (a, b) { return b.itens.length - a.itens.length; })[0];
+      if (maior) g.itens[0].foraPadrao = pctTxt(maior.pct);
+      delete gruposConc[k];
+    });
+    const emGrupo = new Set();
+    Object.keys(gruposConc).forEach(function (k) { gruposConc[k].itens.forEach(function (i) { emGrupo.add(i.linha.id); }); });
+    const soltos = itens.filter(function (i) { return !emGrupo.has(i.linha.id); });
+    const chaves = Object.keys(gruposConc).sort();
+    chaves.forEach(function (k) {
+      gruposConc[k].itens.sort(function (a, b) {
+        return String(a.cands[0].nome || '').localeCompare(String(b.cands[0].nome || ''), 'pt-BR', { sensitivity: 'base' });
+      });
+    });
+    const blocos = chaves.map(function (k) {
+      const g = gruposConc[k];
+      const ids = g.itens.map(function (i) { return i.linha.id; });
+      const nSel = ids.filter(function (id) { return sel.has(id); }).length;
+      const total = Math.round(g.itens.reduce(function (s2, i) { return s2 + Math.abs(i.linha.valor); }, 0) * 100) / 100;
+      const saldo = Math.round(g.itens.reduce(function (s2, i) { return s2 + (i.cands[0].valor || 0); }, 0) * 100) / 100;
+      const aberto = concAbertos.has(k);
+      return '<tr class="cn-grupo' + (nSel === ids.length ? ' sel' : '') + '" data-cn-abre="' + U.esc(k) + '">' +
+          '<td><input type="checkbox" style="width:auto" data-cn-grupo="' + U.esc(k) + '"' + (nSel === ids.length ? ' checked' : '') + '></td>' +
+          '<td colspan="2"><b>Produtividade · ' + U.esc(g.f.projeto) + '</b>' +
+            (g.f.comp ? ' <span class="sub">· ' + U.fComp(g.f.comp) + '</span>' : '') +
+            '<div class="sub"><b>pagamento parcial de ' + pctTxt(g.pct) + '</b> · ' + ids.length + ' médico(s) · ' +
+              U.brl(total) + ' no extrato' + (nSel && nSel < ids.length ? ' · <b>' + nSel + ' marcado(s)</b>' : '') + '</div></td>' +
+          '<td class="num">' + U.brl(saldo) + '<div class="sub">saldo antes</div></td>' +
+          '<td class="num">' + U.brl(Math.round((saldo - total) * 100) / 100) + '<div class="sub">fica a pagar</div></td>' +
+          '<td class="sub">mesmo percentual em todos</td>' +
+          '<td class="acoes"><button class="btn-sm">' + (aberto ? 'Recolher' : 'Ver médicos') + '</button></td></tr>' +
+        (aberto ? g.itens.map(function (i) { return linhaPossivel(i, true); }).join('') : '');
+    }).join('');
     return '<div class="ajuda" style="margin:10px 0">Há candidatos, mas a decisão é sua. A coluna ' +
       '"No sistema" mostra o título que o lote vai usar — com o líquido, o bruto e o que foi retido; ' +
-      'para ver os outros ou buscar um título diferente, clique em Escolher.</div>' +
+      'para ver os outros ou buscar um título diferente, clique em Escolher.' +
+      (chaves.length ? ' Repasse pago em parte com o mesmo percentual vem agrupado: vincular baixa o que ' +
+        'saiu e mantém o saldo de cada médico.' : '') + '</div>' +
       filtroDirHTML() +
       cab(true,
         '<button class="btn-linha" id="cn-lote-poss"' + (soma.n ? '' : ' disabled') + '>' +
@@ -543,18 +617,10 @@ ERP.conciliacao = (function () {
       '<div class="tabela-rolagem" style="margin:0 -14px"><table><thead><tr>' +
       '<th style="width:24px"></th><th>Data</th><th>No extrato do banco</th>' +
       '<th>No sistema</th><th class="num">Diferença</th><th>Por quê</th><th></th></tr></thead><tbody>' +
-      (itens.length ? itens.map(function (i) {
-        const c = i.cands[0];
-        const vExtrato = Math.abs(i.linha.valor);
-        return '<tr class="' + (sel.has(i.linha.id) ? 'sel' : '') + '">' + ladoExtrato(i.linha, true) +
-          ladoSistema(c, vExtrato).replace('</td>', (i.cands.length > 1
-            ? '<div class="sub">e mais ' + (i.cands.length - 1) + ' candidato(s)</div>' : '') + '</td>') +
-          difCelula(vExtrato, c) +
-          '<td class="sub">' + U.esc((c.motivo || '').slice(0, 50)) + '</td>' +
-          '<td class="acoes"><button class="btn-sm btn-aprovar" data-cn-ver="' + i.linha.id + '">' +
-            (abertaLinha === i.linha.id ? 'Fechar' : 'Escolher') + '</button></td></tr>' +
-          (abertaLinha === i.linha.id ? painel(i.linha, i.cands) : '');
-      }).join('')
+      (itens.length
+        ? blocos +
+          (chaves.length && soltos.length ? '<tr class="cn-separa"><td colspan="7"><b>Outros vínculos possíveis</b></td></tr>' : '') +
+          soltos.map(function (i) { return linhaPossivel(i, false); }).join('')
         : '<tr><td colspan="7" class="vazio"><strong>Nada aqui.</strong></td></tr>') +
       '</tbody></table></div>';
   }
@@ -599,9 +665,14 @@ ERP.conciliacao = (function () {
   const BADGE_PROD = {
     nao_pago:      '<span class="badge b-reprovado">não pago</span>',
     identificado:  '<span class="badge b-aguardando">saiu no extrato</span>',
+    /* v232 */
+    identificado_parcial: '<span class="badge b-aguardando">saiu parcial no extrato</span>',
+    parcial:       '<span class="badge b-parcial">pago parcial</span>',
+    acima:         '<span class="badge b-reprovado">PAGO A MAIS</span>',
     pago:          '<span class="badge b-pago">pago</span>',
     sem_pagamento: '<span class="badge b-cancelado">sem pagamento</span>'
   };
+  const pctTxt = v => U.num(Math.round(v * 1000) / 10) + '%';
   /* Fechamentos abertos na tela. Começa tudo recolhido: a primeira
      coisa que se quer é a visão de cada produtividade, não 316 nomes. */
   const prodAbertos = new Set();
@@ -614,25 +685,40 @@ ERP.conciliacao = (function () {
 
     const detalhe = function (f) {
       const falta = f.faltando.length;
-      return '<tr class="prod-det"><td colspan="8" style="background:var(--fundo-2, #f7f7f5);padding:10px 12px">' +
+      return '<tr class="prod-det"><td colspan="9" style="background:var(--fundo-2, #f7f7f5);padding:10px 12px">' +
         '<div class="ap-acoes" style="margin:0 0 8px">' +
           (f.identificados
             ? '<button class="btn-linha" data-cn-prod="' + U.esc(f.chave) + '">Conciliar os ' + f.identificados +
               ' identificados</button>' : '') +
           '<button class="btn-sm" data-cn-prod-csv="' + U.esc(f.chave) + '">Exportar este fechamento</button>' +
         '</div>' +
+        (f.padrao ? '<div class="ajuda" style="margin:0 0 8px">Pagamento parcial: <b>' + f.padrao.n + ' médico(s) com ' +
+            pctTxt(f.padrao.pct) + '</b> do valor.' + (f.foraPadrao ? ' <span class="erro"><b>' + f.foraPadrao +
+            ' fora desse percentual</b> — confira se o valor está certo.</span>' : '') + '</div>' : '') +
+        (f.acima ? '<div class="aviso-linha erro" style="margin:0 0 8px"><b>' + f.acima + ' médico(s) pago(s) a mais</b>, ' +
+            U.brl(f.valorAcima) + ' acima do saldo. A conciliação não baixa esses sozinha: decida se o excesso ' +
+            'é descontado no próximo repasse ou devolvido.</div>' : '') +
         '<table class="rel" data-prod-tab="' + U.esc(f.chave) + '"><thead><tr><th>Médico</th>' +
         '<th class="num">Valor do fechamento</th><th>Situação</th><th>No extrato</th>' +
-        '<th class="num">Valor pago</th><th>Pago em</th><th></th></tr></thead><tbody>' +
+        '<th class="num">Neste extrato</th><th class="num">Já pago</th><th class="num">Saldo a pagar</th>' +
+        '<th>Pago em</th><th></th></tr></thead><tbody>' +
         f.itens.map(function (i) {
-          return '<tr><td class="desc">' + U.esc(i.medico) +
+          const novo = i.linha && !i.conciliada ? Math.abs(i.linha.valor) : 0;
+          return '<tr' + (i.situacao === 'acima' ? ' class="alerta"' : '') + '><td class="desc">' + U.esc(i.medico) +
               (i.sem_pagamento ? '<div class="sub">' + U.esc(i.sem_pagamento.motivo) + ' · ' +
-                U.esc(i.sem_pagamento.por || '') + '</div>' : '') + '</td>' +
+                U.esc(i.sem_pagamento.por || '') + '</div>' : '') +
+              (i.situacao === 'acima' ? '<div class="sub erro">' + U.brl(i.excesso) + ' acima do saldo</div>' : '') +
+              (i.fora_padrao ? '<div class="sub erro">' + pctTxt(i.pct) + ' — fora do padrão de ' + pctTxt(f.padrao.pct) + '</div>'
+                : (i.situacao === 'identificado_parcial' || i.situacao === 'parcial') && i.pct ? '<div class="sub">' + pctTxt(i.pct) + ' do valor</div>' : '') +
+            '</td>' +
             '<td class="num">' + U.num(i.valor) + '</td>' +
             '<td>' + (BADGE_PROD[i.situacao] || '') + '</td>' +
             '<td class="sub">' + (i.linha
               ? U.fData(i.linha.data) + ' · ' + U.esc(S.nomeDaLinha(i.linha).slice(0, 26)) : '—') + '</td>' +
-            '<td class="num">' + (i.pago ? U.num(i.valor) : (i.linha ? U.num(Math.abs(i.linha.valor)) : '—')) + '</td>' +
+            '<td class="num">' + (novo ? U.num(novo) : '—') + '</td>' +
+            '<td class="num">' + (i.pago_antes ? U.num(i.pago_antes) : '—') + '</td>' +
+            '<td class="num' + (i.saldo_depois > 0.004 && !i.sem_pagamento ? ' erro' : '') + '">' +
+              (i.sem_pagamento ? '—' : U.num(i.saldo_depois)) + '</td>' +
             '<td class="mono sub">' + (i.pago_em ? U.fData(i.pago_em) : '—') + '</td>' +
             '<td class="acoes">' + (i.situacao === 'nao_pago'
               ? '<button class="btn-sm" data-prod-sempg="' + i.parcela.id + '">Não vai ter pagamento</button>'
@@ -663,18 +749,23 @@ ERP.conciliacao = (function () {
             '<button class="btn-sm" id="cn-prod-csv">Exportar todas</button></div>' +
           '<div class="tabela-rolagem" style="margin:0 -14px"><table class="rel"><thead><tr>' +
             '<th>Produtividade</th><th>Competência</th><th class="num">Médicos</th><th class="num">Pagos</th>' +
-            '<th class="num">Não pagos</th><th class="num">Em aberto</th><th class="num">Pago</th>' +
+            '<th class="num">Parciais</th><th class="num">Não pagos</th><th class="num">Saldo a pagar</th><th class="num">Pago</th>' +
             '<th class="num">Total</th></tr></thead><tbody>' +
           grupos.map(function (f) {
             const aberto = prodAbertos.has(f.chave);
             return '<tr data-prod-toggle="' + U.esc(f.chave) + '" style="cursor:pointer">' +
                 '<td class="desc"><b>' + (aberto ? '▾ ' : '▸ ') + U.esc(f.titulo) + '</b>' +
                   (f.arquivo || f.periodo ? '<div class="sub">' + U.esc([f.arquivo, f.periodo].filter(Boolean).join(' · ')) +
-                    '</div>' : '') + '</td>' +
+                    '</div>' : '') +
+                  (f.padrao ? '<div class="sub">parcial: ' + f.padrao.n + ' com ' + pctTxt(f.padrao.pct) +
+                    (f.foraPadrao ? ' · <span class="erro">' + f.foraPadrao + ' fora do padrão</span>' : '') + '</div>' : '') +
+                  (f.acima ? '<div class="sub erro"><b>' + f.acima + ' pago(s) a mais · ' + U.brl(f.valorAcima) + '</b></div>' : '') +
+                '</td>' +
                 '<td class="mono">' + U.fComp(f.comp) + '</td>' +
                 '<td class="num">' + f.total + '</td>' +
                 '<td class="num">' + f.pagos + '</td>' +
-                '<td class="num' + (f.naoPagos ? ' erro' : '') + '">' + f.naoPagos +
+                '<td class="num">' + (f.parciais || '—') + '</td>' +
+                '<td class="num' + (f.naoPagos - (f.parciais || 0) ? ' erro' : '') + '">' + (f.naoPagos - (f.parciais || 0)) +
                   (f.semPagamento ? '<div class="sub">+' + f.semPagamento + ' sem pagamento</div>' : '') + '</td>' +
                 '<td class="num">' + U.num(f.valorAberto) + '</td>' +
                 '<td class="num">' + U.num(f.valorPago) + '</td>' +
@@ -693,15 +784,17 @@ ERP.conciliacao = (function () {
     if (!grupos.length) return ERP.app.aviso('Nada de produtividade para exportar.', 'erro');
     const asp = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
     const linhas = [['Situação', 'Fechamento', 'Competência', 'Médico', 'Valor do fechamento',
-                     'Data no extrato', 'Valor pago', 'Pago em'].map(asp).join(';')];
-    const rotulo = { nao_pago: 'Não pago', identificado: 'Saiu no extrato', pago: 'Pago', sem_pagamento: 'Sem pagamento' };
+                     'Data no extrato', 'Neste extrato', 'Já pago', 'Saldo a pagar', 'Acima do saldo', 'Pago em'].map(asp).join(';')];
+    const rotulo = { acima: 'Pago a mais', nao_pago: 'Não pago', parcial: 'Pago parcial',
+      identificado_parcial: 'Saiu parcial no extrato', identificado: 'Saiu no extrato', pago: 'Pago', sem_pagamento: 'Sem pagamento' };
 
-    ['nao_pago', 'identificado', 'pago', 'sem_pagamento'].forEach(function (sit) {
+    ['acima', 'nao_pago', 'parcial', 'identificado_parcial', 'identificado', 'pago', 'sem_pagamento'].forEach(function (sit) {
       grupos.forEach(function (f) {
         f.itens.filter(function (i) { return i.situacao === sit; }).forEach(function (i) {
           linhas.push([rotulo[sit], f.titulo || f.doc || 'Fechamento', U.fComp(f.comp), i.medico,
             U.num(i.valor), i.linha ? U.fData(i.linha.data) : '',
-            i.pago ? U.num(i.valor) : (i.linha ? U.num(Math.abs(i.linha.valor)) : ''),
+            i.linha && !i.conciliada ? U.num(Math.abs(i.linha.valor)) : '',
+            U.num(i.pago_antes || 0), i.sem_pagamento ? '' : U.num(i.saldo_depois), i.excesso ? U.num(i.excesso) : '',
             i.pago_em ? U.fData(i.pago_em) : ''].map(asp).join(';'));
         });
       });
@@ -1824,12 +1917,19 @@ ERP.conciliacao = (function () {
         const f = S.gruposProdutividade(U.val('cn-banco'))
           .find(function (x) { return x.chave === this.dataset.cnProd; }.bind(this));
         if (!f) return;
-        const pares = f.itens.filter(function (i) { return i.linha; }).map(function (i) {
+        /* v232: parcial entra (baixa o que saiu, o saldo fica); pago a
+           mais fica de fora — precisa de decisão, não de baixa. */
+        const pares = f.itens.filter(function (i) {
+          return i.linha && !i.conciliada && i.situacao !== 'acima';
+        }).map(function (i) {
           return { linha: i.linha.id, alvo: { tipo: 'parcela', id: i.parcela.id } };
         });
         const r = S.conciliarLote(pares);
         render();
+        const parc = f.itens.filter(function (i) { return i.situacao === 'identificado_parcial'; }).length;
         ERP.app.aviso(r.n + ' repasse(s) conciliado(s) do fechamento' +
+          (parc ? ', ' + parc + ' parcial(is) — o saldo deles continua a pagar' : '') +
+          (f.acima ? '. ' + f.acima + ' pago(s) a mais ficaram de fora, para decidir' : '') +
           (f.faltando.length ? '. Faltam ' + f.faltando.length + ' médico(s) que ainda não saíram.' : '.'), 'ok');
       });
     });
