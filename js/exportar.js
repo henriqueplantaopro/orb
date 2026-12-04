@@ -267,6 +267,25 @@ ERP.exportar = (function () {
       });
       ws.getColumn(i + 1).width = Math.min(Math.max(maior + 3, 10), 46);
     });
+    /* SIMETRIA (v235): toda coluna de VALOR da aba com a mesma
+       largura — a da maior delas —, independentemente do conteúdo.
+       Pela medida de cada uma, "Valor pago" ficava estreita ao lado de
+       "Valor da produtividade" e a tabela parecia torta. */
+    /* A coluna A também carrega os RÓTULOS do cabeçalho e do rodapé
+       ("Valor da produtividade", "Situação dos médicos") com o valor na
+       coluna B: medida só pela tabela, ela cortava o rótulo quando a
+       primeira coluna era curta (um resumo por projeto). */
+    const rotuloA = (cabecalho || []).concat(rodape || []).reduce(function (m, r) {
+      return Array.isArray(r) && r.length > 1 && r[1] !== '' && r[1] != null ? Math.max(m, String(r[0] || '').length) : m;
+    }, 0);
+    if (rotuloA && colunas.length > 1) {
+      ws.getColumn(1).width = Math.max(ws.getColumn(1).width || 10, Math.min(rotuloA + 3, 46));
+    }
+    const deValor = colunas.map(function (c, i) { return c.tipo === 'numero' ? i + 1 : 0; }).filter(Boolean);
+    if (deValor.length > 1) {
+      const w = Math.max.apply(null, deValor.map(function (n) { return ws.getColumn(n).width || 10; }));
+      deValor.forEach(function (n) { ws.getColumn(n).width = w; });
+    }
 
     colunas.forEach(function (c, i) {
       const col = ws.getColumn(i + 1);

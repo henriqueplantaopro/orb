@@ -4002,7 +4002,11 @@ ERP.store = (function () {
       forma: d.forma || ((formaDoCredor(p.credor) || {}).nome) || '',
       forma_codigo: (formaDoCredor(p.credor) || {}).codigo || null,
       codigo_barras: p.codigo_barras || null,
-      situacao: situacao, estornado: false, usuario: usuario().nome, criado_em: new Date()
+      situacao: situacao, estornado: false, usuario: usuario().nome, criado_em: new Date(),
+      /* v235: pagamento constatado no extrato (criado pela conciliação)
+         — é o que permite TROCAR o vínculo sem estorno de diretoria:
+         o dinheiro saiu; o que muda é a qual título ele pertence. */
+      de_extrato: !!d.de_extrato
     });
     recalcular(pid);
     logar('conta_pagar', pid, situacao === 'liquidado' ? 'pagou' : 'solicitou pagamento',
@@ -14601,6 +14605,52 @@ ERP.store = (function () {
           similaridade: nb.frac, diferenca: dif
         });
       });
+
+      /* v235: UM PIX PARA DOIS (OU MAIS) REPASSES DO MESMO MÉDICO. O
+         médico que é coordenador e plantonista tem dois títulos — e
+         recebe num PIX só, com a soma. Sozinho, cada título aparecia
+         como "PAGO A MAIS"; a soma é que explica. Só produtividade, só
+         o mesmo credor, e o nome do favorecido tem de bater sem dúvida. */
+      if (!out.some(function (c) { return c.certeza; })) {
+        const alvoC = Math.round(alvo * 100);
+        const porCred = {};
+        st.parcelas.forEach(function (p) {
+          if (p.origem !== 'produtividade' || ['aberto', 'parcial', 'previsto'].indexOf(p.status) < 0) return;
+          const v = Math.round((saldoDe(p) || p.valor) * 100);
+          if (!(v > 0) || v >= alvoC) return;
+          (porCred[p.credor] = porCred[p.credor] || []).push({ p: p, v: v });
+        });
+        Object.keys(porCred).forEach(function (cr) {
+          const lista = porCred[cr].slice(0, 12);
+          if (lista.length < 2) return;
+          const nomeC = (D.credor(cr) || {}).nome || '';
+          const nbC = nomeBate(nomeC, l);
+          if (!(nbC.ok && nbC.bate >= 2 && nbC.fortes >= 1)) return;
+          const achados = [];
+          (function busca(i0, esc, soma) {
+            if (achados.length > 2) return;
+            if (esc.length >= 2 && Math.abs(soma - alvoC) <= 5) { achados.push(esc); return; }
+            if (esc.length === 4 || soma > alvoC + 5) return;
+            for (let i = i0; i < lista.length; i++) busca(i + 1, esc.concat([lista[i]]), soma + lista[i].v);
+          })(0, [], 0);
+          achados.forEach(function (g) {
+            const projs = g.map(function (x) { const c = centroDaParcela(x.p) || {}; return c.curto || c.nome || ''; });
+            const valor = Math.round(g.reduce(function (a, x) { return a + x.v; }, 0)) / 100;
+            out.push({
+              tipo: 'parcelas', ids: g.map(function (x) { return x.p.id; }), id: g[0].p.id,
+              nome: nomeC, valor: valor, data: g[0].p.venc,
+              projeto: projs.filter(function (v, i, a) { return v && a.indexOf(v) === i; }).join(' + '),
+              detalhe: g.length + ' repasses: ' + g.map(function (x) { return U.num(x.v / 100); }).join(' + '),
+              /* uma combinação só é certeza; duas que fecham, a pessoa escolhe */
+              certeza: achados.length === 1,
+              combinado: true,
+              motivo: 'um PIX para ' + g.length + ' repasses do mesmo médico (' +
+                g.map(function (x, i) { return (projs[i] ? projs[i] + ' ' : '') + U.brl(x.v / 100); }).join(' + ') + ')',
+              similaridade: nbC.frac, diferenca: 0
+            });
+          });
+        });
+      }
     } else if (l.entrada > 0) {
       /* Entrada: a lista de contas a receber é curta, e quem decide é
          só o valor — nome de cliente aqui é sinal fraco (o extrato
@@ -14709,7 +14759,10 @@ ERP.store = (function () {
     pend.forEach(function (l) {
       const regra = regraDe(l);
       const cands = candidatos(l);
-      const certo = cands.find(function (c) { return c.certeza; });
+      /* v235: linha cujo vínculo foi TROCADO não volta a casar sozinha
+         (com o mesmo título errado): vai para os possíveis, escolha
+         de quem concilia. */
+      const certo = !l.escolha_manual && cands.find(function (c) { return c.certeza; });
       if (certo) {
         concretos.push({ linha: l, alvo: certo, cands: cands, regra: regra });
       } else if (!cands.length && !regra && ehAplicacaoPeloHistorico(l)) {
@@ -14913,11 +14966,73 @@ ERP.store = (function () {
        encostou no extrato importado não aparece aqui (filtro no fim).
        O médico marcado "sem pagamento" (cancelado de propósito) entra
        também, resolvido, para o fechamento continuar fechando a conta. */
-    st.parcelas.filter(function (p) {
+    const elegiveis = st.parcelas.filter(function (p) {
       return p.origem === 'produtividade' &&
              (['cancelado', 'substituido', 'previsto'].indexOf(p.status) < 0 ||
               (p.status === 'cancelado' && p.sem_pagamento));
-    }).forEach(function (p) {
+    });
+    /* v235: QUEM FICA COM CADA PIX, em três rodadas, para o fechamento
+       inteiro e não parcela por parcela. Antes a primeira parcela do
+       médico na lista levava o PIX pelo nome — e o Vitor de R$
+       28.775,00 (plantão) caía na coordenação de R$ 12.000,00 como
+       "pago a mais", enquanto o plantão ficava "não pago".
+       1. valor exato (ou quase) e nome — o vínculo óbvio primeiro;
+       2. UM PIX para vários títulos do mesmo médico (coordenação +
+          plantão), quando a soma fecha;
+       3. só o nome, o mais perto do saldo (parcial, pago a mais). */
+    const atrib = {}, comboDe = {};
+    const simDe = function (nome, l) { return Math.max(parecido(nome, l.contraparte), parecido(nome, l.memo)); };
+    const precisa = elegiveis.filter(function (p) {
+      const semPg = p.status === 'cancelado' && !!p.sem_pagamento;
+      const saldo = semPg ? 0 : saldoDe(p);
+      const feita = jaConciliada[p.id] || null;
+      return !(p.status === 'pago' || semPg || (feita && !(saldo > 0.004)));
+    }).map(function (p) {
+      return { p: p, saldo: saldoDe(p) || p.valor, nome: (D.credor(p.credor) || {}).nome || '' };
+    });
+    precisa.forEach(function (x) {
+      const c = pend.filter(function (l) {
+        if (l.usada) return false;
+        const dif = Math.abs(Math.abs(l.valor) - x.saldo), sim = simDe(x.nome, l);
+        return (dif <= 0.05 && sim >= 0.4) || (sim >= 0.6 && dif / (x.p.valor || 1) < 0.02);
+      }).sort(function (a, b) {
+        return Math.abs(Math.abs(a.valor) - x.saldo) - Math.abs(Math.abs(b.valor) - x.saldo) ||
+          simDe(x.nome, b) - simDe(x.nome, a);
+      })[0];
+      if (c) { c.usada = true; atrib[x.p.id] = c; }
+    });
+    const porCred = {};
+    precisa.forEach(function (x) { if (!atrib[x.p.id]) (porCred[x.p.credor] = porCred[x.p.credor] || []).push(x); });
+    Object.keys(porCred).forEach(function (cr) {
+      const lista = porCred[cr].slice(0, 12);
+      if (lista.length < 2) return;
+      pend.forEach(function (l) {
+        if (l.usada || simDe(lista[0].nome, l) < 0.6) return;
+        const alvoC = Math.round(Math.abs(l.valor) * 100);
+        let achado = null;
+        (function busca(i0, esc, soma) {
+          if (achado) return;
+          if (esc.length >= 2 && Math.abs(soma - alvoC) <= 5) { achado = esc; return; }
+          if (esc.length === 4 || soma > alvoC + 5) return;
+          for (let i = i0; i < lista.length; i++) {
+            if (atrib[lista[i].p.id]) continue;
+            busca(i + 1, esc.concat([lista[i]]), soma + Math.round(lista[i].saldo * 100));
+          }
+        })(0, [], 0);
+        if (!achado) return;
+        l.usada = true;
+        const ids = achado.map(function (x) { return x.p.id; });
+        achado.forEach(function (x) { atrib[x.p.id] = l; comboDe[x.p.id] = ids; });
+      });
+    });
+    precisa.forEach(function (x) {
+      if (atrib[x.p.id]) return;
+      const c = pend.filter(function (l) { return !l.usada && simDe(x.nome, l) >= 0.6; })
+        .sort(function (a, b) { return Math.abs(Math.abs(a.valor) - x.saldo) - Math.abs(Math.abs(b.valor) - x.saldo); })[0];
+      if (c) { c.usada = true; atrib[x.p.id] = c; }
+    });
+
+    elegiveis.forEach(function (p) {
       const lt = loteDoTitulo[p.titulo_id];
       const centro = lt ? lt.centro : ((p.rateio || [])[0] || {}).centro || '';
       const k = lt ? 'lote|' + lt.id : 'sem-lote|' + centro + '|' + (p.comp || '');
@@ -14934,22 +15049,11 @@ ERP.store = (function () {
          mesmo com valor diferente do saldo: abaixo é parcial (35%, 50%
          do repasse), acima é pago a mais — os dois aparecem, com o
          valor, em vez de o médico ficar "não pago". */
-      const achou = (pago || semPg || (feita && !(saldo > 0.004))) ? null : (function () {
-        const cands = pend.filter(function (l) {
-          if (l.usada) return false;
-          const dif = Math.abs(Math.abs(l.valor) - (saldo || p.valor));
-          const sim = Math.max(parecido(nome, l.contraparte), parecido(nome, l.memo));
-          return ((dif <= 0.05 || (sim >= 0.6 && dif / (p.valor || 1) < 0.02)) && sim >= 0.4) || sim >= 0.6;
-        });
-        /* o de valor certo primeiro; depois o mais perto do saldo */
-        cands.sort(function (a, b) {
-          return Math.abs(Math.abs(a.valor) - saldo) - Math.abs(Math.abs(b.valor) - saldo);
-        });
-        return cands[0] || null;
-      })();
-      if (achou) achou.usada = true;
+      const achou = atrib[p.id] || null;
+      const combo = comboDe[p.id] || null;
       const pagoAntes = semPg ? 0 : Math.round((p.valor - saldo) * 100) / 100;
-      const noExtrato = achou ? Math.round(Math.abs(achou.valor) * 100) / 100 : 0;
+      /* no PIX combinado, a parte DESTE título é o saldo dele */
+      const noExtrato = achou ? (combo ? saldo : Math.round(Math.abs(achou.valor) * 100) / 100) : 0;
       const sitAchou = !achou ? null
         : noExtrato < saldo - 0.05 ? 'identificado_parcial'
         : noExtrato > saldo + 0.05 ? 'acima'
@@ -14965,6 +15069,8 @@ ERP.store = (function () {
         /* saldo depois de conciliar o que está no extrato agora */
         saldo_depois: achou ? Math.max(0, Math.round((saldo - noExtrato) * 100) / 100) : saldo,
         excesso: sitAchou === 'acima' ? Math.round((noExtrato - saldo) * 100) / 100 : 0,
+        /* v235: o PIX único que pagou este e outro(s) título(s) do médico */
+        combo_ids: combo, combo_total: combo && achou ? Math.round(Math.abs(achou.valor) * 100) / 100 : 0,
         /* percentual do repasse do médico que ESTA saída representa
            (ou o já pago, na parcial conciliada) */
         pct: p.valor > 0 ? Math.round((achou ? noExtrato : pagoAntes) / p.valor * 10000) / 10000 : 0,
@@ -15054,6 +15160,9 @@ ERP.store = (function () {
         ? 'Esta linha já está conciliada.'
         : 'Esta linha está como ' + l.situacao + ' — reabra antes de conciliar.' };
     }
+    /* v235: UM PIX, VÁRIOS TÍTULOS do mesmo médico (coordenação +
+       plantão): o candidato combinado vem como 'parcelas'. */
+    if (alvo.tipo === 'parcelas') return conciliarVarios(linhaId, alvo.ids || []);
 
     if (alvo.tipo === 'pagamento') {
       /* Pagamento já liquidado (baixado fora do banco, antes do
@@ -15958,6 +16067,49 @@ ERP.store = (function () {
     return { ok: true, de: atual.id, para: nova.id };
   }
 
+  /* v235: TROCAR O VÍNCULO. Conciliou no título errado (o Vitor do
+     projeto A baixado no projeto B): solta a linha e desfaz o
+     pagamento que a PRÓPRIA conciliação registrou — o dinheiro saiu
+     do banco, só estava no título errado. A linha volta para os
+     pendentes para ser vinculada ao certo. Pagamento que não nasceu
+     da conciliação (baixa manual, remessa) não é tocado: aí o caminho
+     é o estorno, com a diretoria. */
+  function pagamentoDaConciliacao(pg) {
+    return !!pg && (pg.de_extrato || /^Conciliação bancária/.test(pg.obs || ''));
+  }
+  function trocarVinculo(linhaId, motivo) {
+    if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
+    motivo = String(motivo || '').trim();
+    if (!motivo) return { erro: 'Diga por que está trocando — ex.: era do outro projeto do médico.' };
+    const l = st.linhas.find(function (x) { return x.id === linhaId; });
+    if (!l) return { erro: 'Lançamento não encontrado.' };
+    if (l.situacao !== 'conciliado') return { erro: 'Esta linha não está conciliada.' };
+    if (['parcela', 'parcelas'].indexOf(l.alvo_tipo) < 0) {
+      return { erro: 'Trocar vínculo vale para linha conciliada com título. Use "Desfazer" nesta.' };
+    }
+    const meus = st.pagamentos.filter(function (pg) { return linhaExplicaPagamento(l, pg); });
+    const deFora = meus.filter(function (pg) { return !pagamentoDaConciliacao(pg); });
+    if (deFora.length) {
+      return { erro: 'O pagamento ligado a esta linha não foi registrado pela conciliação (baixa manual ou ' +
+        'remessa). Para mudar, estorne o pagamento — a linha é liberada junto.' };
+    }
+    const antes = { tipo: l.alvo_tipo, ids: [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean) };
+    meus.forEach(function (pg) {
+      pg.estornado = true;
+      pg.motivo_estorno = 'vínculo trocado na conciliação: ' + motivo;
+      pg.estornado_por = (usuario() || {}).nome || '';
+      pg.estornado_em = new Date();
+    });
+    mudouPagamentos();
+    meus.forEach(function (pg) { recalcular(pg.parcela_id); });
+    l.situacao = 'pendente'; l.alvo_tipo = null; l.alvo_id = null; l.alvo_ids = null;
+    l.pagamento_id = null; l.pagamentos_ids = null;
+    l.observacao = ((l.observacao || '') + ' · vínculo trocado: ' + motivo).trim();
+    l.escolha_manual = true;
+    logar('extrato', l.id, 'trocou o vínculo', U.brl(l.valor) + ' — ' + motivo +
+      ' (era ' + antes.tipo + ' ' + antes.ids.join(', ') + ')');
+    return { ok: true, linha: l, desfeitos: meus.length };
+  }
   function desconciliar(linhaId, motivo) {
     if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
     if (!motivo) return { erro: 'Diga por que está desfazendo a conciliação.' };
@@ -23838,7 +23990,7 @@ ERP.store = (function () {
   return {
     valeBaixado, baixarVale, reativarVale,
     st, init, usuario, setUsuario, pode, acesso, acessoDoPerfil, podeMover, veFinanceiro,
-    matrizAcesso: matriz, salvarMatrizAcesso, visivel, ehFeriado, quintoDiaUtil, conciliarVarios, gruposQueFecham, descricaoVisivel, nomeCredorVisivel, obsVisivel, tituloSigiloso,
+    matrizAcesso: matriz, salvarMatrizAcesso, visivel, ehFeriado, quintoDiaUtil, conciliarVarios, gruposQueFecham, trocarVinculo, descricaoVisivel, nomeCredorVisivel, obsVisivel, tituloSigiloso,
     /* Cadastros são gravados direto pela tela (não passam por uma
        função de domínio). Enquanto for assim, ao menos deixam rastro. */
     logarCadastro: logar,
