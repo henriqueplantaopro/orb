@@ -4207,7 +4207,13 @@ ERP.faturamento = (function () {
         vencimento: previsaoDe(centro, compDe(n), n.tomador.documento),
         valor_bruto: n.valor,
         valor_retido: ret.total, retencoes: ret.retencoes, retencao_origem: ret.origem,
-        glosa_prevista: 0, discriminacao: n.discriminacao
+        glosa_prevista: 0, discriminacao: n.discriminacao,
+        /* v236: NOTA JÁ EMITIDA NO PORTAL é fato — entra no contas a
+           receber mesmo sem produtividade, sem previsão ou com a esteira
+           parada (nota antiga não vai ter fechamento). A trava da
+           esteira segura a EMISSÃO de nota nova, não o registro da que
+           já existe. */
+        forcar_sem_liberacao: true
       });
       if (r.ok) { feitas++; aConferir += (r.aConferir || 0); }
       else erros.push('NF ' + n.numero + ': ' + r.erro);
