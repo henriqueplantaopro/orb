@@ -19376,7 +19376,12 @@ ERP.store = (function () {
     /* Cada projeto do grupo precisa estar liberado: a nota é uma só,
        mas a autorização do órgão é por medição de cada especialidade. */
     const travados = base.itens.filter(function (i) {
-      return i.previsao && !i.previsao.liberado_em;
+      /* v240: projeto do grupo SEM VALOR na previsão (o grupo de valor
+         global, como o mutirão PATE: o valor mora no principal e os
+         outros ficam em zero) não tem o que liberar — a própria
+         esteira só leva a liberação a quem tem valor (`noGrupo`). Ele
+         travava a nota única para sempre. */
+      return i.previsao && !i.previsao.liberado_em && (i.previsao.faturamento || 0) > 0;
     });
     if (travados.length && !d.forcar_sem_liberacao) {
       return { erro: travados.length + ' de ' + base.projetos + ' projeto(s) do grupo ainda não foram ' +
