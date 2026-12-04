@@ -471,6 +471,13 @@ ERP.conciliacao = (function () {
       if (!f) { soltos.push(i); return; }
       (gruposConc[f.chave] = gruposConc[f.chave] || { f: f, itens: [] }).itens.push(i);
     });
+    /* v231: dentro do grupo, médicos em ordem alfabética — a mesma do
+       relatório da produtividade, para conferir linha a linha. */
+    Object.keys(gruposConc).forEach(function (k) {
+      gruposConc[k].itens.sort(function (a, b) {
+        return String((a.alvo || {}).nome || '').localeCompare(String((b.alvo || {}).nome || ''), 'pt-BR', { sensitivity: 'base' });
+      });
+    });
     const chaves = Object.keys(gruposConc).sort(function (a, b) {
       const x = gruposConc[a].f, y = gruposConc[b].f;
       return x.projeto.localeCompare(y.projeto, 'pt-BR') || String(x.comp).localeCompare(String(y.comp));

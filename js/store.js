@@ -14877,10 +14877,13 @@ ERP.store = (function () {
       const pagos = f.itens.filter(function (i) { return i.pago; });
       const semPagamento = f.itens.filter(function (i) { return i.situacao === 'sem_pagamento'; });
       const naoPagos = f.itens.filter(function (i) { return !i.pago && i.situacao !== 'sem_pagamento'; });
-      // não pago primeiro, depois o que saiu no extrato, e o pago no fim
+      /* v231: ORDEM ALFABÉTICA. Antes: não pago, saiu no extrato, pago,
+         e só então o nome. Quem concilia confere contra o relatório da
+         produtividade, que vem em ordem alfabética — a situação já
+         está no selo de cada linha e nos contadores do bloco. */
       f.itens.sort(function (a, b) {
-        return (ORDEM_PROD[a.situacao] || 0) - (ORDEM_PROD[b.situacao] || 0) ||
-               String(a.medico).localeCompare(String(b.medico), 'pt-BR');
+        return String(a.medico).localeCompare(String(b.medico), 'pt-BR', { sensitivity: 'base' }) ||
+               (ORDEM_PROD[a.situacao] || 0) - (ORDEM_PROD[b.situacao] || 0);
       });
       const soma = arr => Math.round(arr.reduce(function (s2, i) { return s2 + i.valor; }, 0) * 100) / 100;
       return {
