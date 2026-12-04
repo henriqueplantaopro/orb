@@ -213,7 +213,12 @@ ERP.dadosRemoto = (function () {
     }
     recarregando = true;
     try {
-      const r = await carregar(undefined, apenas || null);
+      const r = await carregar(undefined, apenas || null, { recarga: true });
+      if (r && r.adiado) {
+        /* apareceu alteração durante a busca: tenta de novo depois */
+        recarregando = false;
+        return maisTarde('alteração feita durante a recarga');
+      }
       if (!r.erro && !silencioso && ERP.app && ERP.app.aviso) {
         ERP.app.aviso('Dados atualizados.', 'ok');
       }
@@ -318,7 +323,7 @@ ERP.dadosRemoto = (function () {
      sabe o perfil; basta dizer. */
   /* `apenas`: { nome_da_tabela: true } — só essas são relidas (recarga
      por aviso de tempo real). Sem ele, a carga é completa. */
-  async function carregar(perfilDeQuemEntrou, apenas) {
+  async function carregar(perfilDeQuemEntrou, apenas, opcoes) {
     const c = ERP.auth && ERP.auth.cliente && ERP.auth.cliente();
     if (!c) return { erro: 'Sem conexão com o banco.' };
     const D = ERP.dados;
@@ -398,6 +403,32 @@ ERP.dadosRemoto = (function () {
           return { data: null, error: { message: e.message } };
         });
     }));
+
+    /* v245: O QUE FOI CRIADO DURANTE A BUSCA TAMBÉM SOBREVIVE.
+
+       A lista do que segurar era montada ANTES de ir ao banco. Entre
+       a ida e a volta (um a três segundos), o "Gerar" da produtividade
+       criou três médicos novos; a resposta chegou, a lista de médicos
+       foi trocada pela do banco, e os três sumiram da memória — os
+       títulos continuaram apontando para eles. A gravação seguinte não
+       enviou os médicos (não existiam mais) e o banco recusou os
+       títulos: "titulos_credor_fkey".
+
+       Na RECARGA, se apareceu alteração ainda não gravada enquanto se
+       buscava, nada é trocado: a recarga desiste e tenta de novo
+       depois que a gravação passar. E o que segurar é reconferido
+       agora, na hora da troca. */
+    if (opcoes && opcoes.recarga && ERP.persistencia &&
+        ((ERP.persistencia.gravando && ERP.persistencia.gravando()) ||
+         (ERP.persistencia.alteracaoNaoGravada && ERP.persistencia.alteracaoNaoGravada()))) {
+      return { adiado: true };
+    }
+    if (ERP.persistencia && ERP.persistencia.aindaNaoGravados) {
+      MAPA.forEach(function (item) {
+        const pendentes = ERP.persistencia.aindaNaoGravados(item.destino);
+        if (pendentes.length) segurar[item.destino] = pendentes;
+      });
+    }
 
     for (let i = 0; i < mapaAgora.length; i++) {
       const item = mapaAgora[i];

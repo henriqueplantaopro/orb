@@ -4569,7 +4569,15 @@ ERP.produtividade = (function () {
       if (!c.crm && (l.crm || pg.crm)) { c.crm = l.crm || pg.crm; mudou.push('CRM'); }
       if (!c.razao_social && pg.razao_social) { c.razao_social = pg.razao_social; mudou.push('razão social'); }
       if (!c.forma_pagamento && pg.pix) { c.forma_pagamento = 'pix'; mudou.push('forma de pagamento'); }
-      if (c.tipo !== 'medico') c.tipo = 'medico';
+      /* v245: NÃO troca o tipo de um cadastro que não é de médico
+         (funcionário, fornecedor). Trocar era alterar cadastro alheio —
+         o banco recusa isso ao perfil da produtividade, e a recusa
+         derrubava a gravação dos médicos. Fica como está e avisa. */
+      if (!c.tipo) c.tipo = 'medico';
+      else if (c.tipo !== 'medico') {
+        divergencias.push({ medico: c.nome, campo: 'tipo do cadastro',
+          cadastro: 'cadastrado como ' + c.tipo, arquivo: 'na planilha de produtividade' });
+      }
       if (mudou.length) atualizados++;
       return aplicarDigitado(c.id);
     }
