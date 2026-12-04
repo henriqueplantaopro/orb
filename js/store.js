@@ -19375,6 +19375,15 @@ ERP.store = (function () {
     }
     /* Cada projeto do grupo precisa estar liberado: a nota é uma só,
        mas a autorização do órgão é por medição de cada especialidade. */
+    const global = grupoValorGlobal(d.grupo);
+    const principalG = global ? principalDoGrupo(d.grupo) : null;
+    if (global && !d.forcar_sem_liberacao) {
+      const pvP = principalG ? previsaoDe(principalG, d.competencia) : null;
+      if (!pvP || !pvP.liberado_em) {
+        return { erro: 'O valor global do grupo ' + d.grupo + ' ainda não foi liberado para faturar em ' +
+          U.fComp(d.competencia) + '. Veja a esteira.' };
+      }
+    }
     const travados = base.itens.filter(function (i) {
       /* v240: projeto do grupo SEM VALOR na previsão (o grupo de valor
          global, como o mutirão PATE: o valor mora no principal e os
@@ -19382,6 +19391,12 @@ ERP.store = (function () {
          esteira só leva a liberação a quem tem valor (`noGrupo`). Ele
          travava a nota única para sempre. */
       return i.previsao && !i.previsao.liberado_em && (i.previsao.faturamento || 0) > 0;
+    }).filter(function (i) {
+      /* v241: GRUPO DE VALOR GLOBAL — o valor é do conjunto, informado
+         uma vez ao mandar para o faturamento. Nenhum projeto precisa
+         de valor próprio; o que se confere é a liberação do VALOR
+         GLOBAL, que mora no principal. */
+      return !global || i.centro === principalG;
     });
     if (travados.length && !d.forcar_sem_liberacao) {
       return { erro: travados.length + ' de ' + base.projetos + ' projeto(s) do grupo ainda não foram ' +
