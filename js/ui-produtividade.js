@@ -754,7 +754,7 @@ ERP.produtividade = (function () {
     laudo: { sing: 'laudo', plur: 'laudos', Plur: 'Laudos', colA: 'Projeto', colB: 'Prioridade' },
     atendimento: { sing: 'item', plur: 'itens', Plur: 'Itens', colA: 'Projeto', colB: 'Composição' }
   };
-  const UNIDADE_DO_FORMATO = { procedimentos: 'procedimento', laudos: 'laudo', repasse: 'atendimento' };
+  const UNIDADE_DO_FORMATO = { procedimentos: 'procedimento', laudos: 'laudo', repasse: 'atendimento', equipe: 'plantao' };
   const vocDoArquivo = function (L) { return VOC[UNIDADE_DO_FORMATO[(L || {}).formato] || 'plantao']; };
   const unidadeDa = function (p) {
     const it = (p && p.itens) || [];
@@ -2214,7 +2214,183 @@ ERP.produtividade = (function () {
     };
   }
 
+  /* ── FORMATO "EQUIPE" (v230): lista de plantões por profissional ──
+
+     Equipe multidisciplinar do PATE (enfermagem, instrumentação,
+     administrativo): não tem escala com Setor/Entrada/Saída. A aba de
+     produtividade traz UMA LINHA POR PROFISSIONAL — cargo, CPF, a
+     quantidade de plantões (coluna H), valor unitário, adicionais,
+     saldo do mês anterior e o total a pagar. A aba FINANCEIRO traz
+     Nome, Pix e o valor a pagar (coluna C), que é o que vai para o
+     pagamento. As duas se conferem, como nos outros formatos.
+
+     Reconhecido pelo cabeçalho, não pela posição: "Profissional" e
+     uma coluna "Plantões …" numa aba; "Nome", "Pix" e um valor a
+     pagar na outra. Se o cabeçalho mudar de nome, valem as colunas H
+     (plantões) e C (valor) que a planilha usa hoje. */
+  const cabEquipe = function (linha) {
+    const c = (linha || []).map(semAc);
+    return c.indexOf('profissional') > -1 && c.some(function (x) { return /^plantoes\b/.test(x); }) &&
+      c.indexOf('setor') < 0 && c.indexOf('entrada') < 0;
+  };
+  const cabFinEquipe = function (linha) {
+    const c = (linha || []).map(semAc);
+    return c.indexOf('nome') > -1 && c.some(function (x) { return /^(chave )?pix$/.test(x); }) &&
+      c.some(function (x) { return /a pagar|^valor$|^valor total/.test(x); });
+  };
+  function ehEquipe(wb) {
+    const tem = function (f) {
+      return wb.SheetNames.some(function (n) { return linhasDe(wb, n).slice(0, 12).some(f); });
+    };
+    return tem(cabEquipe) && tem(cabFinEquipe);
+  }
+  /* "CPF/Telefone | Banco: Nubank" → o tipo da chave. Número de 11
+     dígitos declarado "CPF/Telefone" é desempatado pelo CPF da pessoa:
+     igual ao CPF, é CPF; diferente, é o celular. */
+  function tipoPixEquipe(declarado, pix, cpf) {
+    const d = semAc(String(declarado || '').split('|')[0]);
+    const so = String(pix || '').replace(/\D/g, '');
+    if (/mail/.test(d)) return 'email';
+    if (/aleat/.test(d)) return 'aleatoria';
+    if (/cnpj/.test(d)) return 'cnpj';
+    const fala = { cpf: /cpf/.test(d), tel: /telefone|celu/.test(d) };
+    if (fala.cpf && fala.tel) return so && so === String(cpf || '').replace(/\D/g, '') ? 'cpf' : 'telefone';
+    if (fala.tel) return 'telefone';
+    if (fala.cpf) return 'cpf';
+    return '';
+  }
+  function lerEquipe(wb, arquivo) {
+    const abaProd = wb.SheetNames.find(function (n) { return linhasDe(wb, n).slice(0, 12).some(cabEquipe); });
+    const abaFin = wb.SheetNames.find(function (n) { return linhasDe(wb, n).slice(0, 12).some(cabFinEquipe); });
+    const limpo = function (v) { return txt(v).replace(/\s+/g, ' ').trim(); };
+    const notas = [];
+
+    /* ── PRODUTIVIDADE ── */
+    const l = linhasDe(wb, abaProd);
+    const iCab = l.findIndex(cabEquipe);
+    const cab = l[iCab].map(semAc);
+    const acha = function (re, padrao) {
+      const i = cab.findIndex(function (x) { return re.test(x); });
+      return i > -1 ? i : (padrao === undefined ? -1 : padrao);
+    };
+    const c = {
+      nome: cab.indexOf('profissional'), cargo: acha(/^cargo$|^funcao$/), cpf: acha(/^cpf$/),
+      qtd: acha(/^plantoes\b/, 7), unit: acha(/^valor unitario/), adic: acha(/^adicionais|^diferenca/),
+      prod: acha(/^producao/), saldo: acha(/^saldo .*anterior|^saldo (jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)/),
+      total: acha(/^total a pagar/), pix: acha(/chave pix/), tipo: acha(/^tipo/)
+    };
+    /* Título "PATE | EQUIPE MULTIDISCIPLINAR | OUTUBRO 2026": projeto,
+       equipe e mês. Sem título, o nome do arquivo diz o mês. */
+    let titulo = '';
+    for (let i = 0; i < iCab && !titulo; i++) titulo = limpo((l[i] || []).find(function (v) { return limpo(v); }) || '');
+    const partes = titulo.split('|').map(function (x) { return x.trim(); }).filter(Boolean);
+    const competencia = competenciaDoNome(titulo) || competenciaDoNome(arquivo);
+    const projeto = partes.length > 1 ? partes[0] : String(arquivo || '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ').trim();
+    const equipe = partes.length > 2 ? partes[1] : '';
+
+    const grupos = {}, medicos = {}, daProd = {};
+    let totalArquivo = 0, qtdLida = 0;
+    const semProducao = [];
+    const add = function (nome, tipo, q, v) {
+      const k = nome + '||' + tipo;
+      const g = grupos[k] = grupos[k] || { medico: nome, crm: '', setor: equipe || projeto, tipo: tipo,
+        linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: false, coordenacao_sugerida: false };
+      g.linhas_origem += q; g.plantoes += q;
+      g.valor = Math.round((g.valor + v) * 100) / 100;
+    };
+    for (let i = iCab + 1; i < l.length; i++) {
+      const r = l[i] || [];
+      const nome = limpo(r[c.nome]);
+      if (!nome) continue;
+      if (/^total/i.test(semAcento(nome))) { totalArquivo = valorNum(r[c.total]) || totalArquivo; break; }
+      const q = valorNum(r[c.qtd]);
+      const unit = c.unit > -1 ? valorNum(r[c.unit]) : 0;
+      const adic = c.adic > -1 ? valorNum(r[c.adic]) : 0;
+      const prod = c.prod > -1 ? valorNum(r[c.prod]) : Math.round((q * unit + adic) * 100) / 100;
+      const saldo = c.saldo > -1 ? valorNum(r[c.saldo]) : 0;
+      const total = c.total > -1 && txt(r[c.total]) !== '' ? valorNum(r[c.total]) : Math.round((prod + saldo) * 100) / 100;
+      daProd[chaveNome(nome)] = { cpf: c.cpf > -1 ? limpo(r[c.cpf]) : '', pix: c.pix > -1 ? limpo(r[c.pix]) : '',
+        tipo: c.tipo > -1 ? limpo(r[c.tipo]) : '', total: total };
+      if (!(total > 0.004)) { semProducao.push(nome); continue; }
+      const cargo = c.cargo > -1 ? limpo(r[c.cargo]) : '';
+      const md = medicos[chaveNome(nome)] = medicos[chaveNome(nome)] || { nome: nome, crm: '', total: 0, plantoes: 0 };
+      md.total = Math.round((md.total + total) * 100) / 100;
+      md.plantoes += q;
+      qtdLida += q;
+      const base = Math.round((prod - adic) * 100) / 100;
+      if (q || base) add(nome, 'Plantões' + (cargo ? ' · ' + cargo : ''), q, base);
+      if (Math.abs(adic) > 0.004) add(nome, 'Adicionais / diferença', 0, adic);
+      if (Math.abs(saldo) > 0.004) add(nome, 'Saldo do mês anterior', 0, saldo);
+      const dif = Math.round((total - prod - saldo) * 100) / 100;
+      if (Math.abs(dif) > 0.004) {
+        add(nome, 'Ajuste', 0, dif);
+        notas.push(nome + ': plantões, adicionais e saldo somam ' + U.brl(prod + saldo) + ' e o total a pagar é ' +
+          U.brl(total) + ' — a diferença entrou como Ajuste.');
+      }
+      if (q && unit && Math.abs(q * unit + adic - prod) > 0.01) {
+        notas.push(nome + ': ' + q + ' plantão(ões) × ' + U.brl(unit) + ' + adicionais não dá a produção de ' + U.brl(prod) + ' — confira.');
+      }
+    }
+    if (semProducao.length) {
+      notas.push(semProducao.length + ' profissional(is) sem valor a pagar no mês ficaram de fora: ' + semProducao.join(', ') + '.');
+    }
+    aplicarClasse(grupos, medicos);
+
+    /* ── FINANCEIRO ── */
+    const pagto = {};
+    const f = linhasDe(wb, abaFin);
+    const iF = f.findIndex(cabFinEquipe);
+    const cf = f[iF].map(semAc);
+    const mF = {
+      nome: cf.indexOf('nome'),
+      pix: cf.findIndex(function (x) { return /^(chave )?pix$/.test(x); }),
+      valor: (function () { const i = cf.findIndex(function (x) { return /a pagar|^valor$|^valor total/.test(x); }); return i > -1 ? i : 2; })()
+    };
+    for (let i = iF + 1; i < f.length; i++) {
+      const r = f[i] || [];
+      const nome = limpo(r[mF.nome]);
+      if (!nome || /^total/i.test(semAcento(nome))) continue;
+      const dp = daProd[chaveNome(nome)] || {};
+      const cpf = dp.cpf && /\d/.test(dp.cpf) ? dp.cpf : '';
+      /* A chave como foi digitada na planilha vem com sobras: o banco
+         colado depois ("…@yahoo.com.br - Itaú"), espaço no meio do
+         celular, CPF que perdeu o zero da frente no Excel. Limpa o que
+         é claro e avisa o que não dá para adivinhar. */
+      let pix = (limpo(r[mF.pix]) || dp.pix || '').replace(/\s+-\s+.*$/, '').trim();
+      const tipoDecl = semAc(String(dp.tipo || '').split('|')[0]);
+      if (/telefone|celu/.test(tipoDecl) && /^[\d\s()+-]+$/.test(pix)) pix = pix.replace(/[\s()-]/g, '');
+      if (/cpf/.test(tipoDecl) && !/telefone|celu/.test(tipoDecl) && /^\d{9,10}$/.test(pix)) pix = pix.padStart(11, '0');
+      if (/aleat/.test(tipoDecl) && pix && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pix)) {
+        notas.push(nome + ': a chave aleatória "' + pix + '" está fora do formato (8-4-4-4-12 letras a-f e números) — confira antes de pagar.');
+      }
+      if (/@(gamil|gmial|gmai|hotmal|hotmial|outlok)\./i.test(pix)) {
+        notas.push(nome + ': a chave de e-mail "' + pix + '" parece ter erro de digitação no domínio — confira antes de pagar.');
+      }
+      const valor = valorNum(r[mF.valor]);
+      if (!daProd[chaveNome(nome)]) notas.push(nome + ': está no Financeiro e não na aba de produtividade.');
+      if (!cpf) notas.push(nome + ': sem CPF no arquivo — o cadastro é criado assim e o CPF entra depois.');
+      const ja = pagto[chaveNome(nome)];
+      if (ja) { ja.valor = Math.round((ja.valor + valor) * 100) / 100; continue; }
+      pagto[chaveNome(nome)] = { observacao: dp.tipo || '', regime: S.regimeDeTexto(''), razao_social: '', crm: '',
+        documento: cpf, tipo_chave: tipoPixEquipe(dp.tipo, pix, cpf), pix: pix, valor: valor };
+    }
+
+    const linhas = Object.keys(grupos).map(function (k) { return grupos[k]; })
+      .sort(function (a, b) { return a.medico.localeCompare(b.medico) || a.tipo.localeCompare(b.tipo); });
+    const soma = Math.round(linhas.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+    const somaFin = Math.round(Object.keys(pagto).reduce(function (t, k) { return t + pagto[k].valor; }, 0) * 100) / 100;
+    return {
+      formato: 'equipe', titulo_unico: true, arquivo: arquivo, projeto: projeto, especialidade: equipe,
+      ref_projeto: projeto, unidade: projeto, periodo: competencia ? U.fComp(competencia) : '', competencia: competencia,
+      linhas: linhas, medicos: medicos, pagto: pagto, abasPlantoes: [abaProd],
+      periodo_ausente: !competencia,
+      soma: soma, somaFin: somaFin, totalArquivo: totalArquivo,
+      conferencias: [], qtd_procedimentos: qtdLida, fora_do_mes: 0, notas: notas
+    };
+  }
+
   function ler(wb, arquivo) {
+    if (ehEquipe(wb)) return lerEquipe(wb, arquivo);
     if (ehRepasse(wb)) return lerRepasse(wb, arquivo);
     if (ehLaudos(wb)) return lerLaudos(wb, arquivo);
     if (ehProcedimentos(wb)) return lerProcedimentos(wb, arquivo);
@@ -3690,7 +3866,7 @@ ERP.produtividade = (function () {
         descricao: m.classe === 'coordenacao'
           ? 'Coordenação médica ' + U.fComp(comp)
           : UNIDADE_DO_FORMATO[L.formato]
-            ? 'Produtividade médica ' + U.fComp(comp) + ' — ' + m.plantoes + ' ' +
+            ? (L.formato === 'equipe' ? 'Produtividade da equipe ' : 'Produtividade médica ') + U.fComp(comp) + ' — ' + m.plantoes + ' ' +
               (m.plantoes > 1 ? vocDoArquivo(L).plur : vocDoArquivo(L).sing) +
               (L.especialidade ? ' · ' + L.especialidade : '')
             : 'Produtividade médica ' + U.fComp(comp) + ' — ' + m.plantoes +
