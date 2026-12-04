@@ -242,6 +242,16 @@ ERP.app = (function () {
       }, 40);
       return;
     }
+    /* v239: pago a mais de produtividade — o painel mora na aba
+       Produtividade da conciliação */
+    if (destino === 'pago_a_mais') {
+      abrirAba('conciliacao');
+      setTimeout(function () {
+        const b = document.querySelector('#cn-nav button[data-cn="produtividade"]');
+        if (b) b.click();
+      }, 40);
+      return;
+    }
     if (destino === 'pago_sem_nf' || destino === 'aprovacoes') abrirArea('pagar');
     if (destino === 'pago_sem_nf') {
       const aba = document.querySelector('[data-aba="anexos"]');

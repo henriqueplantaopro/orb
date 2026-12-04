@@ -4295,6 +4295,8 @@ ERP.store = (function () {
           (ids.indexOf(x.parcela_id) >= 0 || ids.indexOf(x.id) >= 0);
       });
       if (aindaVivo) return;
+      soltarPagoAMaisDaLinha(l, true);   // v239: a pendência do excesso cai junto
+      l.excesso = null;
       l.situacao = 'pendente'; l.alvo_tipo = null; l.alvo_id = null; l.alvo_ids = null;
       l.pagamento_id = null; l.pagamentos_ids = null;
       l.observacao = ((l.observacao || '') + ' · reaberta pelo estorno de ' + U.fData(U.hoje())).trim();
@@ -4403,6 +4405,10 @@ ERP.store = (function () {
     Object.keys(l).forEach(function (k) { if (l[k] === undefined) delete l[k]; });
     st.lotesProdutividade.push(l);
     logar('produtividade', l.id, 'lançou lote', l.arquivo + ' · ' + l.medicos + ' médico(s) · ' + U.brl(l.valor));
+    /* v239: quem recebeu a mais e ficou para "abater na próxima" já
+       entra nesta com o saldo menor */
+    const abat = aplicarAbatimentos(l.titulo_ids);
+    if (abat.length) l.abatimentos_aplicados = abat.length;
     return l;
   }
 
@@ -14652,6 +14658,22 @@ ERP.store = (function () {
         });
       }
     } else if (l.entrada > 0) {
+      /* v239: DEVOLUÇÃO de pago a mais — o médico devolvendo o excesso.
+         Só pendências em aberto; nome do médico no histórico e valor
+         até o que falta devolver. */
+      pagosAMais({ abertos: true }).forEach(function (x) {
+        if (!(alvo <= x.resta + 0.05)) return;
+        const nbD = nomeBate(x.medico, l);
+        if (!(nbD.ok && nbD.bate >= 2)) return;
+        const exato = Math.abs(alvo - x.resta) <= 0.05;
+        out.push({ tipo: 'devolucao', id: x.id, nome: x.medico, valor: x.resta, data: x.data,
+          projeto: x.projeto, codigo_hospital: '',
+          detalhe: 'devolução de pago a mais · falta ' + U.brl(x.resta),
+          certeza: exato && x.status === 'devolucao' && nbD.fortes >= 1,
+          motivo: 'devolução do pago a mais de ' + U.fData(x.data) + ' (' + x.projeto + ')' +
+            (exato ? ' — valor exato' : ' — devolução parcial'),
+          similaridade: nbD.frac, diferenca: Math.round((alvo - x.resta) * 100) / 100 });
+      });
       /* Entrada: a lista de contas a receber é curta, e quem decide é
          só o valor — nome de cliente aqui é sinal fraco (o extrato
          quase nunca traz o nome de quem pagou de um jeito parecido com
@@ -15069,6 +15091,9 @@ ERP.store = (function () {
         /* saldo depois de conciliar o que está no extrato agora */
         saldo_depois: achou ? Math.max(0, Math.round((saldo - noExtrato) * 100) / 100) : saldo,
         excesso: sitAchou === 'acima' ? Math.round((noExtrato - saldo) * 100) / 100 : 0,
+        /* v239: pago a mais já registrado nesta parcela (pendência) */
+        pago_a_mais: (p.pagos_a_mais || []).map(function (e) {
+          return { id: e.id, valor: e.valor, resta: restantePagoAMais(e), status: restantePagoAMais(e) <= 0.004 ? 'resolvido' : e.status }; }),
         /* v235: o PIX único que pagou este e outro(s) título(s) do médico */
         combo_ids: combo, combo_total: combo && achou ? Math.round(Math.abs(achou.valor) * 100) / 100 : 0,
         /* percentual do repasse do médico que ESTA saída representa
@@ -15242,6 +15267,32 @@ ERP.store = (function () {
       if (principal <= 0) return { erro: 'Juros e multa (' + U.brl(juros + multa) + ') não podem ser o valor pago inteiro.' };
       if (p.status !== 'previsto') {
         const saldo = Math.round(saldoDe(p) * 100) / 100;
+        if (principal > saldo + 0.004 && p.origem === 'produtividade' && !comEncargos && alvo.registrar_pago_a_mais) {
+          /* v239: O PAGO A MAIS É REGISTRADO, NÃO RECUSADO. O dinheiro
+             saiu: o repasse do médico é baixado pelo saldo, e o que
+             passou vira PENDÊNCIA de tratamento — aguardar devolução ou
+             abater na próxima produtividade. */
+          const exc = Math.round((principal - saldo) * 100) / 100;
+          const rp = registrarPagamento(alvo.id, {
+            data: l.data, valor: saldo, banco: l.banco, situacao: 'liquidado',
+            forma: l.meio || 'Identificado no extrato', doc: l.documento,
+            obs: 'Conciliação bancária · ' + l.memo + ' · pago a mais ' + U.brl(exc),
+            confirmar_cruzamento: true, origem_cruzamento: 'extrato', de_extrato: true
+          });
+          if (rp.erro) return rp;
+          p.pagos_a_mais = (p.pagos_a_mais || []).concat([{
+            id: novoId('pam'), valor: exc, linha: l.id, data: l.data, banco: l.banco,
+            status: 'pendente', devolvido: 0, devolucoes: [],
+            criado_em: new Date().toISOString(), criado_por: (usuario() || {}).nome || ''
+          }]);
+          l.pagamento_id = rp.id || null;
+          l.excesso = exc;
+          logar('conta_pagar', p.id, 'pago a mais registrado', U.brl(exc) + ' acima do saldo · ' + U.fData(l.data));
+          l.situacao = 'conciliado'; l.alvo_tipo = 'parcela'; l.alvo_id = p.id;
+          l.conciliado_em = new Date(); l.conciliado_por = usuario().nome;
+          logar('extrato', l.id, 'conciliou com pago a mais', U.brl(total) + ' · excesso ' + U.brl(exc));
+          return { ok: true, pago_a_mais: exc };
+        }
         if (principal > saldo + 0.004 && p.origem === 'produtividade' && !comEncargos) {
           /* v232: repasse de médico não tem juros nem multa. Extrato
              acima do saldo é PAGO A MAIS — erro de pagamento a tratar,
@@ -15251,7 +15302,7 @@ ERP.store = (function () {
           return { erro: 'Pago a mais para ' + (((D.credor(p.credor) || {}).nome) || 'este médico') + ': o extrato (' +
               U.brl(total) + ') passa do saldo a pagar (' + U.brl(saldo) + ') em ' + U.brl(dif) + '. Não concilio sozinho — ' +
               'o excesso precisa de tratamento (descontar no próximo repasse ou pedir a devolução).',
-            pago_a_mais_produtividade: true, diferenca: dif, saldo: saldo, total: total };
+            pago_a_mais_produtividade: true, parcela: p.id, diferenca: dif, saldo: saldo, total: total };
         }
         if (principal > saldo + 0.004) {
           const dif = Math.round((principal - saldo) * 100) / 100;
@@ -15284,6 +15335,22 @@ ERP.store = (function () {
       });
       if (r.erro) return r;
       l.pagamento_id = r.id || null;
+    } else if (alvo.tipo === 'devolucao') {
+      /* v239: o médico DEVOLVEU o que recebeu a mais */
+      const ach = pagoAMaisPorId(alvo.id);
+      if (!ach) return { erro: 'Pendência de pago a mais não encontrada.' };
+      if (!(l.entrada > 0)) return { erro: 'Devolução é uma ENTRADA no extrato.' };
+      const v = Math.round(Math.abs(l.valor) * 100) / 100;
+      const resta = restantePagoAMais(ach.e);
+      if (v > resta + 0.05) return { erro: 'A entrada (' + U.brl(v) + ') passa do que falta devolver (' + U.brl(resta) + ').' };
+      ach.e.devolucoes = (ach.e.devolucoes || []).concat([{ linha: l.id, data: l.data, valor: v }]);
+      ach.e.devolvido = Math.round(((ach.e.devolvido || 0) + v) * 100) / 100;
+      if (restantePagoAMais(ach.e) <= 0.004) { ach.e.status = 'resolvido'; ach.e.resolvido_em = new Date().toISOString(); }
+      logar('conta_pagar', ach.p.id, 'devolução do pago a mais', U.brl(v) + ' · ' + U.fData(l.data));
+      l.situacao = 'conciliado'; l.alvo_tipo = 'devolucao'; l.alvo_id = ach.e.id;
+      l.conciliado_em = new Date(); l.conciliado_por = usuario().nome;
+      logar('extrato', l.id, 'conciliou devolução de pago a mais', U.brl(v));
+      return { ok: true };
     } else if (alvo.tipo === 'receber') {
       /* A conta do extrato é a conta do crédito: é a única hora em que
          o sistema sabe com certeza onde o dinheiro entrou. */
@@ -16067,6 +16134,107 @@ ERP.store = (function () {
     return { ok: true, de: atual.id, para: nova.id };
   }
 
+  /* ── PAGO A MAIS (v239) ────────────────────────────────
+     O excesso fica na parcela que recebeu a mais (`pagos_a_mais`),
+     com o status da decisão: pendente → aguardando devolução ou a
+     abater na próxima produtividade → resolvido. O que falta é sempre
+     CALCULADO (valor − devolvido − abatimentos vivos): se a produtividade
+     que recebeu o abatimento for substituída, o abatimento volta a
+     faltar e entra na próxima importação. */
+  const centroDaParcela = p => D.centro((p.rateio || [])[0] ? p.rateio[0].centro : p.centro);
+  function pagoAMaisPorId(id) {
+    for (let i = 0; i < st.parcelas.length; i++) {
+      const e = (st.parcelas[i].pagos_a_mais || []).find(function (x) { return x.id === id; });
+      if (e) return { p: st.parcelas[i], e: e };
+    }
+    return null;
+  }
+  function abatimentosDe(e) {
+    return st.pagamentos.filter(function (pg) {
+      if (pg.estornado || pg.abatimento_de !== e.id) return false;
+      const pa = st.parcelas.find(function (x) { return x.id === pg.parcela_id; });
+      return pa && ['cancelado', 'substituido'].indexOf(pa.status) < 0;
+    });
+  }
+  function restantePagoAMais(e) {
+    const ab = abatimentosDe(e).reduce(function (a, pg) { return a + (pg.desconto || 0); }, 0);
+    return Math.max(0, Math.round((e.valor - (e.devolvido || 0) - ab) * 100) / 100);
+  }
+  function pagosAMais(f) {
+    f = f || {};
+    const out = [];
+    st.parcelas.forEach(function (p) {
+      (p.pagos_a_mais || []).forEach(function (e) {
+        const resta = restantePagoAMais(e);
+        const status = e.status === 'resolvido' || resta <= 0.004 ? 'resolvido' : e.status;
+        if (f.abertos && status === 'resolvido') return;
+        const cp = centroDaParcela(p) || {};
+        out.push({ id: e.id, parcela: p, credor: p.credor, medico: (D.credor(p.credor) || {}).nome || '',
+          projeto: cp.curto || cp.nome || '', competencia: p.comp || U.compDe(p.venc || ''),
+          valor: e.valor, devolvido: e.devolvido || 0,
+          abatido: Math.round(abatimentosDe(e).reduce(function (a, pg) { return a + (pg.desconto || 0); }, 0) * 100) / 100,
+          abatimentos: abatimentosDe(e).map(function (pg) { const pa = parcela(pg.parcela_id) || {}; const c = centroDaParcela(pa) || {};
+            return { valor: pg.desconto, data: pg.data, projeto: c.curto || c.nome || '', competencia: pa.comp || '' }; }),
+          resta: resta, status: status, data: e.data, linha: e.linha, decidido_por: e.decidido_por || '',
+          decidido_em: e.decidido_em || null, obs: e.obs || '' });
+      });
+    });
+    return out.sort(function (a, b) { return String(b.data).localeCompare(String(a.data)); });
+  }
+  /* A decisão: 'devolucao' (alerta fica aguardando a entrada do
+     médico) ou 'abater' (a próxima produtividade dele já nasce com o
+     saldo menor). Dá para mudar de ideia enquanto falta algo. */
+  function tratarPagoAMais(id, decisao, obs) {
+    if (!pode('pagar') && !podeMover('produtividade')) return { erro: 'Seu perfil não trata pagamento.' };
+    if (['devolucao', 'abater', 'pendente'].indexOf(decisao) < 0) return { erro: 'Decisão desconhecida.' };
+    const ach = pagoAMaisPorId(id);
+    if (!ach) return { erro: 'Pendência não encontrada.' };
+    if (restantePagoAMais(ach.e) <= 0.004) return { erro: 'Esta pendência já está resolvida.' };
+    ach.e.status = decisao;
+    ach.e.obs = String(obs || '').trim();
+    ach.e.decidido_por = (usuario() || {}).nome || '';
+    ach.e.decidido_em = new Date().toISOString();
+    logar('conta_pagar', ach.p.id, 'pago a mais: ' + (decisao === 'abater' ? 'abater na próxima produtividade'
+      : decisao === 'devolucao' ? 'aguardando devolução' : 'voltou a pendente'), U.brl(restantePagoAMais(ach.e)));
+    return { ok: true };
+  }
+  /* Abatimento na produtividade recém-importada: desconto no título do
+     médico, sem saída de banco. Respeita o saldo de cada título. */
+  function aplicarAbatimentos(tituloIds) {
+    const feitos = [];
+    const abater = [];
+    st.parcelas.forEach(function (p) {
+      (p.pagos_a_mais || []).forEach(function (e) {
+        if (e.status === 'abater' && restantePagoAMais(e) > 0.004) abater.push({ p: p, e: e });
+      });
+    });
+    if (!abater.length) return feitos;
+    const novas = st.parcelas.filter(function (p) {
+      return tituloIds.indexOf(p.titulo_id) > -1 && ['aberto', 'parcial'].indexOf(p.status) > -1;
+    });
+    abater.forEach(function (a) {
+      novas.filter(function (n) { return n.credor === a.p.credor && n.id !== a.p.id; }).forEach(function (n) {
+        const resta = restantePagoAMais(a.e);
+        const v = Math.min(resta, saldoDe(n));
+        if (!(v > 0.004)) return;
+        const pa = centroDaParcela(a.p) || {};
+        st.pagamentos.push({
+          id: novoId('pg'), parcela_id: n.id, data: U.hoje(), valor: 0, desconto: Math.round(v * 100) / 100,
+          juros: 0, multa: 0, banco: null, empresa: null, forma: 'Abatimento',
+          obs: 'Abatido do pago a mais de ' + U.fData(a.e.data) + ' (' + (pa.curto || pa.nome || '') + ')',
+          situacao: 'liquidado', estornado: false, usuario: (usuario() || {}).nome || '', usuario_id: (usuario() || {}).id || null,
+          criado_em: new Date(), abatimento_de: a.e.id
+        });
+        mudouPagamentos();
+        recalcular(n.id);
+        feitos.push({ parcela: n.id, valor: v, pendencia: a.e.id });
+        logar('conta_pagar', n.id, 'abateu pago a mais', U.brl(v));
+        if (restantePagoAMais(a.e) <= 0.004) { a.e.status = 'resolvido'; a.e.resolvido_em = new Date().toISOString(); }
+      });
+    });
+    return feitos;
+  }
+
   /* v235: TROCAR O VÍNCULO. Conciliou no título errado (o Vitor do
      projeto A baixado no projeto B): solta a linha e desfaz o
      pagamento que a PRÓPRIA conciliação registrou — o dinheiro saiu
@@ -16076,6 +16244,36 @@ ERP.store = (function () {
      é o estorno, com a diretoria. */
   function pagamentoDaConciliacao(pg) {
     return !!pg && (pg.de_extrato || /^Conciliação bancária/.test(pg.obs || ''));
+  }
+  /* Desfazer a conciliação que REGISTROU um pago a mais leva a
+     pendência junto — desde que ninguém tenha tratado ainda (devolução
+     recebida ou abatimento feito). A linha da DEVOLUÇÃO, desfeita,
+     devolve o valor à pendência. */
+  function soltarPagoAMaisDaLinha(l, aplicar) {
+    if (l.alvo_tipo === 'devolucao') {
+      const ach = pagoAMaisPorId(l.alvo_id);
+      if (ach && aplicar) {
+        const d = (ach.e.devolucoes || []).find(function (x) { return x.linha === l.id; });
+        ach.e.devolucoes = (ach.e.devolucoes || []).filter(function (x) { return x.linha !== l.id; });
+        ach.e.devolvido = Math.round(((ach.e.devolvido || 0) - (d ? d.valor : 0)) * 100) / 100;
+        if (ach.e.status === 'resolvido') ach.e.status = 'devolucao';
+      }
+      return null;
+    }
+    let erro = null;
+    st.parcelas.forEach(function (p) {
+      const es = (p.pagos_a_mais || []).filter(function (e) { return e.linha === l.id; });
+      es.forEach(function (e) {
+        if ((e.devolvido || 0) > 0.004 || abatimentosDe(e).length) {
+          erro = 'O pago a mais desta linha já foi tratado (devolução recebida ou abatimento feito). ' +
+            'Desfaça a devolução ou estorne o abatimento antes.';
+        }
+      });
+      if (aplicar && !erro && es.length) {
+        p.pagos_a_mais = p.pagos_a_mais.filter(function (e) { return e.linha !== l.id; });
+      }
+    });
+    return erro;
   }
   function trocarVinculo(linhaId, motivo) {
     if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
@@ -16093,6 +16291,10 @@ ERP.store = (function () {
       return { erro: 'O pagamento ligado a esta linha não foi registrado pela conciliação (baixa manual ou ' +
         'remessa). Para mudar, estorne o pagamento — a linha é liberada junto.' };
     }
+    const errPam = soltarPagoAMaisDaLinha(l, false);
+    if (errPam) return { erro: errPam };
+    soltarPagoAMaisDaLinha(l, true);
+    l.excesso = null;
     const antes = { tipo: l.alvo_tipo, ids: [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean) };
     meus.forEach(function (pg) {
       pg.estornado = true;
@@ -16167,6 +16369,10 @@ ERP.store = (function () {
           '. Estorne o recebimento primeiro — a linha é liberada junto.' };
       }
     }
+    const errPam = soltarPagoAMaisDaLinha(l, false);
+    if (errPam) return { erro: errPam };
+    soltarPagoAMaisDaLinha(l, true);
+    l.excesso = null;
     const antes = { tipo: l.alvo_tipo, id: l.alvo_id };
     l.situacao = 'pendente'; l.alvo_tipo = null; l.alvo_id = null; l.alvo_ids = null;
     l.pagamento_id = null; l.pagamentos_ids = null;
@@ -16692,6 +16898,17 @@ ERP.store = (function () {
           U.brl(Math.round(pagosSemNota.reduce(function (a2, p) { return a2 + pagoDe(p.id); }, 0) * 100) / 100) +
           ' — informe o número da nota quando ela chegar',
         modulo: 'financeiro', destino: 'pago_sem_nf' });
+    }
+
+    // v239: pago a mais de produtividade esperando tratamento
+    if (pode('pagar') || podeMover('produtividade')) {
+      const pam = pagosAMais({ abertos: true });
+      const semDecisao = pam.filter(function (x) { return x.status === 'pendente'; });
+      add({ id: 'pago_a_mais', nivel: semDecisao.length ? 'erro' : 'alerta', n: pam.length,
+        titulo: 'Médicos pagos a mais',
+        texto: pam.length + ' pendência(s) · ' + U.brl(Math.round(pam.reduce(function (a2, x) { return a2 + x.resta; }, 0) * 100) / 100) +
+          ' a recuperar' + (semDecisao.length ? ' · ' + semDecisao.length + ' sem decisão (devolução ou abatimento)' : ''),
+        modulo: 'financeiro', destino: 'pago_a_mais' });
     }
 
     // 5. aprovações pendentes, por tipo de perfil
@@ -24003,7 +24220,7 @@ ERP.store = (function () {
   return {
     valeBaixado, baixarVale, reativarVale,
     st, init, usuario, setUsuario, pode, acesso, acessoDoPerfil, podeMover, veFinanceiro,
-    matrizAcesso: matriz, salvarMatrizAcesso, visivel, ehFeriado, quintoDiaUtil, conciliarVarios, gruposQueFecham, trocarVinculo, descricaoVisivel, nomeCredorVisivel, obsVisivel, tituloSigiloso,
+    matrizAcesso: matriz, salvarMatrizAcesso, visivel, ehFeriado, quintoDiaUtil, conciliarVarios, gruposQueFecham, trocarVinculo, pagosAMais, tratarPagoAMais, restantePagoAMais, descricaoVisivel, nomeCredorVisivel, obsVisivel, tituloSigiloso,
     /* Cadastros são gravados direto pela tela (não passam por uma
        função de domínio). Enquanto for assim, ao menos deixam rastro. */
     logarCadastro: logar,

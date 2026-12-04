@@ -688,6 +688,40 @@ ERP.conciliacao = (function () {
       titulo_ids: ids, bloqueios: [] };
   }
 
+  /* v239: PENDÊNCIAS DE PAGO A MAIS — ficam aqui até alguém decidir e
+     até o dinheiro voltar (devolução) ou ser abatido (próxima
+     produtividade do médico). */
+  const PAM_TXT = { pendente: ['b-reprovado', 'pendente de tratamento'], devolucao: ['b-aguardando', 'aguardando devolução'],
+    abater: ['b-aguardando', 'abater na próxima produtividade'], resolvido: ['b-pago', 'resolvido'] };
+  let pamVerResolvidos = false;
+  function painelPagoAMais() {
+    const todos = S.pagosAMais();
+    if (!todos.length) return '';
+    const lista = todos.filter(function (x) { return pamVerResolvidos || x.status !== 'resolvido'; });
+    const abertos = todos.filter(function (x) { return x.status !== 'resolvido'; });
+    return '<div class="aviso-linha' + (abertos.length ? ' erro' : '') + '" style="margin:10px 0 6px"><b>Pago a mais</b> · ' +
+        abertos.length + ' em aberto · ' + U.brl(abertos.reduce(function (a, x) { return a + x.resta; }, 0)) + ' a recuperar' +
+        ' <button class="btn-ghost" id="pam-resolvidos">' + (pamVerResolvidos ? 'Esconder resolvidos' : 'Ver resolvidos') + '</button></div>' +
+      (lista.length ? '<div class="tabela-rolagem" style="margin:0 -14px 10px"><table class="rel"><thead><tr><th>Médico</th><th>Projeto</th>' +
+        '<th>Comp.</th><th>Pago em</th><th class="num">Pago a mais</th><th class="num">Devolvido</th><th class="num">Abatido</th>' +
+        '<th class="num">Falta</th><th>Situação</th><th></th></tr></thead><tbody>' +
+        lista.map(function (x) {
+          const b = PAM_TXT[x.status] || PAM_TXT.pendente;
+          return '<tr' + (x.status === 'pendente' ? ' class="alerta"' : '') + '><td class="desc">' + U.esc(x.medico) + '</td>' +
+            '<td>' + U.esc(x.projeto) + '</td><td class="mono">' + U.fComp(x.competencia) + '</td>' +
+            '<td class="mono">' + U.fData(x.data) + '</td>' +
+            '<td class="num">' + U.num(x.valor) + '</td><td class="num">' + U.num(x.devolvido) + '</td>' +
+            '<td class="num">' + U.num(x.abatido) + '</td><td class="num' + (x.resta > 0.004 ? ' erro' : '') + '">' + U.num(x.resta) + '</td>' +
+            '<td><span class="badge ' + b[0] + '">' + b[1] + '</span>' +
+              (x.decidido_por ? '<div class="sub">' + U.esc(x.decidido_por) + (x.obs ? ' · ' + U.esc(x.obs) : '') + '</div>' : '') +
+              x.abatimentos.map(function (a) { return '<div class="sub">abatido ' + U.brl(a.valor) + ' em ' + U.esc(a.projeto) +
+                (a.competencia ? ' ' + U.fComp(a.competencia) : '') + '</div>'; }).join('') + '</td>' +
+            '<td class="acoes">' + (x.status === 'resolvido' ? '' :
+              (x.status !== 'devolucao' ? '<button class="btn-sm" data-pam-dec="devolucao|' + x.id + '">Aguardar devolução</button>' : '') +
+              (x.status !== 'abater' ? '<button class="btn-sm" data-pam-dec="abater|' + x.id + '">Abater na próxima produtividade</button>' : '')) +
+            '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '');
+  }
   function telaProdutividade(grupos) {
     const geral = grupos.reduce(function (a, f) {
       a.medicos += f.total; a.naoPagos += f.naoPagos; a.pagos += f.pagos; a.sem += f.semPagamento;
@@ -707,8 +741,8 @@ ERP.conciliacao = (function () {
             pctTxt(f.padrao.pct) + '</b> do valor.' + (f.foraPadrao ? ' <span class="erro"><b>' + f.foraPadrao +
             ' fora desse percentual</b> — confira se o valor está certo.</span>' : '') + '</div>' : '') +
         (f.acima ? '<div class="aviso-linha erro" style="margin:0 0 8px"><b>' + f.acima + ' médico(s) pago(s) a mais</b>, ' +
-            U.brl(f.valorAcima) + ' acima do saldo. A conciliação não baixa esses sozinha: decida se o excesso ' +
-            'é descontado no próximo repasse ou devolvido.</div>' : '') +
+            U.brl(f.valorAcima) + ' acima do saldo. Confira se o PIX é mesmo deste médico; sendo, use "Registrar pago a ' +
+            'mais" na linha dele — o repasse é baixado e o excesso fica pendente (devolução ou abatimento).</div>' : '') +
         '<table class="rel" data-prod-tab="' + U.esc(f.chave) + '"><thead><tr><th>Médico</th>' +
         '<th class="num">Valor do fechamento</th><th>Situação</th><th>No extrato</th>' +
         '<th class="num">Neste extrato</th><th class="num">Já pago</th><th class="num">Saldo a pagar</th>' +
@@ -733,7 +767,11 @@ ERP.conciliacao = (function () {
             '<td class="num' + (i.saldo_depois > 0.004 && !i.sem_pagamento ? ' erro' : '') + '">' +
               (i.sem_pagamento ? '—' : U.num(i.saldo_depois)) + '</td>' +
             '<td class="mono sub">' + (i.pago_em ? U.fData(i.pago_em) : '—') + '</td>' +
-            '<td class="acoes">' + (i.conciliada && i.linha && ['parcela', 'parcelas'].indexOf(i.linha.alvo_tipo) > -1
+            '<td class="acoes">' + (i.situacao === 'acima' && i.linha && !i.conciliada
+              ? '<button class="btn-sm btn-cancelar" data-cn-pam="' + i.linha.id + '|' + i.parcela.id + '">Registrar pago a mais</button>' : '') +
+              ((i.pago_a_mais || []).filter(function (e) { return e.status !== 'resolvido'; }).length
+                ? '<div class="sub erro">pago a mais ' + U.brl(i.pago_a_mais.reduce(function (a, e) { return a + e.resta; }, 0)) + ' em aberto</div>' : '') +
+              (i.conciliada && i.linha && ['parcela', 'parcelas'].indexOf(i.linha.alvo_tipo) > -1
               ? '<button class="btn-sm" data-troca="' + i.linha.id + '">Trocar título</button>' : '') +
               (i.situacao === 'nao_pago'
               ? '<button class="btn-sm" data-prod-sempg="' + i.parcela.id + '">Não vai ter pagamento</button>'
@@ -746,7 +784,7 @@ ERP.conciliacao = (function () {
         '</td></tr>';
     };
 
-    return '<div class="ajuda" style="margin:10px 0">A produtividade é paga de uma vez, mas cai no ' +
+    return painelPagoAMais() + '<div class="ajuda" style="margin:10px 0">A produtividade é paga de uma vez, mas cai no ' +
       'extrato como um PIX por médico. Cada linha abaixo é UMA produtividade importada (o projeto e o arquivo) ' +
       'que encostou neste extrato. Clique para abrir os médicos.</div>' +
       (grupos.length
@@ -1142,6 +1180,23 @@ ERP.conciliacao = (function () {
      título continua com o valor da nota. O campo já vem com a
      diferença inteira em juros; quem concilia separa a multa se o
      boleto mostrar. */
+  /* v239: PIX acima do saldo do médico. Não é juros: é pago a mais.
+     Conciliar baixa o repasse pelo saldo e abre a pendência do excesso. */
+  function perguntarPagoAMais(r, aoConfirmar) {
+    ERP.app.modal({
+      titulo: 'Pago a mais',
+      corpo: '<div class="ajuda">' + U.esc(r.erro) + '</div>' +
+        '<div class="resumo-linha"><span>No extrato</span><span class="v">' + U.brl(r.total) + '</span></div>' +
+        '<div class="resumo-linha"><span>Saldo a pagar do médico</span><span class="v">' + U.brl(r.saldo) + '</span></div>' +
+        '<div class="resumo-linha"><span><b>Pago a mais</b></span><span class="v erro"><b>' + U.brl(r.diferenca) + '</b></span></div>' +
+        '<div class="ajuda" style="margin-top:8px">Conciliando, o repasse é baixado pelo saldo e o excesso fica ' +
+          '<b>pendente de tratamento</b> na aba Produtividade: aguardar a devolução do médico ou abater na próxima ' +
+          'produtividade dele.</div>',
+      acoes: [{ txt: 'Conciliar e registrar o pago a mais', cls: 'btn-aprovar', fn: function () {
+        ERP.app.fecharModal(); aoConfirmar();
+      } }]
+    });
+  }
   function perguntarEncargos(r, aoInformar) {
     const dif = r.diferenca || 0;
     ERP.app.modal({
@@ -1452,9 +1507,10 @@ ERP.conciliacao = (function () {
              sozinho — pode ser glosa/multa (quita) ou só faltou completar
              (segue aberto). Quem concilia decide, e a chamada se repete
              já com a decisão. */
-          const tentar = function (decisao, enc) {
+          const tentar = function (decisao, enc, pam) {
             const r = S.conciliar(id, { tipo: tipo, id: alvo, decisao: decisao,
-              juros: enc ? enc.juros : undefined, multa: enc ? enc.multa : undefined });
+              juros: enc ? enc.juros : undefined, multa: enc ? enc.multa : undefined, registrar_pago_a_mais: !!pam });
+            if (r.pago_a_mais_produtividade && !pam) return perguntarPagoAMais(r, function () { tentar(decisao, enc, true); });
             if (r.pago_a_maior && !enc) return perguntarEncargos(r, function (e) { tentar(decisao, e); });
             if (ERP.app.erroDoRetorno(r)) return;
             if (r.decidir) return perguntarResiduo(r, function (dd) { tentar(dd, enc); });
@@ -1818,6 +1874,45 @@ ERP.conciliacao = (function () {
     if (U.el('cn-lancar-lote')) {
       U.el('cn-lancar-lote').addEventListener('click', function () { lancar(Array.from(sel)); });
     }
+    box.querySelectorAll('[data-cn-pam]').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const par = this.dataset.cnPam.split('|');
+        const r = S.conciliar(par[0], { tipo: 'parcela', id: par[1] });
+        if (r.pago_a_mais_produtividade) {
+          return perguntarPagoAMais(r, function () {
+            const r2 = S.conciliar(par[0], { tipo: 'parcela', id: par[1], registrar_pago_a_mais: true });
+            if (ERP.app.erroDoRetorno(r2)) return;
+            render(); ERP.app.atualizarContadores();
+            ERP.app.aviso('Conciliado. ' + U.brl(r2.pago_a_mais) + ' de pago a mais ficou pendente de tratamento.', 'ok');
+          });
+        }
+        if (ERP.app.erroDoRetorno(r)) return;
+        render();
+      });
+    });
+    box.querySelectorAll('[data-pam-dec]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const par = this.dataset.pamDec.split('|');
+        const abater = par[0] === 'abater';
+        ERP.app.modal({
+          titulo: abater ? 'Abater na próxima produtividade' : 'Aguardar a devolução',
+          corpo: '<div class="ajuda">' + (abater
+            ? 'Quando a próxima produtividade deste médico for importada (qualquer projeto), o título dele já nasce com o ' +
+              'saldo menor, abatendo o que falta. Se a próxima for menor que o valor, o resto abate na seguinte.'
+            : 'O alerta continua aberto até a devolução entrar no extrato: a entrada do médico aparece na conciliação ' +
+              'como vínculo com esta pendência.') + '</div>' +
+            '<label for="pam-obs">Observação (opcional)</label><input id="pam-obs" placeholder="ex.: combinado com o médico por telefone">',
+          acoes: [{ txt: 'Confirmar', cls: 'btn-aprovar', fn: function () {
+            const r = S.tratarPagoAMais(par[1], par[0], U.val('pam-obs'));
+            if (ERP.app.erroDoRetorno(r)) return;
+            ERP.app.fecharModal(); render(); ERP.app.atualizarContadores();
+            ERP.app.aviso(abater ? 'Fica para abater na próxima produtividade do médico.' : 'Aguardando a devolução.', 'ok');
+          } }]
+        });
+      });
+    });
+    if (U.el('pam-resolvidos')) U.el('pam-resolvidos').addEventListener('click', function () { pamVerResolvidos = !pamVerResolvidos; render(); });
     box.querySelectorAll('[data-prod-marca]').forEach(function (c) {
       c.addEventListener('click', function (e) { e.stopPropagation(); });
       c.addEventListener('change', function () {
@@ -1897,9 +1992,10 @@ ERP.conciliacao = (function () {
     box.querySelectorAll('[data-cn-ok]').forEach(function (b) {
       b.addEventListener('click', function () {
         const linha = this.dataset.cnOk, tipo = this.dataset.tipo, alvo = this.dataset.alvo;
-        const tentar = function (decisao, enc) {
+        const tentar = function (decisao, enc, pam) {
           const r = S.conciliar(linha, { tipo: tipo, id: alvo, decisao: decisao,
-            juros: enc ? enc.juros : undefined, multa: enc ? enc.multa : undefined });
+            juros: enc ? enc.juros : undefined, multa: enc ? enc.multa : undefined, registrar_pago_a_mais: !!pam });
+          if (r.pago_a_mais_produtividade && !pam) return perguntarPagoAMais(r, function () { tentar(decisao, enc, true); });
           if (r.pago_a_maior && !enc) return perguntarEncargos(r, function (e) { tentar(decisao, e); });
           if (ERP.app.erroDoRetorno(r)) return;
           if (r.decidir) return perguntarResiduo(r, function (dd) { tentar(dd, enc); });
