@@ -2059,14 +2059,14 @@ ERP.faturamento = (function () {
      rascunho; ao voltar, ele é posto de novo nos campos. */
   function rascunhoDaRevisao() {
     const r = {};
-    ['rv-disc', 'rv-prot', 'rv-venc'].forEach(function (id) { if (U.el(id)) r[id] = U.el(id).value; });
+    ['rv-disc', 'rv-prot', 'rv-venc', 'rv-global'].forEach(function (id) { if (U.el(id)) r[id] = U.el(id).value; });
     r.setores = {};
     document.querySelectorAll('[data-rv-setor]').forEach(function (e) { r.setores[e.dataset.rvSetor] = e.value; });
     return r;
   }
   function aplicarRascunho(r) {
     if (!r) return;
-    ['rv-disc', 'rv-prot', 'rv-venc'].forEach(function (id) {
+    ['rv-disc', 'rv-prot', 'rv-venc', 'rv-global'].forEach(function (id) {
       if (U.el(id) && r[id] !== undefined && !U.el(id).readOnly) U.el(id).value = r[id];
     });
     document.querySelectorAll('[data-rv-setor]').forEach(function (e) {
@@ -2096,6 +2096,14 @@ ERP.faturamento = (function () {
        tinham a ação têm M em Produtividade. */
     const editaSetor = !!d.grupo && !d.travado_por_nota &&
       (S.pode('faturar') || S.pode('lancar') || S.podeMover('produtividade'));
+    /* v242: GRUPO DE VALOR GLOBAL (o mutirão PATE). A grade por setor
+       mostrava o valor inteiro num setor e zero nos outros — que é
+       como o valor global fica guardado (no projeto principal) —, com
+       o rodapé "soma dos setores". Parecia lançado num projeto só. No
+       global, a tela mostra UM valor, e os setores só como a parte de
+       cada um na nota (pela produtividade). */
+    const global = !!d.grupo && S.grupoValorGlobal(d.grupo);
+    const partesNota = global ? S.ratearNoGrupo(d.grupo, d.competencia, d.valor) : [];
     const naoEdita = !edita
       ? (d.travado_por_nota
           ? 'A nota já foi emitida: o que está escrito aqui é o que foi para o documento. ' +
@@ -2136,7 +2144,27 @@ ERP.faturamento = (function () {
            em nenhuma das duas telas, onde digitar o valor de um
            setor. O total do grupo deixou de ser campo: é a soma
            que aparece no rodapé, acompanhando a digitação. */
-        (d.grupo
+        (global
+          ? '<div class="parcelas" style="margin-top:10px">' +
+              '<div class="lin" style="grid-template-columns:1fr 160px"><span><b>Valor global do grupo</b>' +
+                '<div class="sub">um valor só para o conjunto — nenhum setor tem valor próprio</div></span>' +
+                (editaSetor
+                  ? '<span class="num"><input class="num" id="rv-global" inputmode="decimal" value="' + U.num(d.valor || 0) + '"></span>'
+                  : '<span class="num"><b>' + U.brl(d.valor) + '</b></span>') + '</div>' +
+              '<div class="cab" style="grid-template-columns:1fr 130px 130px;margin-top:6px">' +
+                '<span>Setor</span><span class="num">Produtividade</span><span class="num">Parte na nota</span></div>' +
+              d.partes.map(function (p) {
+                const pn = partesNota.find(function (x) { return x.centro === p.centro; });
+                return '<div class="lin" style="grid-template-columns:1fr 130px 130px">' +
+                  '<span>' + U.esc(p.projeto.curto || p.projeto.nome || '') + '</span>' +
+                  '<span class="num sub">' + (p.produtividade ? U.brl(p.produtividade) : '—') + '</span>' +
+                  '<span class="num">' + (pn ? U.brl(pn.valor) : '—') + '</span></div>';
+              }).join('') +
+            '</div>' +
+            '<div class="ajuda">A nota é única, pelo valor global. Na nota, ele é repartido entre os setores na ' +
+              'proporção da produtividade de cada um' + (partesNota.length ? '' : ' — sem produtividade lançada ainda, ' +
+              'fica inteiro no primeiro projeto do grupo') + '.</div>'
+          : d.grupo
           ? '<div class="parcelas" style="margin-top:10px">' +
               '<div class="cab" style="grid-template-columns:1fr 130px 130px">' +
                 '<span>Setor</span><span class="num">A faturar</span>' +
@@ -2278,7 +2306,13 @@ ERP.faturamento = (function () {
                recusado (nota emitida, setor fora do grupo), nada mais
                é gravado — senão o texto da nota ficaria descrevendo
                uma composição que não passou. */
-            if (editaSetor) {
+            if (editaSetor && global) {
+              const vg = U.parseValor(U.val('rv-global'));
+              if (Math.abs(vg - (d.valor || 0)) > 0.004) {
+                const rg = S.valorGlobalDoGrupo(d.grupo, par[1], vg);
+                if (ERP.app.erroDoRetorno(rg)) return;
+              }
+            } else if (editaSetor) {
               const setores = Array.prototype.slice.call(document.querySelectorAll('[data-rv-setor]'))
                 .map(function (e) { return { centro: e.dataset.rvSetor, valor: U.parseValor(e.value) }; });
               const mudou = setores.some(function (x) {
