@@ -435,12 +435,74 @@ ERP.conciliacao = (function () {
   }
 
   /* ── concretos: aprovação em lote ───────────────────────*/
+  /* v229: AGRUPADO POR PRODUTIVIDADE. O repasse de um hospital sai em
+     dezenas de PIX, um por médico; misturados com o resto, era preciso
+     caçar um a um para marcar. Vínculos de um mesmo fechamento (a
+     importação da produtividade de um projeto na competência) viram
+     uma linha só, com a caixa que marca todos de uma vez, o total e
+     quantos médicos — e "Ver médicos" abre a lista para conferir. O
+     que não é produtividade segue embaixo, linha a linha. */
+  const concAbertos = new Set();
+  let gruposConc = {};
+  function linhaConcreto(i, recuo) {
+    const l = i.linha;
+    const vExtrato = Math.abs(l.valor);
+    return '<tr class="' + (sel.has(l.id) ? 'sel' : '') + (recuo ? ' cn-no-grupo' : '') + '">' + ladoExtrato(l, true) +
+      (i.porAplicacao
+        ? '<td class="cn-lado"><div class="desc">' + (l.saida > 0 ? 'Aplicação financeira' : 'Resgate de aplicação') +
+          '<div class="sub">não é ' + (l.saida > 0 ? 'despesa' : 'receita') + ' — dinheiro mudando de lugar</div></div></td>' +
+          '<td class="num sub">—</td>'
+        : i.porRegra
+        ? '<td class="cn-lado"><div class="desc">Lançar em ' + U.esc(i.regra.conta) +
+          (i.regra.descricao ? '<div class="sub">' + U.esc(i.regra.descricao) + '</div>' : '') + '</div></td>' +
+          '<td class="num sub">—</td>'
+        : ladoSistema(i.alvo, vExtrato) + difCelula(vExtrato, i.alvo)) +
+      '<td class="sub">' + U.esc((i.porAplicacao ? 'histórico do banco' : i.porRegra ? 'regra: ' + i.regra.chave : i.alvo.motivo || '').slice(0, 50)) + '</td>' +
+      '<td class="acoes"><button class="btn-sm" data-cn-buscar="' + l.id + '">Trocar</button></td></tr>';
+  }
   function telaConcretos(itensTodos) {
     const itens = porDirecao(itensTodos);
     const soma = somaSel(itens);
+    /* separa os de produtividade, por fechamento */
+    gruposConc = {};
+    const soltos = [];
+    itens.forEach(function (i) {
+      const f = (!i.porAplicacao && !i.porRegra && S.fechamentoDoAlvo) ? S.fechamentoDoAlvo(i.alvo) : null;
+      if (!f) { soltos.push(i); return; }
+      (gruposConc[f.chave] = gruposConc[f.chave] || { f: f, itens: [] }).itens.push(i);
+    });
+    const chaves = Object.keys(gruposConc).sort(function (a, b) {
+      const x = gruposConc[a].f, y = gruposConc[b].f;
+      return x.projeto.localeCompare(y.projeto, 'pt-BR') || String(x.comp).localeCompare(String(y.comp));
+    });
+    const blocos = chaves.map(function (k) {
+      const g = gruposConc[k];
+      const ids = g.itens.map(function (i) { return i.linha.id; });
+      const nSel = ids.filter(function (id) { return sel.has(id); }).length;
+      const total = Math.round(g.itens.reduce(function (s2, i) { return s2 + Math.abs(i.linha.valor); }, 0) * 100) / 100;
+      const sistema = Math.round(g.itens.reduce(function (s2, i) { return s2 + (i.alvo ? i.alvo.valor : 0); }, 0) * 100) / 100;
+      const aberto = concAbertos.has(k);
+      return '<tr class="cn-grupo' + (nSel === ids.length ? ' sel' : '') + '" data-cn-abre="' + U.esc(k) + '">' +
+          '<td><input type="checkbox" style="width:auto" data-cn-grupo="' + U.esc(k) + '"' +
+            (nSel === ids.length ? ' checked' : '') + '></td>' +
+          '<td colspan="2"><b>Produtividade · ' + U.esc(g.f.projeto) + '</b>' +
+            (g.f.comp ? ' <span class="sub">· ' + U.fComp(g.f.comp) + '</span>' : '') +
+            '<div class="sub">' + ids.length + ' médico(s) · ' + U.brl(total) + ' no extrato' +
+              (g.f.arquivo ? ' · ' + U.esc(g.f.arquivo.slice(0, 40)) : '') +
+              (nSel && nSel < ids.length ? ' · <b>' + nSel + ' marcado(s)</b>' : '') + '</div></td>' +
+          '<td class="num">' + U.brl(sistema) + '<div class="sub">no sistema</div></td>' +
+          '<td class="num">' + (Math.abs(total - sistema) <= 0.005 ? '<span class="badge b-pago">bate</span>'
+            : U.brl(Math.round((total - sistema) * 100) / 100)) + '</td>' +
+          '<td class="sub">valor exato, um a um</td>' +
+          '<td class="acoes"><button class="btn-sm" data-cn-abre-btn="' + U.esc(k) + '">' +
+            (aberto ? 'Recolher' : 'Ver médicos') + '</button></td></tr>' +
+        (aberto ? g.itens.map(function (i) { return linhaConcreto(i, true); }).join('') : '');
+    }).join('');
     return '<div class="ajuda" style="margin:10px 0">Estes o sistema tem como certos: pagamento que ' +
       'saiu daqui com valor exato, ou linha coberta por uma regra já aprendida. Confira e autorize em ' +
-      'lote — ou troque o título de uma linha específica se o valor bater por coincidência.</div>' +
+      'lote — ou troque o título de uma linha específica se o valor bater por coincidência. ' +
+      (chaves.length ? 'Os pagamentos de produtividade vêm agrupados por fechamento: a caixa da linha ' +
+        'marca todos os médicos daquela produtividade.' : '') + '</div>' +
       filtroDirHTML() +
       cab(true, '<button class="btn-linha" id="cn-lote"' + (soma.n ? '' : ' disabled') + '>' +
         'Autorizar ' + (soma.n || '') + ' vínculo(s)</button>' +
@@ -449,22 +511,10 @@ ERP.conciliacao = (function () {
       '<div class="tabela-rolagem" style="margin:0 -14px"><table><thead><tr>' +
       '<th style="width:24px"></th><th>Data</th><th>No extrato do banco</th>' +
       '<th>No sistema</th><th class="num">Diferença</th><th>Por quê</th><th></th></tr></thead><tbody>' +
-      (itens.length ? itens.map(function (i) {
-        const l = i.linha;
-        const vExtrato = Math.abs(l.valor);
-        return '<tr class="' + (sel.has(l.id) ? 'sel' : '') + '">' + ladoExtrato(l, true) +
-          (i.porAplicacao
-            ? '<td class="cn-lado"><div class="desc">' + (l.saida > 0 ? 'Aplicação financeira' : 'Resgate de aplicação') +
-              '<div class="sub">não é ' + (l.saida > 0 ? 'despesa' : 'receita') + ' — dinheiro mudando de lugar</div></div></td>' +
-              '<td class="num sub">—</td>'
-            : i.porRegra
-            ? '<td class="cn-lado"><div class="desc">Lançar em ' + U.esc(i.regra.conta) +
-              (i.regra.descricao ? '<div class="sub">' + U.esc(i.regra.descricao) + '</div>' : '') + '</div></td>' +
-              '<td class="num sub">—</td>'
-            : ladoSistema(i.alvo, vExtrato) + difCelula(vExtrato, i.alvo)) +
-          '<td class="sub">' + U.esc((i.porAplicacao ? 'histórico do banco' : i.porRegra ? 'regra: ' + i.regra.chave : i.alvo.motivo || '').slice(0, 50)) + '</td>' +
-          '<td class="acoes"><button class="btn-sm" data-cn-buscar="' + l.id + '">Trocar</button></td></tr>';
-      }).join('')
+      (itens.length
+        ? blocos +
+          (chaves.length && soltos.length ? '<tr class="cn-separa"><td colspan="7"><b>Outros vínculos</b></td></tr>' : '') +
+          soltos.map(function (i) { return linhaConcreto(i, false); }).join('')
         : '<tr><td colspan="7" class="vazio"><strong>Nada com certeza absoluta.</strong>' +
           'Veja "Vínculos possíveis" ou crie regras para o que se repete.</td></tr>') +
       '</tbody></table></div>';
@@ -1551,9 +1601,33 @@ ERP.conciliacao = (function () {
         render();
       });
     });
+    /* v229: grupo de produtividade — a caixa marca todos os médicos
+       do fechamento; clicar na linha (fora da caixa) abre a lista. */
+    box.querySelectorAll('[data-cn-grupo]').forEach(function (chk) {
+      chk.addEventListener('change', function () {
+        const g = gruposConc[this.dataset.cnGrupo];
+        if (!g) return;
+        const marcar = this.checked;
+        g.itens.forEach(function (i) { marcar ? sel.add(i.linha.id) : sel.delete(i.linha.id); });
+        render();
+      });
+      chk.addEventListener('click', function (e) { e.stopPropagation(); });
+    });
+    box.querySelectorAll('[data-cn-abre]').forEach(function (tr) {
+      tr.addEventListener('click', function (e) {
+        if (e.target.closest && e.target.closest('input')) return;
+        const k = this.dataset.cnAbre;
+        concAbertos.has(k) ? concAbertos.delete(k) : concAbertos.add(k);
+        render();
+      });
+    });
     if (U.el('cn-todos')) {
       U.el('cn-todos').addEventListener('click', function () {
         box.querySelectorAll('[data-cn-sel]').forEach(function (c) { sel.add(c.dataset.cnSel); });
+        /* os grupos recolhidos não têm caixa por linha na tela */
+        box.querySelectorAll('[data-cn-grupo]').forEach(function (c) {
+          ((gruposConc[c.dataset.cnGrupo] || {}).itens || []).forEach(function (i) { sel.add(i.linha.id); });
+        });
         render();
       });
       U.el('cn-nada').addEventListener('click', function () { sel.clear(); render(); });

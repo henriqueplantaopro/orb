@@ -11650,6 +11650,29 @@ ERP.store = (function () {
     return achados;
   }
 
+  /* ── DE QUE FECHAMENTO É ESTE VÍNCULO (v229) ─────────────
+     Vínculo concreto que aponta para parcela de produtividade (direto
+     ou pelo pagamento enviado) pertence a um fechamento: a importação
+     (lote) de um projeto numa competência. A conciliação agrupa por
+     ele para marcar o hospital inteiro de uma vez. Mesmo critério da
+     aba Produtividade: o lote, e sem lote, projeto + competência. */
+  function fechamentoDoAlvo(alvo) {
+    if (!alvo) return null;
+    const pid = alvo.tipo === 'parcela' ? alvo.id : alvo.tipo === 'pagamento' ? alvo.parcela_id : null;
+    if (!pid) return null;
+    const p = st.parcelas.find(function (x) { return x.id === pid; });
+    if (!p || p.origem !== 'produtividade') return null;
+    const lt = st.lotesProdutividade.find(function (x) {
+      return !x.cancelado && (x.titulo_ids || []).indexOf(p.titulo_id) >= 0;
+    });
+    const centro = lt ? lt.centro : ((p.rateio || [])[0] || {}).centro || p.centro || '';
+    const c = D.centro(centro) || {};
+    const comp = lt ? (lt.competencia || p.comp) : p.comp;
+    return { chave: lt ? 'lote|' + lt.id : 'sem-lote|' + centro + '|' + (comp || ''),
+      projeto: c.curto || c.nome || 'Produtividade sem projeto', comp: comp || '',
+      arquivo: lt ? (lt.arquivo || '') : '' };
+  }
+
   /* ── POSIÇÃO × MOVIMENTOS (v228) ──────────────────────────
      A posição de cada material fica gravada à parte do histórico de
      movimentos. Se uma gravação falhou pela metade, as duas divergem
@@ -23694,7 +23717,7 @@ ERP.store = (function () {
     parametros, salvarParametros, salvarUsuario, eventos,
     perfilAtual, veModulo, salvarPerfil, excluirPerfil,
     efetivarPrevisto,
-    importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, linhasExtrato, candidatos, extratos,
+    importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
     classificarLinha, lancarLote, pagamentosAVista, custoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
