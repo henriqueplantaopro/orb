@@ -95,7 +95,10 @@ ERP.remessa = (function () {
       '<div class="pr-cab">' +
         '<div><label>Conta de débito</label><input value="' + U.esc(banco.apelido) + '" disabled></div>' +
         '<div><label>Convênio</label><input value="' + U.esc(banco.convenio || '') + '" disabled>' +
-          '<div class="ajuda">Header, posições 33-52.</div></div>' +
+          (banco.convenio
+            ? '<div class="ajuda">Header, posições 33-52. <a href="#" data-rm-dados>alterar</a></div>'
+            : '<div class="ajuda erro">Esta conta ainda não tem convênio Multipag. ' +
+                '<a href="#" data-rm-dados>Informar convênio e endereço</a></div>') + '</div>' +
         '<div><label>Agência / conta</label>' +
           '<input value="' + U.esc((banco.agencia || '') + '-' + (banco.agencia_dv || '') + ' · ' +
             String(banco.conta || '').replace(/^0+/, '') + '-' + (banco.conta_dv || '')) + '" disabled></div>' +
@@ -186,6 +189,9 @@ ERP.remessa = (function () {
           } }]
         });
       });
+    });
+    U.el('rm-saida').querySelectorAll('[data-rm-dados]').forEach(function (a) {
+      a.addEventListener('click', function (ev) { ev.preventDefault(); dadosDaConta(banco); });
     });
     U.el('rm-saida').querySelectorAll('[data-rm-cadastro]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -437,6 +443,40 @@ ERP.remessa = (function () {
     });
   }
 
+  /* Convênio e endereço do cabeçalho do arquivo. CNPJ e razão social
+     já vêm do cadastro da empresa; cidade e UF, se vazias, também. */
+  function dadosDaConta(banco) {
+    const emp = D.empresaPor(banco.empresa) || {};
+    const v = k => U.esc(banco[k] == null ? '' : banco[k]);
+    ERP.app.modal({
+      titulo: 'Dados de remessa · ' + U.esc(banco.apelido),
+      corpo:
+        '<div class="sub">Empresa pagadora: <b>' + U.esc(emp.nome || emp.apelido || '—') + '</b> · CNPJ ' +
+          U.esc(emp.cnpj || '—') + '</div>' +
+        '<label for="rd-conv">Código do convênio Multipag *</label>' +
+        '<input id="rd-conv" value="' + v('convenio') + '" placeholder="fornecido pelo gerente Bradesco">' +
+        '<div class="ajuda">É o código do contrato de pagamentos por arquivo desta conta. Cada conta ' +
+          '(cada CNPJ) tem o seu — o da HJM não serve para a Novaped.</div>' +
+        '<div class="row3"><div style="grid-column:span 2"><label for="rd-end">Endereço</label>' +
+          '<input id="rd-end" value="' + v('endereco') + '" placeholder="Rua, avenida…"></div>' +
+        '<div><label for="rd-num">Número</label><input id="rd-num" value="' + v('numero_endereco') + '"></div></div>' +
+        '<div class="row3"><div><label for="rd-comp">Complemento</label><input id="rd-comp" value="' + v('complemento') + '"></div>' +
+        '<div><label for="rd-cid">Cidade</label><input id="rd-cid" value="' + U.esc(banco.cidade || emp.municipio || '') + '"></div>' +
+        '<div><label for="rd-uf">UF</label><input id="rd-uf" maxlength="2" value="' + U.esc(banco.uf || emp.uf || '') + '"></div></div>' +
+        '<label for="rd-cep">CEP</label><input id="rd-cep" inputmode="numeric" value="' +
+          U.esc((banco.cep || '') + (banco.cep_compl || '')) + '">',
+      acoes: [{ txt: 'Salvar', cls: 'btn-aprovar', fn: function () {
+        const r = S.salvarDadosRemessa(banco.id, {
+          convenio: U.val('rd-conv'), endereco: U.val('rd-end'), numero_endereco: U.val('rd-num'),
+          complemento: U.val('rd-comp'), cidade: U.val('rd-cid'), uf: U.val('rd-uf'), cep: U.val('rd-cep')
+        });
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal(); render();
+        ERP.app.aviso('Dados de remessa salvos na conta.', 'ok');
+      } }]
+    });
+  }
+
   /* ── gerar ──────────────────────────────────────────────*/
   function gerar() {
     const contas = contasDaSelecao();
@@ -454,13 +494,16 @@ ERP.remessa = (function () {
         'continuam na fila; gere por enquanto pelo portal do banco.', 'erro');
     }
     const seqArq = U.val('rm-seqarq');
+    /* CNPJ e razão social são da EMPRESA dona da conta — a conta
+       cadastrada pela tela de Administração não os repete. */
+    const emp = D.empresaPor(banco.empresa) || {};
     const cfg = {
-      cnpj: banco.cnpj, nomeEmpresa: banco.razao_social,
+      cnpj: banco.cnpj || emp.cnpj, nomeEmpresa: banco.razao_social || emp.nome || emp.apelido,
       convenio: banco.convenio, agencia: banco.agencia, agenciaDv: banco.agencia_dv,
       conta: banco.conta, contaDv: banco.conta_dv,
       endereco: banco.endereco, numeroEndereco: banco.numero_endereco,
-      complemento: banco.complemento, cidade: banco.cidade,
-      cep: banco.cep, cepCompl: banco.cep_compl, uf: banco.uf,
+      complemento: banco.complemento, cidade: banco.cidade || emp.municipio,
+      cep: banco.cep, cepCompl: banco.cep_compl, uf: banco.uf || emp.uf,
       versaoLayout: banco.versao_layout, versaoLote: banco.versao_lote,
       tipoServico: banco.tipo_servico, camara: banco.camara,
       finalidadeDoc: banco.finalidade_doc, indicador: banco.indicador_lote,

@@ -13777,6 +13777,33 @@ ERP.store = (function () {
      entrava por SQL. Cadastro se faz na tela. */
   const CODIGO_BANCO = { '237': 'Bradesco', '341': 'Itaú', '033': 'Santander', '001': 'Banco do Brasil',
     '104': 'Caixa', '077': 'Inter', '260': 'Nubank', '336': 'C6', '748': 'Sicredi', '756': 'Sicoob', '422': 'Safra' };
+  /* Dados que o banco exige no cabeçalho da remessa (CNAB 240) e que
+     não servem para mais nada: convênio do Multipag e endereço da
+     empresa pagadora. CNPJ e razão social vêm do cadastro da empresa. */
+  function camposRemessa(d) {
+    const t = v => String(v == null ? '' : v).trim();
+    const cep = t(d.cep).replace(/\D/g, '');
+    return {
+      convenio: t(d.convenio).replace(/\s/g, ''),
+      endereco: t(d.endereco), numero_endereco: t(d.numero_endereco),
+      complemento: t(d.complemento), cidade: t(d.cidade),
+      cep: cep.slice(0, 5), cep_compl: cep.slice(5, 8),
+      uf: t(d.uf).toUpperCase().slice(0, 2)
+    };
+  }
+  function salvarDadosRemessa(bancoId, d) {
+    if (!podeMover('cadastros')) return { erro: 'Seu perfil não altera contas bancárias.' };
+    const b = D.bancos.find(function (x) { return x.id === bancoId; });
+    if (!b) return { erro: 'Conta não encontrada.' };
+    const c = camposRemessa(d || {});
+    if (!c.convenio) return { erro: 'Informe o código do convênio Multipag (o banco fornece).' };
+    if (c.uf && !/^[A-Z]{2}$/.test(c.uf)) return { erro: 'UF: use a sigla, ex.: RS.' };
+    if (c.cep && (c.cep + c.cep_compl).length !== 8) return { erro: 'CEP: informe os 8 números.' };
+    Object.assign(b, c);
+    logar('cadastro', b.id, 'editou dados de remessa da conta', b.apelido + ' · convênio ' + c.convenio);
+    return { ok: true };
+  }
+
   function salvarContaBancaria(d) {
     d = d || {};
     if (!podeMover('cadastros')) return { erro: 'Seu perfil não cadastra contas bancárias.' };
@@ -13811,6 +13838,7 @@ ERP.store = (function () {
       saldo_inicial_em: t(d.saldo_inicial_em) || null,
       ativo: d.ativo !== false
     };
+    if ('convenio' in d) Object.assign(dados, camposRemessa(d));
     let b = d.id ? D.bancos.find(function (x) { return x.id === d.id; }) : null;
     if (d.id && !b) return { erro: 'Conta não encontrada.' };
     if (b) {
@@ -24407,7 +24435,7 @@ ERP.store = (function () {
     dia20MesSeguinte, antecipaSeFimDeSemana,
     apuracaoPorEmpresa, empresaDoCNPJ, despesaPorEmpresa,
     pagamentoCruzado, contaCorrenteEmpresas, EMPRESA_PADRAO, conciliarMutuo, relatorioMutuos,
-    medicoSemPagamento, desfazerSemPagamento, semFaturamentoDaProdutividade, salvarContaBancaria, extratosDaConta, conciliacoesPorArquivo, movimentacaoBancaria, painelMutuos,
+    medicoSemPagamento, desfazerSemPagamento, semFaturamentoDaProdutividade, salvarContaBancaria, salvarDadosRemessa, extratosDaConta, conciliacoesPorArquivo, movimentacaoBancaria, painelMutuos,
     detalheRetencoes, tirarRetencaoRepetida,
     conciliarAplicacao, invalidarClassificacao, incluirLinhaManual, desfazerLinhaManual, moverExtrato, CODIGO_BANCO,
     conferenciaConciliacao, encargosDaConciliacao, linhasDoPagamento,
