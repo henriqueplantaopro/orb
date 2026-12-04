@@ -676,6 +676,17 @@ ERP.conciliacao = (function () {
   /* Fechamentos abertos na tela. Começa tudo recolhido: a primeira
      coisa que se quer é a visão de cada produtividade, não 316 nomes. */
   const prodAbertos = new Set();
+  const prodMarcadas = new Set();
+  /* O fechamento da conciliação vira o "lançamento" do relatório: o
+     lote de verdade quando existe; senão, os títulos do fechamento. */
+  function loteDoFechamento(f) {
+    const l = f.lote_id ? S.lotesProdutividade().find(function (x) { return x.id === f.lote_id; }) : null;
+    if (l) return l;
+    const ids = f.itens.map(function (i) { return i.parcela.titulo_id; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
+    const c = ((f.itens[0] || {}).parcela || {});
+    return { id: f.chave, centro: ((c.rateio || [])[0] || {}).centro || '', competencia: f.comp, arquivo: f.arquivo || '',
+      titulo_ids: ids, bloqueios: [] };
+  }
 
   function telaProdutividade(grupos) {
     const geral = grupos.reduce(function (a, f) {
@@ -685,7 +696,7 @@ ERP.conciliacao = (function () {
 
     const detalhe = function (f) {
       const falta = f.faltando.length;
-      return '<tr class="prod-det"><td colspan="9" style="background:var(--fundo-2, #f7f7f5);padding:10px 12px">' +
+      return '<tr class="prod-det"><td colspan="10" style="background:var(--fundo-2, #f7f7f5);padding:10px 12px">' +
         '<div class="ap-acoes" style="margin:0 0 8px">' +
           (f.identificados
             ? '<button class="btn-linha" data-cn-prod="' + U.esc(f.chave) + '">Conciliar os ' + f.identificados +
@@ -708,6 +719,8 @@ ERP.conciliacao = (function () {
               (i.sem_pagamento ? '<div class="sub">' + U.esc(i.sem_pagamento.motivo) + ' · ' +
                 U.esc(i.sem_pagamento.por || '') + '</div>' : '') +
               (i.situacao === 'acima' ? '<div class="sub erro">' + U.brl(i.excesso) + ' acima do saldo</div>' : '') +
+              (i.combo_ids ? '<div class="sub">PIX único de ' + U.brl(i.combo_total) + ' com ' + (i.combo_ids.length - 1) +
+                ' outro(s) repasse(s) do médico</div>' : '') +
               (i.fora_padrao ? '<div class="sub erro">' + pctTxt(i.pct) + ' — fora do padrão de ' + pctTxt(f.padrao.pct) + '</div>'
                 : (i.situacao === 'identificado_parcial' || i.situacao === 'parcial') && i.pct ? '<div class="sub">' + pctTxt(i.pct) + ' do valor</div>' : '') +
             '</td>' +
@@ -720,7 +733,9 @@ ERP.conciliacao = (function () {
             '<td class="num' + (i.saldo_depois > 0.004 && !i.sem_pagamento ? ' erro' : '') + '">' +
               (i.sem_pagamento ? '—' : U.num(i.saldo_depois)) + '</td>' +
             '<td class="mono sub">' + (i.pago_em ? U.fData(i.pago_em) : '—') + '</td>' +
-            '<td class="acoes">' + (i.situacao === 'nao_pago'
+            '<td class="acoes">' + (i.conciliada && i.linha && ['parcela', 'parcelas'].indexOf(i.linha.alvo_tipo) > -1
+              ? '<button class="btn-sm" data-troca="' + i.linha.id + '">Trocar título</button>' : '') +
+              (i.situacao === 'nao_pago'
               ? '<button class="btn-sm" data-prod-sempg="' + i.parcela.id + '">Não vai ter pagamento</button>'
               : i.situacao === 'sem_pagamento'
                 ? '<button class="btn-sm" data-prod-desfaz="' + i.parcela.id + '">Desfazer</button>' : '') + '</td></tr>';
@@ -746,14 +761,22 @@ ERP.conciliacao = (function () {
           '</div>' +
           '<div class="ap-acoes"><button class="btn-sm" id="cn-prod-abrir">Expandir todas</button>' +
             '<button class="btn-sm" id="cn-prod-fechar">Recolher todas</button>' +
-            '<button class="btn-sm" id="cn-prod-csv">Exportar todas</button></div>' +
+            '<button class="btn-sm" id="cn-prod-csv">Exportar todas</button>' +
+            /* v235: relatório no padrão (uma aba por produtividade), para
+               quem trabalha na conciliação sem abrir o módulo Produtividade */
+            '<button class="btn-linha" id="cn-prod-rel"' + (prodMarcadas.size ? '' : ' disabled') + '>Relatório das marcadas' +
+              (prodMarcadas.size ? ' (' + prodMarcadas.size + ')' : '') + '</button></div>' +
           '<div class="tabela-rolagem" style="margin:0 -14px"><table class="rel"><thead><tr>' +
+            '<th style="width:24px"><input type="checkbox" style="width:auto" id="cn-prod-todas" title="Marcar todas"' +
+              (grupos.length && grupos.every(function (f) { return prodMarcadas.has(f.chave); }) ? ' checked' : '') + '></th>' +
             '<th>Produtividade</th><th>Competência</th><th class="num">Médicos</th><th class="num">Pagos</th>' +
             '<th class="num">Parciais</th><th class="num">Não pagos</th><th class="num">Saldo a pagar</th><th class="num">Pago</th>' +
             '<th class="num">Total</th></tr></thead><tbody>' +
           grupos.map(function (f) {
             const aberto = prodAbertos.has(f.chave);
             return '<tr data-prod-toggle="' + U.esc(f.chave) + '" style="cursor:pointer">' +
+                '<td><input type="checkbox" style="width:auto" data-prod-marca="' + U.esc(f.chave) + '"' +
+                  (prodMarcadas.has(f.chave) ? ' checked' : '') + '></td>' +
                 '<td class="desc"><b>' + (aberto ? '▾ ' : '▸ ') + U.esc(f.titulo) + '</b>' +
                   (f.arquivo || f.periodo ? '<div class="sub">' + U.esc([f.arquivo, f.periodo].filter(Boolean).join(' · ')) +
                     '</div>' : '') +
@@ -910,7 +933,9 @@ ERP.conciliacao = (function () {
               '<div class="ap-acoes" style="margin-top:4px">' +
                 (l.situacao === 'conciliado'
                   ? '<button class="btn-sm" data-desconc="' + l.id + '">Desfazer</button>' +
-                    '<button class="btn-sm" data-reaponta="' + l.id + '">Trocar linha</button>'
+                    '<button class="btn-sm" data-reaponta="' + l.id + '">Trocar linha</button>' +
+                    (['parcela', 'parcelas'].indexOf(l.alvo_tipo) > -1
+                      ? '<button class="btn-sm" data-troca="' + l.id + '">Trocar título</button>' : '')
                   : '<button class="btn-sm" data-reabre="' + l.id + '">Reabrir</button>') +
               '</div>') +
           '</td></tr>';
@@ -1025,7 +1050,33 @@ ERP.conciliacao = (function () {
      quem preferir não decidir agora e ir corrigir o faturamento ou
      lançar uma glosa manual antes de voltar. */
   /* Liga as três ações de desfazer da aba "já conciliados". */
+  /* v235: TROCAR O TÍTULO de uma linha conciliada. Desfaz o pagamento
+     que a conciliação registrou e abre a linha nos possíveis, com a
+     lista de títulos, para escolher o certo. */
+  function trocarTitulo(id) {
+    const l = S.linhasExtrato().find(function (x) { return x.id === id; }) || {};
+    ERP.app.modal({
+      titulo: 'Trocar o título desta conciliação',
+      corpo: '<div class="ajuda"><b>' + U.fData(l.data) + ' · ' + U.esc(S.nomeDaLinha(l).slice(0, 40)) + ' · ' +
+          U.brl(Math.abs(l.valor || 0)) + '</b> — ' + U.esc(l.vinculo || '') + '</div>' +
+        '<div class="ajuda">O pagamento que a conciliação registrou nesse título é desfeito (o título volta a ' +
+          'ficar em aberto) e a linha vai para <b>Vínculos possíveis</b>, já aberta, para você escolher o ' +
+          'título certo.</div>' +
+        '<label for="tv-motivo">Por quê?</label><input id="tv-motivo" placeholder="ex.: era do outro projeto do médico">',
+      acoes: [{ txt: 'Trocar', cls: 'btn-aprovar', fn: function () {
+        const r = S.trocarVinculo(id, U.val('tv-motivo'));
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        aba = 'possiveis'; sel.clear(); abertaLinha = id; filtroDir = 'todos';
+        render(); ERP.app.atualizarContadores();
+        ERP.app.aviso('Vínculo desfeito — escolha o título certo na linha aberta.', 'ok');
+      } }]
+    });
+  }
   function ligarDesfazer() {
+    document.querySelectorAll('[data-troca]').forEach(function (b) {
+      b.addEventListener('click', function (e) { e.stopPropagation(); trocarTitulo(this.dataset.troca); });
+    });
     document.querySelectorAll('[data-desconc]').forEach(function (b) {
       b.addEventListener('click', function () {
         const id = this.dataset.desconc;
@@ -1767,6 +1818,22 @@ ERP.conciliacao = (function () {
     if (U.el('cn-lancar-lote')) {
       U.el('cn-lancar-lote').addEventListener('click', function () { lancar(Array.from(sel)); });
     }
+    box.querySelectorAll('[data-prod-marca]').forEach(function (c) {
+      c.addEventListener('click', function (e) { e.stopPropagation(); });
+      c.addEventListener('change', function () {
+        this.checked ? prodMarcadas.add(this.dataset.prodMarca) : prodMarcadas.delete(this.dataset.prodMarca);
+        render();
+      });
+    });
+    if (U.el('cn-prod-todas')) U.el('cn-prod-todas').addEventListener('change', function () {
+      const marcar = this.checked;
+      S.gruposProdutividade(U.val('cn-banco')).forEach(function (f) { marcar ? prodMarcadas.add(f.chave) : prodMarcadas.delete(f.chave); });
+      render();
+    });
+    if (U.el('cn-prod-rel')) U.el('cn-prod-rel').addEventListener('click', function () {
+      const fs = S.gruposProdutividade(U.val('cn-banco')).filter(function (f) { return prodMarcadas.has(f.chave); });
+      ERP.produtividade.relatorioDe(fs.map(loteDoFechamento));
+    });
     if (U.el('cn-prod-csv')) {
       U.el('cn-prod-csv').addEventListener('click', function () { exportarProdutividade(); });
     }
@@ -1919,10 +1986,15 @@ ERP.conciliacao = (function () {
         if (!f) return;
         /* v232: parcial entra (baixa o que saiu, o saldo fica); pago a
            mais fica de fora — precisa de decisão, não de baixa. */
+        const vistas = {};
         const pares = f.itens.filter(function (i) {
-          return i.linha && !i.conciliada && i.situacao !== 'acima';
+          if (!i.linha || i.conciliada || i.situacao === 'acima' || vistas[i.linha.id]) return false;
+          vistas[i.linha.id] = true;
+          return true;
         }).map(function (i) {
-          return { linha: i.linha.id, alvo: { tipo: 'parcela', id: i.parcela.id } };
+          /* v235: o PIX único de dois repasses do médico baixa os dois */
+          return { linha: i.linha.id, alvo: i.combo_ids ? { tipo: 'parcelas', ids: i.combo_ids }
+            : { tipo: 'parcela', id: i.parcela.id } };
         });
         const r = S.conciliarLote(pares);
         render();

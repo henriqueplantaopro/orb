@@ -740,6 +740,7 @@ ERP.produtividade = (function () {
           }).join('') + '</div></div>' +
         '<div class="f"><label for="lp-f-busca">Buscar</label><input id="lp-f-busca" placeholder="projeto, quem importou…" value="' + U.esc(fLote.busca || '') + '"></div>' +
         '<button class="btn-sm" id="lp-f-limpar" style="align-self:flex-end">Limpar</button>' +
+        '<button class="btn-linha" id="lp-relatorio" style="align-self:flex-end">Relatórios</button>' +
         '<label style="font-weight:400;display:flex;gap:6px;align-items:center;align-self:flex-end;margin:0 0 6px">' +
           '<input type="checkbox" id="lp-f-ocultar" style="width:auto"' + (ocultar ? ' checked' : '') + '> ' +
           'Ocultar produtividades canceladas ou substituídas</label>' +
@@ -818,6 +819,273 @@ ERP.produtividade = (function () {
   /* "Sem horas": a composição é por quantidade (procedimento ou laudo). */
   const ehProcedimento = function (p) { return unidadeDa(p) !== 'plantao'; };
   const rotuloComposicao = function (p) { return VOC[unidadeDa(p)].Plur; };
+
+  /* ── RELATÓRIO DOS LANÇAMENTOS (v235) ────────────────────
+     Para descobrir quem AINDA NÃO RECEBEU de cada produtividade.
+     Escolhe-se um ou mais projetos, a competência e a situação do
+     médico; marcam-se os lançamentos, e cada um sai numa aba do
+     Excel — sempre com a situação, o valor da produtividade, o pago
+     e o saldo de cada médico. */
+  let fRel = null;
+  const SIT_MED = [['sem', 'Sem pagamento'], ['parcial', 'Pago parcialmente'], ['pago', 'Pago']];
+  /* Situação do médico pelo PAGAMENTO (o bloqueio vai na observação:
+     bloqueado também é "não recebeu"). */
+  function sitMedico(p) {
+    if (p.status === 'cancelado') return { k: 'cancelado', txt: 'Cancelado' };
+    if (p.status === 'pago' || S.saldoDe(p) <= 0.004) return { k: 'pago', txt: 'Pago' };
+    if (S.pagoDe(p.id) > 0.004) return { k: 'parcial', txt: 'Pago parcialmente' };
+    return { k: 'sem', txt: 'Sem pagamento' };
+  }
+  function linhasDoLote(l, sits) {
+    return S.todasParcelas().filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1; })
+      .map(function (p) {
+        const sm = sitMedico(p);
+        const cred = D.credor(p.credor) || {};
+        const pgs = S.pagamentosDe(p.id);
+        const ult = pgs.map(function (x) { return x.data; }).sort().pop() || '';
+        const emCurso = Math.round(S.emCursoDe(p.id).reduce(function (a, x) { return a + (x.valor || 0); }, 0) * 100) / 100;
+        const bl = bloqueioDa(p, l);
+        const pago = sm.k === 'cancelado' ? 0 : Math.round(S.pagoDe(p.id) * 100) / 100;
+        return {
+          medico: cred.nome || ERP.lancamento.nomeCredor(p.credor) || '', documento: cred.documento || '',
+          sit: sm.k, situacao: sm.txt, valor: p.valor, pago: pago, em_curso: emCurso,
+          saldo: sm.k === 'cancelado' ? 0 : S.saldoDe(p), ultimo: ult ? U.fData(ult) : '',
+          obs: [bl && sm.k !== 'pago' ? 'bloqueado' + (bl.motivo ? ': ' + bl.motivo : '') : '',
+            sm.k === 'cancelado' ? (p.sem_pagamento ? 'sem pagamento decidido' : 'título cancelado') +
+              (p.sem_pagamento && p.sem_pagamento.motivo ? ': ' + p.sem_pagamento.motivo : '') : '',
+            emCurso > 0 ? 'pagamento em andamento (solicitado, ainda não pago)' : '']
+            .filter(Boolean).join(' · ')
+        };
+      })
+      .filter(function (x) { return !sits.length || sits.indexOf(x.sit) > -1; })
+      .sort(function (a, b) { return a.medico.localeCompare(b.medico, 'pt-BR', { sensitivity: 'base' }); });
+  }
+  function abrirRelatorio() {
+    const todos = S.lotesProdutividade().filter(function (l) { return !l.cancelado; });
+    if (!todos.length) return ERP.app.aviso('Nenhuma produtividade lançada.', 'erro');
+    fRel = fRel || { centros: fLote.centro ? [fLote.centro] : [], comp: fLote.comp || '', sits: ['sem', 'parcial'], marcados: null };
+    const projs = todos.map(function (l) { return l.centro; })
+      .filter(function (v, i, a) { return a.indexOf(v) === i; })
+      .map(function (id) { return D.centro(id) || { id: id, curto: id }; })
+      .sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); });
+    const comps = todos.map(function (l) { return l.competencia; })
+      .filter(function (v, i, a) { return a.indexOf(v) === i; }).sort().reverse();
+    ERP.app.modal({
+      titulo: 'Relatório de produtividade',
+      fecharTxt: 'Cancelar',
+      corpo: '<div class="ajuda">Escolha os projetos, a competência e a situação dos médicos. Cada lançamento ' +
+          'marcado sai numa aba do Excel, com a situação, o valor, o pago e o saldo de cada médico.</div>' +
+        '<div class="filtros" style="margin-top:8px">' +
+          '<div class="f"><label for="rl-comp">Competência</label><select id="rl-comp"><option value="">Todas</option>' +
+            comps.map(function (c) { return '<option value="' + c + '"' + (fRel.comp === c ? ' selected' : '') + '>' + U.fComp(c) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="f"><span class="rotulo">Situação do médico</span><div class="f-marcas" id="rl-sit">' +
+            SIT_MED.map(function (o) {
+              const on = fRel.sits.indexOf(o[0]) > -1;
+              return '<label class="' + (on ? 'sel' : '') + '"><input type="checkbox" value="' + o[0] + '"' + (on ? ' checked' : '') + '> ' + o[1] + '</label>';
+            }).join('') + '</div><div class="sub">nenhuma marcada = todos os médicos</div></div>' +
+        '</div>' +
+        '<label for="rl-busca">Projetos</label>' +
+        '<input id="rl-busca" placeholder="buscar projeto…" style="margin-bottom:4px">' +
+        '<div style="display:flex;gap:6px;margin-bottom:4px"><button class="btn-sm" id="rl-proj-todos">Marcar todos</button>' +
+          '<button class="btn-sm" id="rl-proj-nenhum">Nenhum</button><span class="sub" style="align-self:center">nenhum marcado = todos</span></div>' +
+        '<div id="rl-projs" class="f-marcas" style="max-height:150px;overflow:auto;border:1px solid var(--line,#ddd);border-radius:6px;padding:6px">' +
+          projs.map(function (c) {
+            const on = fRel.centros.indexOf(c.id) > -1;
+            return '<label class="' + (on ? 'sel' : '') + '" data-nome="' + U.esc(String(c.curto || c.nome || '').toLowerCase()) + '">' +
+              '<input type="checkbox" value="' + c.id + '"' + (on ? ' checked' : '') + '> ' + U.esc(c.curto || c.nome) + '</label>';
+          }).join('') + '</div>' +
+        '<label style="margin-top:10px">Lançamentos (cada um vira uma aba)</label>' +
+        '<div id="rl-lotes"></div>',
+      acoes: [{ txt: 'Gerar relatório', cls: 'btn-aprovar', fn: gerarRelatorio }],
+      aoAbrir: function () {
+        const caixas = function (id) {
+          return Array.prototype.slice.call(document.querySelectorAll('#' + id + ' input:checked')).map(function (c) { return c.value; });
+        };
+        const ler = function () {
+          fRel.comp = U.val('rl-comp'); fRel.sits = caixas('rl-sit'); fRel.centros = caixas('rl-projs');
+          document.querySelectorAll('#rl-sit label, #rl-projs label').forEach(function (lb) {
+            lb.classList.toggle('sel', lb.querySelector('input').checked); });
+        };
+        const desenharLotes = function () {
+          const lotes = lotesDoRelatorio();
+          if (fRel.marcados === null) fRel.marcados = {};
+          U.el('rl-lotes').innerHTML = lotes.length
+            ? '<div style="display:flex;gap:6px;margin-bottom:4px"><button class="btn-sm" id="rl-lt-todos">Marcar todos</button>' +
+                '<button class="btn-sm" id="rl-lt-nenhum">Nenhum</button></div>' +
+              '<div style="max-height:220px;overflow:auto"><table><thead><tr><th></th><th>Projeto</th><th>Competência</th>' +
+              '<th class="num">Médicos</th><th class="num">Valor</th><th class="num">Saldo a pagar</th></tr></thead><tbody>' +
+              lotes.map(function (l) {
+                const c = D.centro(l.centro) || {};
+                const on = fRel.marcados[l.id] !== false;
+                const ps = S.todasParcelas().filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1 && p.status !== 'cancelado'; });
+                const saldo = Math.round(ps.reduce(function (a, p) { return a + S.saldoDe(p); }, 0) * 100) / 100;
+                return '<tr><td><input type="checkbox" style="width:auto" data-rl-lote="' + l.id + '"' + (on ? ' checked' : '') + '></td>' +
+                  '<td class="desc">' + U.esc(c.curto || c.nome || '—') + (l.arquivo ? '<div class="sub">' + U.esc(l.arquivo) + '</div>' : '') + '</td>' +
+                  '<td class="mono">' + U.fComp(l.competencia) + '</td><td class="num">' + l.medicos + '</td>' +
+                  '<td class="num">' + U.brl(l.valor) + '</td><td class="num">' + U.brl(saldo) + '</td></tr>';
+              }).join('') + '</tbody></table></div>'
+            : '<div class="vazio"><strong>Nenhum lançamento com esses filtros.</strong></div>';
+          document.querySelectorAll('[data-rl-lote]').forEach(function (c) {
+            c.addEventListener('change', function () { fRel.marcados[this.dataset.rlLote] = this.checked; });
+          });
+          const marcaTodos = function (v) { return function () {
+            lotesDoRelatorio().forEach(function (l) { fRel.marcados[l.id] = v; }); desenharLotes(); }; };
+          if (U.el('rl-lt-todos')) { U.el('rl-lt-todos').addEventListener('click', marcaTodos(true));
+            U.el('rl-lt-nenhum').addEventListener('click', marcaTodos(false)); }
+        };
+        U.el('rl-comp').addEventListener('change', function () { ler(); desenharLotes(); });
+        document.querySelectorAll('#rl-sit input, #rl-projs input').forEach(function (c) {
+          c.addEventListener('change', function () { ler(); desenharLotes(); });
+        });
+        U.el('rl-busca').addEventListener('input', function () {
+          const q = this.value.trim().toLowerCase();
+          document.querySelectorAll('#rl-projs label').forEach(function (lb) {
+            lb.style.display = !q || lb.dataset.nome.indexOf(q) > -1 ? '' : 'none'; });
+        });
+        const marcaProj = function (v) { return function () {
+          document.querySelectorAll('#rl-projs label').forEach(function (lb) {
+            if (lb.style.display !== 'none') lb.querySelector('input').checked = v; });
+          ler(); desenharLotes(); }; };
+        U.el('rl-proj-todos').addEventListener('click', marcaProj(true));
+        U.el('rl-proj-nenhum').addEventListener('click', marcaProj(false));
+        desenharLotes();
+      }
+    });
+  }
+  function lotesDoRelatorio() {
+    return S.lotesProdutividade().filter(function (l) {
+      if (l.cancelado) return false;
+      if (fRel.comp && l.competencia !== fRel.comp) return false;
+      if (fRel.centros.length && fRel.centros.indexOf(l.centro) < 0) return false;
+      return true;
+    }).sort(function (a, b) {
+      const ca = D.centro(a.centro) || {}, cb = D.centro(b.centro) || {};
+      return String(ca.curto || ca.nome || '').localeCompare(String(cb.curto || cb.nome || ''), 'pt-BR') ||
+        String(b.competencia).localeCompare(String(a.competencia));
+    });
+  }
+  function gerarRelatorio() {
+    const lotes = lotesDoRelatorio().filter(function (l) { return (fRel.marcados || {})[l.id] !== false; });
+    if (!lotes.length) return ERP.app.aviso('Marque ao menos um lançamento.', 'erro');
+    gerarRelatorioDe(lotes, fRel.sits.slice(), fRel.comp ? U.fComp(fRel.comp) : 'Todas', fRel.comp || 'todas');
+  }
+  /* A geração em si, para quem tem a lista de lançamentos na mão —
+     a aba de Lançamentos e a conciliação bancária (v235). */
+  function gerarRelatorioDe(lotes, sits, compTxt, compArq) {
+    const sitTxt = sits.length ? SIT_MED.filter(function (o) { return sits.indexOf(o[0]) > -1; })
+      .map(function (o) { return o[1]; }).join(', ') : 'Todas';
+    const e = D.empresa || {};
+    const emitido = ['Emitido em', U.fData(U.hoje()) + ' por ' + ((S.usuario() || {}).nome || '')];
+    /* simetria: toda coluna de valor com a mesma largura */
+    const W = 16;
+    const colunas = [
+      { titulo: 'Médico', largura: 38, valor: x => x.medico },
+      { titulo: 'CPF/CNPJ', largura: 18, valor: x => x.documento },
+      { titulo: 'Situação', largura: 18, valor: x => x.situacao },
+      { titulo: 'Valor da produtividade', largura: W, tipo: 'numero', valor: x => x.valor },
+      { titulo: 'Valor pago', largura: W, tipo: 'numero', valor: x => x.pago },
+      { titulo: 'Em pagamento', largura: W, tipo: 'numero', valor: x => x.em_curso },
+      { titulo: 'Saldo a pagar', largura: W, tipo: 'numero', valor: x => x.saldo },
+      { titulo: 'Último pagamento', largura: 14, tipo: 'data', valor: x => x.ultimo },
+      { titulo: 'Observação', largura: 40, valor: x => x.obs }
+    ];
+    const soma = (ls, k) => Math.round(ls.reduce(function (a, x) { return a + (x[k] || 0); }, 0) * 100) / 100;
+    const resumo = [];
+    const abas = lotes.map(function (l) {
+      const c = D.centro(l.centro) || {};
+      const nome = c.curto || c.nome || 'Projeto';
+      const ls = linhasDoLote(l, sits);
+      const conta = function (k) { return ls.filter(function (x) { return x.sit === k; }).length; };
+      const conf = l.confirmado_em ? 'confirmado em ' + U.fData(U.dataLocal(l.confirmado_em)) +
+        (l.confirmado_por ? ' por ' + l.confirmado_por : '') : 'NÃO confirmado (previsto)';
+      resumo.push({ projeto: nome, comp: U.fComp(l.competencia), arquivo: l.arquivo || '', fechamento: conf,
+        medicos: ls.length, sem: conta('sem'), parcial: conta('parcial'), pagos: conta('pago'),
+        valor: soma(ls, 'valor'), pago: soma(ls, 'pago'), em_curso: soma(ls, 'em_curso'), saldo: soma(ls, 'saldo') });
+      return {
+        titulo: nome + ' ' + U.fComp(l.competencia),
+        colunas: colunas, linhas: ls,
+        cabecalho: [[e.nome || 'HJM Dom Pedro', '', 'CNPJ', e.cnpj || ''],
+          ['Produtividade — ' + nome + ' · ' + U.fComp(l.competencia)],
+          ['Arquivo', l.arquivo || '—'], ['Fechamento', conf], ['Situação dos médicos', sitTxt], emitido],
+        rodape: [[], ['Médicos no relatório', String(ls.length)],
+          ['Sem pagamento', String(conta('sem'))], ['Pago parcialmente', String(conta('parcial'))], ['Pago', String(conta('pago'))]]
+          .concat(conta('cancelado') ? [['Cancelado', String(conta('cancelado'))]] : [])
+          .concat([[], ['Valor da produtividade', soma(ls, 'valor')], ['Valor pago', soma(ls, 'pago')],
+            ['Em pagamento', soma(ls, 'em_curso')], ['Saldo a pagar', soma(ls, 'saldo')]])
+      };
+    });
+    const colResumo = [
+      { titulo: 'Projeto', largura: 30, valor: x => x.projeto },
+      { titulo: 'Competência', largura: 12, valor: x => x.comp },
+      { titulo: 'Fechamento', largura: 30, valor: x => x.fechamento },
+      { titulo: 'Médicos', largura: 10, tipo: 'inteiro', valor: x => x.medicos },
+      { titulo: 'Sem pagamento', largura: 10, tipo: 'inteiro', valor: x => x.sem },
+      { titulo: 'Pago parcialmente', largura: 10, tipo: 'inteiro', valor: x => x.parcial },
+      { titulo: 'Pagos', largura: 10, tipo: 'inteiro', valor: x => x.pagos },
+      { titulo: 'Valor da produtividade', largura: W, tipo: 'numero', valor: x => x.valor },
+      { titulo: 'Valor pago', largura: W, tipo: 'numero', valor: x => x.pago },
+      { titulo: 'Em pagamento', largura: W, tipo: 'numero', valor: x => x.em_curso },
+      { titulo: 'Saldo a pagar', largura: W, tipo: 'numero', valor: x => x.saldo }
+    ];
+    const cabResumo = [[e.nome || 'HJM Dom Pedro', '', 'CNPJ', e.cnpj || ''],
+      ['Produtividade — resumo dos lançamentos'],
+      ['Competência', compTxt], ['Situação dos médicos', sitTxt], emitido];
+    const rodResumo = [[], ['Lançamentos', String(resumo.length)],
+      ['Valor da produtividade', soma(resumo, 'valor')], ['Valor pago', soma(resumo, 'pago')],
+      ['Em pagamento', soma(resumo, 'em_curso')], ['Saldo a pagar', soma(resumo, 'saldo')]];
+    ERP.app.fecharModal();
+    const nomeArq = 'produtividade-' + compArq + '-' + U.hoje();
+    if (abas.length === 1) {
+      const a = abas[0];
+      return ERP.exportar.abrir({ nome: nomeArq, titulo: a.titulo, subtitulo: 'Situação: ' + sitTxt,
+        colunas: a.colunas, linhas: a.linhas, cabecalho: a.cabecalho, rodape: a.rodape });
+    }
+    /* Mais de um: a primeira aba é o RESUMO (qual produtividade ainda
+       tem saldo), e depois uma aba por lançamento. PDF e CSV levam o
+       resumo. */
+    ERP.exportar.abrir({
+      nome: nomeArq, titulo: 'Resumo', subtitulo: 'Situação: ' + sitTxt,
+      colunas: colResumo, linhas: resumo, cabecalho: cabResumo, rodape: rodResumo,
+      abas: [{ titulo: 'Resumo', colunas: colResumo, linhas: resumo, cabecalho: cabResumo, rodape: rodResumo }].concat(abas)
+    });
+  }
+
+  /* Entrada para outras telas (a conciliação): já vem com os
+     lançamentos escolhidos; aqui só se escolhe a situação dos médicos. */
+  function relatorioDe(lotes) {
+    if (!lotes || !lotes.length) return ERP.app.aviso('Marque ao menos uma produtividade.', 'erro');
+    let sits = ['sem', 'parcial'];
+    ERP.app.modal({
+      titulo: 'Relatório de produtividade',
+      fecharTxt: 'Cancelar',
+      corpo: '<div class="ajuda">' + lotes.length + ' produtividade(s) marcada(s) — cada uma sai numa aba do Excel, ' +
+          'com a situação, o valor, o pago e o saldo de cada médico.</div>' +
+        '<div class="f" style="margin-top:8px"><span class="rotulo">Situação do médico</span><div class="f-marcas" id="rl-sit">' +
+          SIT_MED.map(function (o) {
+            const on = sits.indexOf(o[0]) > -1;
+            return '<label class="' + (on ? 'sel' : '') + '"><input type="checkbox" value="' + o[0] + '"' + (on ? ' checked' : '') + '> ' + o[1] + '</label>';
+          }).join('') + '</div><div class="sub">nenhuma marcada = todos os médicos</div></div>' +
+        '<ul style="margin:8px 0 0 18px">' + lotes.map(function (l) {
+          const c = D.centro(l.centro) || {};
+          return '<li>' + U.esc(c.curto || c.nome || '—') + ' · ' + U.fComp(l.competencia) +
+            (l.arquivo ? ' <span class="sub">' + U.esc(l.arquivo) + '</span>' : '') + '</li>';
+        }).join('') + '</ul>',
+      acoes: [{ txt: 'Gerar relatório', cls: 'btn-aprovar', fn: function () {
+        const comps = lotes.map(function (l) { return l.competencia; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
+        gerarRelatorioDe(lotes, sits, comps.length === 1 ? U.fComp(comps[0]) : comps.map(U.fComp).join(', '),
+          comps.length === 1 ? comps[0] : 'varias');
+      } }],
+      aoAbrir: function () {
+        document.querySelectorAll('#rl-sit input').forEach(function (c) {
+          c.addEventListener('change', function () {
+            sits = Array.prototype.slice.call(document.querySelectorAll('#rl-sit input:checked')).map(function (x) { return x.value; });
+            this.parentNode.classList.toggle('sel', this.checked);
+          });
+        });
+      }
+    });
+  }
 
   function detalheLote(l) {
     const ids = Array.isArray(l.titulo_ids) ? l.titulo_ids : [];
@@ -1249,6 +1517,7 @@ ERP.produtividade = (function () {
       b.addEventListener('click', function () { editarLote(this.dataset.lpEditar); });
     });
     if (U.el('lp-f-limpar')) U.el('lp-f-limpar').addEventListener('click', function () { fLote = {}; renderLotes(); });
+    if (U.el('lp-relatorio')) U.el('lp-relatorio').addEventListener('click', abrirRelatorio);
     document.querySelectorAll('[data-lp-fat]').forEach(function (b) {
       b.addEventListener('click', function () {
         const l = S.lotesProdutividade().find(function (x) { return x.id === this.dataset.lpFat; }.bind(this));
@@ -4321,5 +4590,6 @@ ERP.produtividade = (function () {
     return aplicarDigitado(id);
   }
 
-  return { montar: montar, ler: ler, formularioBancario: function (o) { return formularioBancario(o); } };
+  return { montar: montar, ler: ler, formularioBancario: function (o) { return formularioBancario(o); },
+    relatorioDe: relatorioDe };
 })();
