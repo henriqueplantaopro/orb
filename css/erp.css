@@ -1362,3 +1362,9 @@ table.rc-tab td.acoes > button{display:block;width:100%;margin:2px 0;white-space
 
 /* v226 — produto com o mesmo saldo em dois armazéns (Posição e custos) */
 tr.alerta td{background:#fff7e6;}
+
+/* v229 — conciliação: grupo de produtividade nos vínculos concretos */
+tr.cn-grupo{cursor:pointer;background:var(--bg,#f6f7f9);}
+tr.cn-grupo td{border-top:1px solid var(--line);}
+tr.cn-no-grupo td:nth-child(2){padding-left:18px;}
+tr.cn-separa td{background:transparent;padding-top:12px;font-size:12px;}
