@@ -19166,7 +19166,14 @@ ERP.store = (function () {
         'liberados para faturar (' + travados.slice(0, 3).map(function (i) {
           return (i.projeto || {}).curto; }).join(', ') + '). Veja a esteira.' };
     }
-    const partes = ratearNoGrupo(d.grupo, d.competencia, d.valor);
+    let partes = ratearNoGrupo(d.grupo, d.competencia, d.valor);
+    /* v237: NOTA ANTIGA DO PORTAL não tem previsão nem produtividade
+       para ratear — e a nota existe. Fica inteira no projeto principal
+       do grupo (a mesma regra do grupo de valor global sem base). */
+    if (!partes.length && d.sem_base_no_principal) {
+      const pr = principalDoGrupo(d.grupo);
+      if (pr) partes = [{ centro: pr, valor: Math.round(d.valor * 100) / 100, base: 0 }];
+    }
     if (!partes.length) return { erro: 'Não há base (confirmada ou prevista) para ratear o documento.' };
     const principal = partes[0].centro;
     /* Sem data informada, o recebimento previsto segue o prazo do
@@ -19182,6 +19189,12 @@ ERP.store = (function () {
       origem: d.origem || 'nota', arquivo: d.arquivo || null,
       grupo_faturamento: d.grupo,
       rateio_centros: partes,
+      /* vindos da importação do portal (v237): a nota já tem número,
+         chave, tomador e retenção */
+      cliente_doc: d.cliente_doc || undefined, nf_chave: d.nf_chave || undefined,
+      valor_retido: d.valor_retido || 0, retencoes: d.retencoes || undefined,
+      retencao_origem: d.retencao_origem || undefined,
+      competencia_presumida: d.competencia_presumida || undefined,
       forcar_sem_liberacao: true   // a checagem do grupo já foi feita acima
     });
     if (r.erro) return r;

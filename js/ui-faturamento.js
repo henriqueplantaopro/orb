@@ -3822,11 +3822,17 @@ ERP.faturamento = (function () {
         const preciso = irmas.find(function (c) { return casa(c, alvo, 'aliases_linha'); });
         if (preciso) return preciso.id;
       }
+      /* v237: cliente cujo projeto padrão fatura em nota única de
+         grupo (GHC): a sugestão é o grupo inteiro, não uma especialidade */
+      if (base && base.grupo_faturamento) return 'grupo:' + base.grupo_faturamento;
       return cli.centro_padrao;
     }
 
     const achado = D.centros.filter(function (c) { return c.ativo && c.tipo === 'projeto'; })
-      .find(function (c) { return casa(c, alvo); });
+      .find(function (c) { return casa(c, alvo); }) ||
+      /* nota antiga: o projeto pode já estar inativo */
+      D.centros.filter(function (c) { return !c.ativo && c.tipo === 'projeto'; })
+        .find(function (c) { return casa(c, alvo); });
     return achado ? achado.id : '';
   }
 
@@ -3838,7 +3844,8 @@ ERP.faturamento = (function () {
     const cli = clientePorDoc(nota.tomador.documento);
     /* Prioridade: percentual do PROJETO (é por contrato), depois as
        alíquotas do cliente, e só então o que vem destacado na NF. */
-    const centro = D.centro(centroDaNota(nota));
+    const esc0 = centroDaNota(nota);
+    const centro = /^grupo:/.test(esc0 || '') ? D.centro(S.principalDoGrupo(esc0.slice(6))) : D.centro(esc0);
     if (centro && centro.retencao_pct) {
       const v = Math.round(nota.valor * centro.retencao_pct) / 100;
       return {
@@ -3870,6 +3877,18 @@ ERP.faturamento = (function () {
     : Math.round((n.valor - retencaoDe(n).total) * 100) / 100;
 
   const jaLancada = n => S.contasReceber().some(function (r) { return r.numero === n.numero; });
+  /* v237: nota JÁ LANÇADA mostra o projeto que ficou no contas a
+     receber. Depois de recarregar a página, a tela perdia a escolha e
+     voltava a adivinhar — e a adivinhação aparecia em branco para o
+     projeto inativo, como se a nota tivesse ficado sem projeto. */
+  function projetoLancado(n) {
+    const r = S.contasReceber().find(function (x) { return x.numero === n.numero; }) || {};
+    if (r.grupo_faturamento) return '<span>Nota única · ' + U.esc(r.grupo_faturamento) + '</span>' +
+      '<div class="sub">rateada em ' + ((r.rateio_centros || []).length || 1) + ' projeto(s)</div>';
+    const c = D.centro(r.centro);
+    return c ? '<span>' + U.esc(c.curto || c.nome) + '</span>' + (c.ativo ? '' : '<div class="sub">inativo</div>')
+      : '<span class="sub">—</span>';
+  }
 
   /* v224: AGRUPADO POR CLIENTE, como no cadastro de projetos, com os
      projetos de cada cliente embaixo — antes era por unidade (cidade),
@@ -3892,8 +3911,19 @@ ERP.faturamento = (function () {
       return U.porNome({ nome: a }, { nome: b });
     });
     const estruturais = D.centros.filter(function (c) { return c.tipo !== 'projeto' && c.ativo; });
+    /* v237: NOTA ÚNICA DO GRUPO (o GHC: uma nota para todas as
+       especialidades). Aparece no alto do cliente, antes dos projetos. */
+    const optGrupos = function (lista) {
+      const gs = {};
+      lista.forEach(function (c) { if (c.grupo_faturamento) (gs[c.grupo_faturamento] = gs[c.grupo_faturamento] || []).push(c); });
+      return Object.keys(gs).sort().map(function (g) {
+        const v = 'grupo:' + g;
+        return '<option value="' + U.esc(v) + '"' + (v === sel2 ? ' selected' : '') + '>Nota única · ' + U.esc(g) +
+          ' (' + gs[g].length + ' projetos)</option>';
+      }).join('');
+    };
     return nomes.map(function (k) {
-      return '<optgroup label="' + U.esc(k) + '">' + porCli[k].sort(function (a, b) {
+      return '<optgroup label="' + U.esc(k) + '">' + optGrupos(porCli[k]) + porCli[k].sort(function (a, b) {
         return (b.ativo ? 1 : 0) - (a.ativo ? 1 : 0) || U.porNome({ nome: a.curto || a.nome }, { nome: b.curto || b.nome });
       }).map(opt).join('') + '</optgroup>';
     }).join('') +
@@ -3965,7 +3995,7 @@ ERP.faturamento = (function () {
           '<td class="desc" title="' + U.esc(n.discriminacao.slice(0, 300)) + '">' +
             U.esc(n.tomador.nome) + '<div class="sub">' + U.esc(n.tomador.documento) + ' · ' +
             U.esc(n.tomador.cidade) + '/' + U.esc(n.tomador.uf) + '</div></td>' +
-          '<td>' + (n.cancelada ? '—' :
+          '<td>' + (n.cancelada ? '—' : lancada ? projetoLancado(n) :
             '<select data-centro-nf="' + U.esc(n.numero) + '" style="min-width:200px">' +
               '<option value="">Escolher…</option>' +
               opcoesProjeto(centro) + '</select>' +
@@ -4198,6 +4228,19 @@ ERP.faturamento = (function () {
       const centro = centroDaNota(n);
       if (!centro) { semProjeto++; return; }
       const ret = retencaoDe(n);
+      if (/^grupo:/.test(centro)) {
+        const rg = S.faturarGrupo({
+          grupo: centro.slice(6), competencia: compDe(n), valor: n.valor,
+          numero: n.numero, emissao: n.emissao, nf_chave: n.verificacao,
+          cliente_doc: n.tomador.documento, cliente_nome: n.tomador.nome,
+          discriminacao: n.discriminacao,
+          valor_retido: ret.total, retencoes: ret.retencoes, retencao_origem: ret.origem,
+          competencia_presumida: n.competenciaPresumida && !comps[n.numero],
+          forcar_sem_liberacao: true, sem_base_no_principal: true
+        });
+        if (rg.ok) feitas++; else erros.push('NF ' + n.numero + ': ' + rg.erro);
+        return;
+      }
       const r = S.criarReceber({
         numero: n.numero, nf_chave: n.verificacao, emissao: n.emissao,
         cliente_doc: n.tomador.documento, cliente_nome: n.tomador.nome,
