@@ -147,7 +147,7 @@ ERP.remessa = (function () {
             (sel.has(pg.id) ? ' checked' : '') + '>') + '</td>' +
           '<td class="desc">' + U.esc(c.nome) + '<div class="sub">' + U.esc(c.documento || '—') + '</div></td>' +
           '<td class="mono">' + U.esc(p.doc || '—') + '<div class="sub">' + U.esc(p.descricao || '') + '</div></td>' +
-          '<td class="mono">' + U.fData(p.venc) + '</td>' +
+          '<td class="mono">' + U.fData(p.venc) + (p.comp ? '<div class="sub">comp. ' + U.fComp(p.comp) + '</div>' : '') + '</td>' +
           '<td class="num">' + U.brl(totalPg(pg)) + '</td>' +
           '<td class="desc">' + meio + '</td>' +
           '<td>' + (falta.length
@@ -268,7 +268,7 @@ ERP.remessa = (function () {
         return '<tr><td class="desc">' +
           U.esc(S.nomeCredorVisivel(p, ERP.lancamento.nomeCredor(p.credor)) || '—') +
           '<div class="sub">' + U.esc(S.descricaoVisivel(p)) + '</div></td>' +
-          '<td class="mono">' + U.fData(p.venc) + '</td>' +
+          '<td class="mono">' + U.fData(p.venc) + (p.comp ? '<div class="sub">comp. ' + U.fComp(p.comp) + '</div>' : '') + '</td>' +
           '<td class="num">' + U.brl(totalPg(pg)) + '</td>' +
           '<td><span class="badge b-aguardando">' + U.esc(pg.forma || '—') + '</span></td>' +
           '<td class="acoes">' + (S.pode('pagar')

@@ -14444,6 +14444,27 @@ ERP.store = (function () {
     return n;
   }
 
+  /* v266: de qual projeto e competência é o título que uma linha JÁ
+     conciliada quitou — para o filtro de projeto e para a coluna de
+     competência valerem também para o que já foi feito. */
+  function ondeDaLinha(l) {
+    const daParcela = function (p) {
+      if (!p) return {};
+      return { centro: ((p.rateio || [])[0] || {}).centro || p.centro || '', competencia: p.comp || '' };
+    };
+    if (l.alvo_tipo === 'parcela') return daParcela(parcela(l.alvo_id));
+    if (l.alvo_tipo === 'parcelas') return daParcela(parcela((l.alvo_ids || [])[0]));
+    if (l.alvo_tipo === 'pagamento') {
+      const pg = st.pagamentos.find(function (x) { return x.id === l.alvo_id; });
+      return pg ? daParcela(parcela(pg.parcela_id)) : {};
+    }
+    if (l.alvo_tipo === 'receber') {
+      const rc = st.receber.find(function (x) { return x.id === l.alvo_id; });
+      return rc ? { centro: rc.centro || '', competencia: rc.competencia || '' } : {};
+    }
+    return {};
+  }
+
   /* v262: TODOS OS LANÇAMENTOS DO EXTRATO, numa lista só — conciliados,
      ignorados e pendentes (com a classificação de cada pendente). É a
      aba para quem sabe qual pagamento quer conciliar e não sabe em que
@@ -14465,14 +14486,19 @@ ERP.store = (function () {
       const c = classe[l.id] || null;
       const alvo = c ? (c.item.alvo || (c.item.cands || [])[0] || null) : null;
       const vinculo = l.situacao === 'pendente' ? '' : descreverVinculo(l);
-      return { linha: l, classe: c ? c.classe : null, item: c ? c.item : null, alvo: alvo, vinculo: vinculo };
+      const ond = l.situacao === 'conciliado' ? ondeDaLinha(l) : { centro: alvo ? alvo.centro : '', competencia: alvo ? alvo.competencia : '' };
+      return { linha: l, classe: c ? c.classe : null, item: c ? c.item : null, alvo: alvo, vinculo: vinculo,
+        centro: ond.centro || '', competencia: ond.competencia || '',
+        centros: c ? [c.item.alvo].concat(c.item.cands || []).filter(Boolean).map(function (a) { return a.centro; }) : [ond.centro] };
     }).filter(function (x) {
+      if (f.centro && x.centros.indexOf(f.centro) < 0) return false;
       if (!palavras.length) return true;
       const l = x.linha, v = Math.abs(Number(l.valor) || 0);
       const alvos = x.item ? [x.item.alvo].concat(x.item.cands || []).filter(Boolean) : [];
-      const texto = norm([l.memo, l.contraparte, l.meio, l.observacao, x.vinculo,
+      const texto = norm([l.memo, l.contraparte, l.meio, l.observacao, x.vinculo, x.competencia ? U.fComp(x.competencia) : '',
         U.brl(v), U.num(v), String(v)].concat(alvos.map(function (a) {
-          return [a.nome, a.projeto, a.codigo_hospital, a.detalhe, a.descricao, U.brl(a.valor), U.num(a.valor || 0)].join(' ');
+          return [a.nome, a.projeto, a.codigo_hospital, a.detalhe, a.descricao, U.brl(a.valor), U.num(a.valor || 0),
+            a.competencia ? String(a.competencia).split(',').map(function (c) { return U.fComp(c); }).join(' ') : ''].join(' ');
         })).join(' '));
       return palavras.every(function (p) { return texto.indexOf(p) > -1; });
     });
@@ -14833,7 +14859,7 @@ ERP.store = (function () {
 
         out.push({
           tipo: 'pagamento', id: pg.id, parcela_id: p.id,
-          nome: nomeCr, valor: total, data: pg.data,
+          nome: nomeCr, valor: total, data: pg.data, competencia: p.comp || '', centro: cp.id || '',
           projeto: cp.curto || cp.nome || '', codigo_hospital: cp.codigo_hospital || '',
           detalhe: (pg.situacao === 'liquidado'
             ? 'pagamento já baixado no sistema'
@@ -14928,13 +14954,25 @@ ERP.store = (function () {
             U.compDe(o.venc || '') === U.compDe(l.data);
         });
         const outroMes = outraComp && concorrente;
+        /* v266: O MESMO CREDOR COM O MESMO VALOR EM OUTRA COMPETÊNCIA.
+           A médica que recebe o mesmo valor todo mês tem o título de
+           outubro e o de novembro em aberto; o PIX de outubro casava como
+           CERTEZA com o de novembro, e a aprovação em lote quitava o mês
+           errado. Havendo o gêmeo, nenhum dos dois é certeza: vai para os
+           possíveis, com a competência à vista, e quem concilia escolhe. */
+        const gemeos = st.parcelas.filter(function (o) {
+          return o.id !== p.id && o.credor === p.credor && (o.comp || '') !== (p.comp || '') &&
+            ['aberto', 'parcial', 'previsto'].indexOf(o.status) > -1 &&
+            Math.abs((saldoDe(o) || o.valor) - v) <= 0.05;
+        }).map(function (o) { return o.comp; }).filter(Boolean);
         const cp = centroDaParcela(p) || {};
         out.push({
-          tipo: 'parcela', id: p.id, nome: nome, valor: v, data: p.venc,
+          tipo: 'parcela', id: p.id, nome: nome, valor: v, data: p.venc, competencia: p.comp || '', centro: cp.id || '',
+          gemeos: gemeos,
           projeto: cp.curto || cp.nome || '', codigo_hospital: cp.codigo_hospital || '',
           detalhe: (p.status === 'previsto' ? 'previsto' : 'em aberto') + ' · ' + U.brl(v) +
             ' · vence ' + U.fData(p.venc),
-          certeza: !parcialProd && perto(v) && nb.bate >= 2 && nb.fortes >= 1 && !outroMes,
+          certeza: !parcialProd && perto(v) && nb.bate >= 2 && nb.fortes >= 1 && !outroMes && !gemeos.length,
           outroMes: outroMes,
           parcial: parcialProd ? parcialProd.tipo : null,
           pct: parcialProd ? parcialProd.pct : null,
@@ -14951,7 +14989,9 @@ ERP.store = (function () {
               ? ' — mas vence em outra competência, e há parcela do mesmo valor vencendo neste mês'
               : outraComp
                 ? ' · vence em ' + U.fData(p.venc) + ', pagamento antecipado'
-                : ''),
+                : '') +
+            (gemeos.length ? ' — ATENÇÃO: o mesmo valor está em aberto também na competência ' +
+              gemeos.map(function (c) { return U.fComp(c); }).join(', ') + '; confira de qual mês é este pagamento' : ''),
           similaridade: nb.frac, diferenca: dif
         });
       });
@@ -14989,6 +15029,8 @@ ERP.store = (function () {
             out.push({
               tipo: 'parcelas', ids: g.map(function (x) { return x.p.id; }), id: g[0].p.id,
               nome: nomeC, valor: valor, data: g[0].p.venc,
+              competencia: g.map(function (x) { return x.p.comp || ''; }).filter(function (v, i, a) { return v && a.indexOf(v) === i; }).join(','),
+              centro: (centroDaParcela(g[0].p) || {}).id || '',
               projeto: projs.filter(function (v, i, a) { return v && a.indexOf(v) === i; }).join(' + '),
               detalhe: g.length + ' repasses: ' + g.map(function (x) { return U.num(x.v / 100); }).join(' + '),
               /* uma combinação só é certeza; duas que fecham, a pessoa escolhe */
@@ -15034,7 +15076,7 @@ ERP.store = (function () {
         if (dif / (alvo || 1) > 0.15) return;
         const cr = D.centro(r.centro) || {};
         out.push({
-          tipo: 'receber', id: r.id, nome: r.cliente_nome,
+          tipo: 'receber', id: r.id, nome: r.cliente_nome, competencia: r.competencia || '', centro: r.centro || '',
           valor: r.valor_liquido, valorBruto: r.valor_bruto, data: r.vencimento,
           projeto: cr.curto || cr.nome || '', codigo_hospital: cr.codigo_hospital || '',
           detalhe: (r.status === 'previsto' ? 'previsto' : 'faturado') + ' · NF ' + r.numero +
@@ -15063,6 +15105,9 @@ ERP.store = (function () {
       return (b.certeza ? 1 : 0) - (a.certeza ? 1 : 0) ||
              (a.outroMes ? 1 : 0) - (b.outroMes ? 1 : 0) ||
              Math.abs(a.diferenca) - Math.abs(b.diferenca) ||
+             /* v266: mesmo valor em meses diferentes — o mês mais antigo
+                primeiro (é o que se paga antes). */
+             String(a.competencia || '').localeCompare(String(b.competencia || '')) ||
              (a.dias || 0) - (b.dias || 0);
     });
   }
@@ -15402,7 +15447,7 @@ ERP.store = (function () {
       const lt = loteDoTitulo[p.titulo_id];
       const centro = lt ? lt.centro : ((p.rateio || [])[0] || {}).centro || '';
       const k = lt ? 'lote|' + lt.id : 'sem-lote|' + centro + '|' + (p.comp || '');
-      fechamentos[k] = fechamentos[k] || { chave: k, doc: p.doc, comp: lt ? (lt.competencia || p.comp) : p.comp,
+      fechamentos[k] = fechamentos[k] || { chave: k, doc: p.doc, comp: lt ? (lt.competencia || p.comp) : p.comp, centro: centro,
         titulo: nomeCentro(centro) || p.doc || 'Fechamento sem projeto',
         arquivo: lt ? (lt.arquivo || '') : '', periodo: lt ? (lt.periodo || '') : '', lote_id: lt ? lt.id : null, itens: [] };
       const nome = (D.credor(p.credor) || {}).nome || '';

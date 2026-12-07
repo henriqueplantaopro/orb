@@ -549,7 +549,10 @@ ERP.contas = (function () {
           (centros && centros.length > 14 ? '…' : '') + '</td>' +
         '<td class="num">' + U.brl(p.valor) + '</td>' +
         '<td class="num">' + (p.status === 'cancelado' ? '—' : U.brl(saldo)) + '</td>' +
-        '<td class="mono">' + U.fData(p.venc) + (atraso ? ' <span class="atraso">' + atraso + 'd</span>' : '') + '</td>' +
+        '<td class="mono">' + U.fData(p.venc) + (atraso ? ' <span class="atraso">' + atraso + 'd</span>' : '') +
+          /* v266: a competência do título embaixo do vencimento — título
+             igual em meses diferentes só se distingue por ela. */
+          (p.comp ? '<div class="sub" title="competência">comp. ' + U.fComp(p.comp) + '</div>' : '') + '</td>' +
         '<td class="mono col-baixa"' + (abaContas === 'pagas' ? '' : ' style="display:none"') + '>' +
           (p.pago_em ? U.fData(p.pago_em) : '—') + '</td>' +
         /* Por qual conta saiu o dinheiro: a contabilidade pede o
