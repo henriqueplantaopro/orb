@@ -18,6 +18,11 @@ ERP.conciliacao = (function () {
   let sel = new Set();
   let abertaLinha = null;
   let filtroDir = 'todos';   // 'todos' | 'entrada' | 'saida'
+  /* v262: DATA DO PAGAMENTO (vale em todas as abas de vínculo) e, na
+     aba "Todos os lançamentos", situação e busca por texto/valor. */
+  let filtroDe = '', filtroAte = '';
+  let filtroSit = 'todos';   // 'todos' | 'conciliado' | 'nao_conciliado'
+  let filtroBusca = '';
 
   function montar() {
     U.el('cn-arquivo').addEventListener('change', importar);
@@ -135,7 +140,8 @@ ERP.conciliacao = (function () {
 
     document.querySelectorAll('#cn-nav button').forEach(function (b) {
       b.setAttribute('aria-pressed', b.dataset.cn === aba);
-      const n = { concretos: g.concretos.length, possiveis: g.possiveis.length,
+      const n = { todos: S.lancamentosConciliacao ? S.linhasExtrato({ banco: banco }).length : 0,
+                  concretos: g.concretos.length, possiveis: g.possiveis.length,
                   sem: g.sem.length, produtividade: prod.length,
                   regras: S.regras().length,
                   /* arquivos no período escolhido, de todas as contas */
@@ -158,7 +164,8 @@ ERP.conciliacao = (function () {
         'do banco não traz um lançamento que está no extrato em tela (ex.: aplicação automática do Invest Fácil)">' +
         'Incluir lançamento que o arquivo não trouxe</button></div>' : '') +
       blocoConferencia(banco) +
-      (aba === 'concretos'     ? telaConcretos(g.concretos) :
+      (aba === 'todos'         ? telaTodos(banco) :
+       aba === 'concretos'     ? telaConcretos(g.concretos) :
        aba === 'possiveis'     ? telaPossiveis(g.possiveis) :
        aba === 'sem'           ? telaSem(g.sem) :
        aba === 'produtividade' ? telaProdutividade(prod) :
@@ -335,15 +342,24 @@ ERP.conciliacao = (function () {
   /* Entradas e saídas embaralhadas na mesma lista confundem na hora de
      procurar um valor — o filtro é raso de propósito (só esconde
      linhas), então não precisa zerar seleção nem mexer no resto. */
-  const porDirecao = itens => filtroDir === 'todos' ? itens :
-    itens.filter(function (i) { return filtroDir === 'entrada' ? i.linha.entrada > 0 : i.linha.saida > 0; });
+  const porDirecao = itens => itens.filter(function (i) {
+    if (filtroDe && i.linha.data < filtroDe) return false;
+    if (filtroAte && i.linha.data > filtroAte) return false;
+    return filtroDir === 'todos' || (filtroDir === 'entrada' ? i.linha.entrada > 0 : i.linha.saida > 0);
+  });
 
-  const filtroDirHTML = () =>
-    '<div class="ap-acoes" style="margin:0 0 8px">' +
+  const filtroDirHTML = (extra) =>
+    '<div class="ap-acoes cn-filtros" style="margin:0 0 8px;align-items:flex-end;flex-wrap:wrap">' +
       [['todos', 'Tudo'], ['entrada', 'Entradas'], ['saida', 'Saídas']].map(function (v) {
         return '<button class="btn-sm' + (filtroDir === v[0] ? ' btn-aprovar' : '') + '" data-cn-dir="' + v[0] + '">' +
           v[1] + '</button>';
       }).join('') +
+      /* v262: um dia só = mesma data nos dois campos (o "de" preenche o
+         "até" sozinho quando ele está vazio). */
+      '<div><label for="cn-de" class="sub">Pagamento de</label><input type="date" id="cn-de" value="' + filtroDe + '"></div>' +
+      '<div><label for="cn-ate" class="sub">até</label><input type="date" id="cn-ate" value="' + filtroAte + '"></div>' +
+      (filtroDe || filtroAte ? '<button class="btn-ghost" id="cn-limpa-data">limpar datas</button>' : '') +
+      (extra || '') +
     '</div>';
 
   const cab = (marcaTodos, extra, soma) =>
@@ -622,6 +638,62 @@ ERP.conciliacao = (function () {
           (chaves.length && soltos.length ? '<tr class="cn-separa"><td colspan="7"><b>Outros vínculos possíveis</b></td></tr>' : '') +
           soltos.map(function (i) { return linhaPossivel(i, false); }).join('')
         : '<tr><td colspan="7" class="vazio"><strong>Nada aqui.</strong></td></tr>') +
+      '</tbody></table></div>';
+  }
+
+  /* ── v262: TODOS OS LANÇAMENTOS ─────────────────────────
+     Uma lista só, sem a divisão em concretos / possíveis / sem
+     vínculo. É a aba de quem sabe qual pagamento quer conciliar e não
+     sabe em que grupo ele caiu: filtra o dia, a situação e busca pelo
+     nome (do extrato ou do título candidato) ou pelo valor. */
+  const ROT_CLASSE = { concreto: 'vínculo concreto', possivel: 'vínculo possível', sem: 'sem vínculo' };
+  function telaTodos(banco) {
+    const lista = S.lancamentosConciliacao(banco, { de: filtroDe, ate: filtroAte, situacao: filtroSit, busca: filtroBusca,
+      tipo: filtroDir === 'todos' ? '' : filtroDir });
+    const LIM = 300;
+    const extra = '<div><label for="cn-sit" class="sub">Situação</label><select id="cn-sit" data-sem-busca>' +
+        [['todos', 'Todos'], ['conciliado', 'Conciliados'], ['nao_conciliado', 'Não conciliados']].map(function (o) {
+          return '<option value="' + o[0] + '"' + (filtroSit === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div style="flex:1 1 260px"><label for="cn-busca" class="sub">Buscar</label><input id="cn-busca" value="' + U.esc(filtroBusca) +
+        '" placeholder="nome do favorecido, do título ou valor (ex.: 1.250,00)" autocomplete="off"></div>';
+    return '<div class="ajuda" style="margin:10px 0">Todos os lançamentos do extrato desta conta, conciliados ou não. ' +
+        'Use para achar um pagamento específico sem saber em que grupo de vínculo ele caiu.</div>' +
+      filtroDirHTML(extra) +
+      '<div class="sub" style="margin:0 0 6px">' + lista.length + ' lançamento(s)' +
+        (lista.length > LIM ? ' — mostrando os ' + LIM + ' mais recentes; filtre a data ou busque para ver os outros' : '') + '</div>' +
+      '<div class="tabela-rolagem" style="margin:0 -14px"><table><thead><tr><th>Data</th><th>No extrato do banco</th>' +
+      '<th>No sistema</th><th>Situação</th><th></th></tr></thead><tbody>' +
+      (lista.length ? lista.slice(0, LIM).map(function (x) {
+        const l = x.linha;
+        const sit = l.situacao === 'conciliado' ? '<span class="badge b-pago">conciliado</span>'
+          : l.situacao === 'ignorado' ? '<span class="badge b-cancelado">ignorado</span>'
+          : '<span class="badge b-aberto">pendente</span><div class="sub">' + (ROT_CLASSE[x.classe] || '') + '</div>';
+        const sistema = l.situacao !== 'pendente'
+          ? '<td class="cn-lado desc">' + U.esc(x.vinculo || '—') + '</td>'
+          : x.item && x.item.porAplicacao ? '<td class="cn-lado desc">' + (l.saida > 0 ? 'Aplicação financeira' : 'Resgate de aplicação') + '</td>'
+          : x.item && x.item.porRegra ? '<td class="cn-lado desc">Lançar em ' + U.esc(x.item.regra.conta) + '</td>'
+          : ladoSistema(x.alvo, Math.abs(l.valor));
+        let acoes = '';
+        if (l.situacao === 'conciliado') {
+          acoes = '<button class="btn-sm" data-desconc="' + l.id + '">Desfazer</button>' +
+            (['parcela', 'parcelas'].indexOf(l.alvo_tipo) > -1 ? '<button class="btn-sm" data-troca="' + l.id + '">Trocar título</button>' : '');
+        } else if (l.situacao === 'ignorado') {
+          acoes = '<button class="btn-sm" data-reabre="' + l.id + '">Reabrir</button>';
+        } else {
+          if (x.classe === 'concreto' || (x.classe === 'possivel' && x.alvo)) {
+            acoes += '<button class="btn-sm btn-aprovar" data-cn-um="' + l.id + '" title="Concilia com o que está na coluna No sistema">Conciliar</button>';
+          }
+          acoes += '<button class="btn-sm" data-cn-buscar="' + l.id + '">Buscar título</button>';
+          if (x.classe === 'sem') {
+            acoes += l.saida > 0 ? '<button class="btn-sm" data-cn-lanc="' + l.id + '">Lançar</button>'
+              : '<button class="btn-sm" data-cn-rec="' + l.id + '">Lançar como receita</button>';
+          }
+          acoes += '<button class="btn-sm btn-cancelar" data-cn-ign="' + l.id + '">Ignorar</button>';
+        }
+        return '<tr>' + linhaBase(l, false) + sistema + '<td>' + sit + '</td><td class="acoes">' + acoes + '</td></tr>';
+      }).join('')
+        : '<tr><td colspan="5" class="vazio"><strong>Nenhum lançamento com estes filtros.</strong></td></tr>') +
       '</tbody></table></div>';
   }
 
@@ -1801,6 +1873,48 @@ ERP.conciliacao = (function () {
     const box = U.el('cn-saida');
     box.querySelectorAll('[data-cn-dir]').forEach(function (b) {
       b.addEventListener('click', function () { filtroDir = this.dataset.cnDir; render(); });
+    });
+    /* v262: datas, situação e busca */
+    if (U.el('cn-de')) U.el('cn-de').addEventListener('change', function () {
+      filtroDe = this.value;
+      if (filtroDe && (!filtroAte || filtroAte < filtroDe)) filtroAte = filtroDe;
+      sel.clear(); render();
+    });
+    if (U.el('cn-ate')) U.el('cn-ate').addEventListener('change', function () {
+      filtroAte = this.value;
+      if (filtroAte && filtroDe && filtroDe > filtroAte) filtroDe = filtroAte;
+      sel.clear(); render();
+    });
+    if (U.el('cn-limpa-data')) U.el('cn-limpa-data').addEventListener('click', function () {
+      filtroDe = ''; filtroAte = ''; sel.clear(); render();
+    });
+    if (U.el('cn-sit')) U.el('cn-sit').addEventListener('change', function () { filtroSit = this.value; render(); });
+    if (U.el('cn-busca')) {
+      let t = null;
+      U.el('cn-busca').addEventListener('input', function () {
+        const v = this.value;
+        clearTimeout(t);
+        t = setTimeout(function () {
+          filtroBusca = v; render();
+          const i = U.el('cn-busca');
+          if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+        }, 250);
+      });
+    }
+    box.querySelectorAll('[data-cn-um]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const id = this.dataset.cnUm;
+        const g = S.classificarLinhas(U.val('cn-banco'));
+        const c = g.concretos.find(function (i) { return i.linha.id === id; });
+        const p = c ? null : g.possiveis.find(function (i) { return i.linha.id === id; });
+        if (!c && !p) return ERP.app.aviso('Esta linha mudou de situação — atualize a tela.', 'erro');
+        const par = c ? { linha: id, alvo: c.alvo, aplicacao: !!c.porAplicacao } : { linha: id, alvo: p.cands[0] };
+        const r = S.conciliarLote([par]);
+        render();
+        ERP.app.atualizarContadores();
+        ERP.app.aviso(r.n ? 'Lançamento conciliado.' : 'Não conciliou: ' + ((r.erros || [])[0] || 'confira a linha') + '.',
+          r.n ? 'ok' : 'erro');
+      });
     });
     box.querySelectorAll('[data-cn-sel]').forEach(function (chk) {
       chk.addEventListener('change', function () {

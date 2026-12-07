@@ -217,7 +217,10 @@
   function descricaoComTexto(desc, p) {
     const t = String((p && p.texto_complementar) || '').trim();
     const d = String(desc || '').trim();
-    if (!t || d.indexOf(t) > -1) return d;
+    /* v261: o texto da nota anterior já vem com o fixo — compara sem
+       ligar para quebras de linha e espaços, senão ele sairia duas vezes. */
+    const nz = x => x.replace(/\s+/g, ' ').toLowerCase();
+    if (!t || nz(d).indexOf(nz(t)) > -1) return d;
     return d ? d + ' ' + t : t;
   }
 

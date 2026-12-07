@@ -7640,6 +7640,75 @@ ERP.store = (function () {
     return cr.id;
   }
 
+  /* ── NATUREZAS (plano de contas) — v262 ─────────────────
+     Até aqui o plano só mudava por SQL. Agora quem lança cadastra a
+     natureza que falta na hora, e ela nasce DENTRO do grupo certo, com
+     o código seguinte do grupo (2.09 depois do 2.08), nunca solta no
+     fim da lista.
+
+     Quem pode: quem movimenta o Financeiro ou os Cadastros. A
+     assistente financeira tem os dois na matriz padrão; o banco (SQL
+     80) aceita a gravação por qualquer um dos dois — a mesma regra dos
+     dois lados, para não aparecer de novo o "o sistema deixou e o banco
+     recusou". */
+  const TIPOS_GRUPO_NATUREZA = ['receita', 'deducao', 'custo', 'despesa', 'nao_operacional'];
+  const podeCriarNatureza = () => podeMover('financeiro') || podeMover('cadastros') || pode('admin');
+  const partesCod = c => String(c).split('.').map(Number);
+  function compararCod(a, b) {
+    const x = partesCod(a), y = partesCod(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      const d = (x[i] === undefined ? -1 : x[i]) - (y[i] === undefined ? -1 : y[i]);
+      if (d) return d;
+    }
+    return 0;
+  }
+  function ordenarPlano() { D.plano.sort(function (a, b) { return compararCod(a.cod, b.cod); }); }
+  function proximoCodigoNatureza(pai) {
+    if (!pai) {
+      const max = D.plano.filter(function (p) { return p.nivel === 1; })
+        .reduce(function (m, p) { return Math.max(m, Number(p.cod) || 0); }, 0);
+      return String(max + 1);
+    }
+    const filhos = D.plano.filter(function (p) { return p.pai === pai; });
+    const max = filhos.reduce(function (m, p) { return Math.max(m, Number(String(p.cod).split('.')[1]) || 0); }, 0);
+    return pai + '.' + String(max + 1).padStart(2, '0');
+  }
+  function criarNatureza(d) {
+    d = d || {};
+    if (!podeCriarNatureza()) return { erro: 'Seu perfil não cadastra natureza — peça a quem movimenta o Financeiro ou os Cadastros.' };
+    const nome = String(d.nome || '').trim();
+    if (!nome) return { erro: 'Informe o nome da natureza.' };
+    const pai = d.pai ? String(d.pai) : '';
+    let conta;
+    if (pai) {
+      const g = D.plano.find(function (p) { return p.cod === pai && p.nivel === 1; });
+      if (!g) return { erro: 'Grupo ' + pai + ' não encontrado no plano.' };
+      if (D.plano.some(function (p) { return p.pai === pai && p.nome.trim().toLowerCase() === nome.toLowerCase(); })) {
+        return { erro: 'Já existe "' + nome + '" no grupo ' + pai + ' — ' + g.nome + '.' };
+      }
+      conta = { cod: proximoCodigoNatureza(pai), nome: nome, nivel: 2, pai: pai };
+    } else {
+      const tipo = String(d.tipo || '');
+      if (TIPOS_GRUPO_NATUREZA.indexOf(tipo) < 0) return { erro: 'Escolha o tipo do grupo (receita, dedução, custo, despesa ou não operacional) — é ele que coloca o grupo no lugar certo do DRE.' };
+      if (D.plano.some(function (p) { return p.nivel === 1 && p.nome.trim().toLowerCase() === nome.toLowerCase(); })) {
+        return { erro: 'Já existe um grupo chamado "' + nome + '".' };
+      }
+      conta = { cod: proximoCodigoNatureza(''), nome: nome, nivel: 1, tipo: tipo };
+    }
+    D.plano.push(conta);
+    ordenarPlano();
+    logar('natureza', conta.cod, 'cadastrou natureza', conta.cod + ' — ' + conta.nome);
+    return { ok: true, conta: conta };
+  }
+  /* Desfaz a criação quando o banco recusa: a natureza não pode ficar
+     só na memória (o lançamento que apontasse para ela cairia na FK). */
+  function desfazerNatureza(cod) {
+    const i = D.plano.findIndex(function (p) { return p.cod === cod; });
+    if (i < 0) return;
+    if (D.plano.some(function (p) { return p.pai === cod; })) return;
+    D.plano.splice(i, 1);
+  }
+
   function criarCargo(dados) {
     if (!pode('dp')) return { erro: 'Seu perfil não cadastra cargo.' };
     if (!dados.nome) return { erro: 'Informe o nome do cargo.' };
@@ -14375,6 +14444,40 @@ ERP.store = (function () {
     return n;
   }
 
+  /* v262: TODOS OS LANÇAMENTOS DO EXTRATO, numa lista só — conciliados,
+     ignorados e pendentes (com a classificação de cada pendente). É a
+     aba para quem sabe qual pagamento quer conciliar e não sabe em que
+     grupo de vínculo ele caiu: busca por nome, valor ou texto. */
+  function lancamentosConciliacao(bancoId, f) {
+    f = f || {};
+    const g = classificarLinhas(bancoId);
+    const classe = {};
+    g.concretos.forEach(function (i) { classe[i.linha.id] = { classe: 'concreto', item: i }; });
+    g.possiveis.forEach(function (i) { classe[i.linha.id] = { classe: 'possivel', item: i }; });
+    g.sem.forEach(function (i) { classe[i.linha.id] = { classe: 'sem', item: i }; });
+    const norm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const palavras = norm(f.busca).trim().split(/\s+/).filter(Boolean);
+    return linhasExtrato({ banco: bancoId, de: f.de, ate: f.ate, tipo: f.tipo }).filter(function (l) {
+      if (f.situacao === 'conciliado' && l.situacao !== 'conciliado') return false;
+      if (f.situacao === 'nao_conciliado' && l.situacao === 'conciliado') return false;
+      return true;
+    }).map(function (l) {
+      const c = classe[l.id] || null;
+      const alvo = c ? (c.item.alvo || (c.item.cands || [])[0] || null) : null;
+      const vinculo = l.situacao === 'pendente' ? '' : descreverVinculo(l);
+      return { linha: l, classe: c ? c.classe : null, item: c ? c.item : null, alvo: alvo, vinculo: vinculo };
+    }).filter(function (x) {
+      if (!palavras.length) return true;
+      const l = x.linha, v = Math.abs(Number(l.valor) || 0);
+      const alvos = x.item ? [x.item.alvo].concat(x.item.cands || []).filter(Boolean) : [];
+      const texto = norm([l.memo, l.contraparte, l.meio, l.observacao, x.vinculo,
+        U.brl(v), U.num(v), String(v)].concat(alvos.map(function (a) {
+          return [a.nome, a.projeto, a.codigo_hospital, a.detalhe, a.descricao, U.brl(a.valor), U.num(a.valor || 0)].join(' ');
+        })).join(' '));
+      return palavras.every(function (p) { return texto.indexOf(p) > -1; });
+    });
+  }
+
   const linhasExtrato = f => st.linhas.slice().filter(function (l) {
     f = f || {};
     return (!f.banco || l.banco === f.banco) &&
@@ -20021,10 +20124,100 @@ ERP.store = (function () {
     return t;
   }
 
+  /* v261: O TEXTO DA NOTA ANTERIOR DO MESMO PROJETO.
+
+     Todo mês quem fatura abria a última nota, copiava a descrição e
+     colava aqui, trocando a competência e uma ou outra quantidade. O
+     sistema já tem essa nota: o texto dela entra pronto, com as datas
+     e meses já passados para a competência nova. A pessoa só ajusta o
+     que de fato mudou (plantões, particularidades).
+
+     De onde vem, em ordem: a última NOTA do projeto (ou do faturamento
+     único do grupo) no contas a receber, de competência anterior — é
+     o texto que de fato saiu na NF; se não houver nota, o texto
+     escrito à mão na previsão de uma competência anterior. */
+  const MESES_PT = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
+    'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+  function textoNotaAnterior(centro, competencia, grupo) {
+    const ancora = centroAncoraDoFaturamento(centro);
+    const g = grupo || grupoDe(centro);
+    const notas = st.receber.filter(function (r) {
+      return r.competencia && r.competencia < competencia &&
+        ['nota', 'fatura'].indexOf(r.origem || 'nota') > -1 &&
+        ['cancelado', 'substituido'].indexOf(r.status) < 0 &&
+        String(r.discriminacao || '').trim() &&
+        (g ? (r.grupo_faturamento === g || r.centro === ancora) : r.centro === centro);
+    }).sort(function (a, b) {
+      return String(b.competencia).localeCompare(String(a.competencia)) ||
+        String(b.emissao || '').localeCompare(String(a.emissao || ''));
+    });
+    if (notas.length) {
+      const n = notas[0];
+      return { texto: String(n.discriminacao).trim(), competencia: n.competencia, numero: n.numero || '', fonte: 'nota' };
+    }
+    const pvs = st.previsoes.filter(function (pv) {
+      return pv.centro === ancora && pv.competencia < competencia && String(pv.discriminacao || '').trim();
+    }).sort(function (a, b) { return String(b.competencia).localeCompare(String(a.competencia)); });
+    if (pvs.length) return { texto: String(pvs[0].discriminacao).trim(), competencia: pvs[0].competencia, numero: '', fonte: 'previsao' };
+    return null;
+  }
+
+  /* Passa as datas e os meses do texto da competência antiga para a
+     nova. Só mexe no que está perto da competência antiga (um mês
+     antes até um mês depois) — "Contrato 05/2025" ou "Pregão 12/2024"
+     ficam como estão. Datas completas andam o mesmo número de meses;
+     último dia do mês vira último dia do mês novo (31/10 → 30/11). */
+  function trocarCompetenciaNoTexto(texto, de, para) {
+    const idx = c => Number(c.slice(0, 4)) * 12 + Number(c.slice(5, 7)) - 1;
+    const delta = idx(para) - idx(de);
+    if (!delta) return texto;
+    const base = idx(de);
+    const perto = (ano, mes) => Math.abs(ano * 12 + mes - 1 - base) <= 1;
+    const mover = (ano, mes) => { const k = ano * 12 + mes - 1 + delta; return { ano: Math.floor(k / 12), mes: k % 12 + 1 }; };
+    const ultimo = (ano, mes) => new Date(ano, mes, 0).getDate();
+    const p2 = n => String(n).padStart(2, '0');
+    let t = String(texto);
+    // dd/mm/aaaa
+    t = t.replace(/(^|[^\d])(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/g, function (m0, pre, d, m, a) {
+      const dia = +d, mes = +m, ano = +a;
+      if (mes < 1 || mes > 12 || dia < 1 || dia > 31 || !perto(ano, mes)) return m0;
+      const n = mover(ano, mes);
+      const novoDia = dia === ultimo(ano, mes) ? ultimo(n.ano, n.mes) : Math.min(dia, ultimo(n.ano, n.mes));
+      return pre + (d.length === 2 ? p2(novoDia) : novoDia) + '/' + (m.length === 2 ? p2(n.mes) : n.mes) + '/' + n.ano;
+    });
+    // mm/aaaa (sem dia antes)
+    t = t.replace(/(^|[^\d\/])(\d{1,2})\/(\d{4})(?!\d)/g, function (m0, pre, m, a) {
+      const mes = +m, ano = +a;
+      if (mes < 1 || mes > 12 || !perto(ano, mes)) return m0;
+      const n = mover(ano, mes);
+      return pre + (m.length === 2 ? p2(n.mes) : n.mes) + '/' + n.ano;
+    });
+    // "outubro/2026", "outubro de 2026", "Outubro 2026", "OUTUBRO-2026"
+    const re = new RegExp('(' + MESES_PT.join('|') + '|marco)(\\s*(?:\\/|-|de|\\s)\\s*)(\\d{4})', 'gi');
+    t = t.replace(re, function (m0, nome, sep, a) {
+      let mes = MESES_PT.indexOf(nome.toLowerCase().replace('marco', 'março')) + 1;
+      const ano = +a;
+      if (!mes || !perto(ano, mes)) return m0;
+      const n = mover(ano, mes);
+      let novo = MESES_PT[n.mes - 1];
+      if (nome === nome.toUpperCase()) novo = novo.toUpperCase();
+      else if (nome[0] === nome[0].toUpperCase()) novo = novo[0].toUpperCase() + novo.slice(1);
+      return novo + sep + n.ano;
+    });
+    return t;
+  }
+
+  function discriminacaoDoMesAnterior(centro, competencia, grupo) {
+    const a = textoNotaAnterior(centro, competencia, grupo);
+    if (!a) return null;
+    return Object.assign({}, a, { texto_original: a.texto, texto: trocarCompetenciaNoTexto(a.texto, a.competencia, competencia) });
+  }
+
   function discriminacaoDaNota(centro, competencia, grupo, detalhe) {
     const pv = previsaoAncora(centro, competencia);
     const escrito = pv ? String(pv.discriminacao || '').trim() : '';
-    return escrito || discriminacaoAntiga(pv) ||
+    const ant = escrito || discriminacaoAntiga(pv) ? null : discriminacaoDoMesAnterior(centro, competencia, grupo);
+    return escrito || discriminacaoAntiga(pv) || (ant && ant.texto) ||
       discriminacaoPadrao(centro, competencia, grupo, detalhe);
   }
 
@@ -20229,7 +20422,8 @@ ERP.store = (function () {
          isso: "escrito à mão" e "recuperado do campo antigo" pedem
          conferências diferentes de quem está olhando. */
       discriminacao_origem: (pvAncora && String(pvAncora.discriminacao || '').trim()) ? 'escrita'
-        : (discriminacaoAntiga(pvAncora) ? 'antiga' : 'sistema'),
+        : (discriminacaoAntiga(pvAncora) ? 'antiga'
+          : (discriminacaoDoMesAnterior(centro, competencia, grupo) ? 'anterior' : 'sistema')),
       /* O texto ambíguo do campo de observação: oferecido, nunca
          adotado sozinho. */
       discriminacao_candidata: discriminacaoCandidata(pvAncora),
@@ -24669,6 +24863,7 @@ ERP.store = (function () {
     empresaEmissora, origemDaEmpresaEmissora, definirEmpresaEmissora, apelidoEmpresa,
     dadosDaEmpresaParaRps, empresaDoLoteRps, anexarNotaEmitida,
     dossieFaturamento, editarFaturamento, discriminacaoDaNota, discriminacaoPadrao,
+    discriminacaoDoMesAnterior, trocarCompetenciaNoTexto,
     definirDiscriminacao, centroAncoraDoFaturamento, retencoesPrevistas,
     anexarAoFaturamento, removerAnexoDoFaturamento, pacoteDoFaturamento, nomeTipoAnexoFat,
     dadosParaEmissaoManual, salvarCliente, salvarRetencoesCliente,
@@ -24701,6 +24896,7 @@ ERP.store = (function () {
     dia20MesSeguinte, antecipaSeFimDeSemana,
     apuracaoPorEmpresa, empresaDoCNPJ, despesaPorEmpresa,
     pagamentoCruzado, contaCorrenteEmpresas, EMPRESA_PADRAO, conciliarMutuo, relatorioMutuos,
+    criarNatureza, desfazerNatureza, proximoCodigoNatureza, podeCriarNatureza, ordenarPlano, TIPOS_GRUPO_NATUREZA, lancamentosConciliacao,
     medicoSemPagamento, desfazerSemPagamento, semFaturamentoDaProdutividade, salvarContaBancaria, salvarDadosRemessa, extratosDaConta, conciliacoesPorArquivo, movimentacaoBancaria, painelMutuos,
     detalheRetencoes, tirarRetencaoRepetida,
     conciliarAplicacao, invalidarClassificacao, incluirLinhaManual, desfazerLinhaManual, moverExtrato, CODIGO_BANCO,

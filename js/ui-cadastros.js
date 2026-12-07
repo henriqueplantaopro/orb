@@ -31,7 +31,11 @@ ERP.cadastros = (function () {
       { id: 'projetos', nome: 'Projetos', req: 'lancar', reqModulo: 'cadastros', conta: function () {
           return D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo; }).length; } },
       { id: 'armazens', nome: 'Armazéns', req: 'estoque', conta: function () {
-          return D.armazens.filter(function (a) { return a.ativo; }).length; } }
+          return D.armazens.filter(function (a) { return a.ativo; }).length; } },
+      /* v262: o plano de naturezas ganhou tela. Quem movimenta o
+         Financeiro (a assistente) ou os Cadastros cadastra. */
+      { id: 'naturezas', nome: 'Naturezas', req: 'lancar', reqModulo: 'cadastros', conta: function () {
+          return D.plano.filter(function (p) { return p.nivel === 2; }).length; } }
     ] },
     { titulo: 'Receita', itens: [
       { id: 'clientes', nome: 'Clientes', req: 'faturar', conta: function () { return D.clientes.length; } },
@@ -84,7 +88,9 @@ ERP.cadastros = (function () {
       aba === 'fornecedores' ? credores('fornecedor') :
       aba === 'produtos'     ? produtos() :
       aba === 'armazens'     ? armazens() :
+      aba === 'naturezas'    ? ERP.naturezas.tela() :
                                credores('medico');
+    if (aba === 'naturezas') { ERP.naturezas.ligarTela(U.el('cad-saida'), render); return; }
     ligar();
   }
 

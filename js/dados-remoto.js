@@ -530,6 +530,18 @@ ERP.dadosRemoto = (function () {
         if (raiz && raiz !== p.cod) p.pai = raiz;
       }
     });
+    /* v262: ordem NUMÉRICA do código. O banco ordena como texto, e
+       "10" caía entre o "1.04" e o "2" — o grupo novo aparecia no
+       meio dos outros, e 2.10 antes de 2.09 só por acaso não. */
+    const partes = c => String(c).split('.').map(Number);
+    D.plano.sort(function (a, b) {
+      const x = partes(a.cod), y = partes(b.cod);
+      for (let i = 0; i < Math.max(x.length, y.length); i++) {
+        const d = (x[i] === undefined ? -1 : x[i]) - (y[i] === undefined ? -1 : y[i]);
+        if (d) return d;
+      }
+      return 0;
+    });
 
     diz('aplicando as permissões', MAPA.length, MAPA.length + 2);
     const { data: mz, error: errMz } = pMatriz ? await pMatriz : { data: null, error: null };

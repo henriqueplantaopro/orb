@@ -11475,8 +11475,11 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   /* O TEXTO DIGITADO CHEGA NA NOTA. Era gravado e descartado: o
      gerador do RPS montava a discriminacao por template. */
   const padrao = S.discriminacaoDaNota(centro, comp, null, '');
-  verificar('v142 — sem ninguem escrever, o sistema monta o texto da nota',
-    /Servi.os m.dicos prestados/.test(padrao), padrao.slice(0, 40));
+  /* v261: sem texto escrito, vale primeiro a NOTA ANTERIOR do projeto
+     (competencia trocada); so sem nota anterior entra o template. */
+  const anteriorV142 = S.discriminacaoDoMesAnterior(centro, comp, null);
+  verificar('v142 — sem ninguem escrever, o sistema monta o texto da nota (ou traz o da nota anterior — v261)',
+    anteriorV142 ? padrao === anteriorV142.texto : /Servi.os m.dicos prestados/.test(padrao), padrao.slice(0, 40));
   S.definirDiscriminacao(centro, comp, 'TEXTO DA GESTORA — medicao de maio');
   verificar('v142 — o texto escrito passa a valer',
     S.discriminacaoDaNota(centro, comp, null, '') === 'TEXTO DA GESTORA — medicao de maio', '');
@@ -11486,8 +11489,11 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     item && item.discriminacao === 'TEXTO DA GESTORA — medicao de maio',
     item ? item.discriminacao.slice(0, 40) : '(sem item)');
   S.definirDiscriminacao(centro, comp, '');
-  verificar('v142 — apagando, volta o texto do sistema com o protocolo',
-    /Autoriza..o: QA-142/.test(S.discriminacaoDaNota(centro, comp, null, '')), '');
+  verificar('v142 — apagando, volta o texto do sistema com o protocolo (ou o da nota anterior — v261)',
+    anteriorV142 ? S.discriminacaoDaNota(centro, comp, null, '') === anteriorV142.texto
+      : /Autoriza..o: QA-142/.test(S.discriminacaoDaNota(centro, comp, null, '')), '');
+  verificar('v142 — e o template continua com o protocolo',
+    /Autoriza..o: QA-142/.test(S.discriminacaoPadrao(centro, comp, null, '')), '');
   verificar('v142 — e o gerador pergunta num lugar so',
     /discriminacao: discriminacaoDaNota\(d\.centro, d\.competencia, d\.grupo, d\.detalhe\)/.test(sto), '');
 
@@ -11497,7 +11503,9 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     d.valor === 90000 && d.etapa === 'liberado' && d.protocolo === 'QA-142' && !!d.autorizado_por,
     JSON.stringify({ v: d.valor, e: d.etapa, p: d.protocolo }));
   verificar('v142 — e separa o texto escrito a mao do texto do sistema',
-    d.discriminacao_escrita === '' && d.discriminacao === d.discriminacao_padrao, '');
+    d.discriminacao_escrita === '' && (anteriorV142
+      ? d.discriminacao_origem === 'anterior' && d.discriminacao === anteriorV142.texto
+      : d.discriminacao === d.discriminacao_padrao), '');
 
   /* A EDICAO, com as duas travas. */
   /* v151: apagar o protocolo deixou de ser recusado. A trava fazia

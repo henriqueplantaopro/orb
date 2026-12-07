@@ -744,9 +744,18 @@ ERP.util = (function () {
     if (sel.id && inp.id) {
       document.querySelectorAll('label[for="' + sel.id + '"]').forEach(function (lb) { lb.htmlFor = inp.id; });
     }
-    const opcoesValidas = function () { return Array.from(sel.options).filter(function (o) { return o.value !== ''; }); };
-    const rotuloAtual = function () { const o = sel.options[sel.selectedIndex]; return o && o.value ? o.text : ''; };
+    /* v262: a opção vazia que É uma escolha ("Todos os projetos",
+       "Todas as naturezas", "— sem centro —") entra na lista: sem ela,
+       num filtro, não dava para voltar ao "todos" depois de escolher
+       um. Só o marcador de "escolha um" fica de fora. */
+    const vazioEscolhivel = o => o.value === '' && /^\s*(—\s*)?(todos|todas|nenhum|nenhuma|sem |qualquer)/i.test(o.text);
+    const opcoesValidas = function () { return Array.from(sel.options).filter(function (o) { return o.value !== '' || vazioEscolhivel(o); }); };
+    const rotuloAtual = function () { const o = sel.options[sel.selectedIndex]; return o && (o.value || vazioEscolhivel(o)) ? o.text : ''; };
     inp.value = rotuloAtual();
+    inp.disabled = sel.disabled;
+    /* quem dá foco no select escondido (aviso de campo obrigatório)
+       cai na caixa de busca */
+    sel.addEventListener('focus', function () { if (!sel.disabled) inp.focus(); });
     let vis = [], marcado = -1, tudo = true;
     function desenhar() {
       const palavras = norm(inp.value).trim().split(/\s+/).filter(Boolean);
@@ -770,6 +779,12 @@ ERP.util = (function () {
               (i === marcado ? 'ativo' : '') + '">' + esc(o.text) + '</li>';
           }).join('')
         : '<li class="vazio">Nada encontrado com "' + esc(inp.value.trim()) + '"</li>';
+      /* v262: ação no fim da lista (ex.: "+ Cadastrar nova natureza"),
+         levando o que foi digitado. */
+      if (opcoes.extra && (!opcoes.extra.pode || opcoes.extra.pode())) {
+        lista.innerHTML += '<li class="sel-busca-extra" data-extra="1" role="option">' + esc(opcoes.extra.texto) +
+          (!tudo && inp.value.trim() ? ' "' + esc(inp.value.trim()) + '"' : '') + '</li>';
+      }
       lista.hidden = false; inp.setAttribute('aria-expanded', 'true');
       posicionar();
       const at = lista.querySelector('li.ativo');
@@ -806,7 +821,9 @@ ERP.util = (function () {
       sel.value = o.value; inp.value = o.text; fechar();
       if (mudou) sel.dispatchEvent(new Event('change', { bubbles: true }));
     }
-    inp.addEventListener('focus', function () { tudo = true; marcado = -1; desenhar(); inp.select(); });
+    inp.addEventListener('focus', function () {
+      if (sel.disabled) { inp.disabled = true; inp.blur(); return; }
+      tudo = true; marcado = -1; desenhar(); inp.select(); });
     inp.addEventListener('input', function () { tudo = false; marcado = 0; desenhar(); });
     inp.addEventListener('keydown', function (e) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -822,12 +839,21 @@ ERP.util = (function () {
     });
     /* mousedown, não click: o click chegaria depois do blur fechar a lista */
     lista.addEventListener('mousedown', function (e) {
-      const li = e.target.closest ? e.target.closest('li[data-i]') : null;
       e.preventDefault();
+      const ex = e.target.closest ? e.target.closest('li[data-extra]') : null;
+      if (ex && opcoes.extra) {
+        const termo = tudo ? '' : inp.value.trim();
+        inp.value = rotuloAtual(); fechar(); inp.blur();
+        opcoes.extra.acao(sel, termo);
+        return;
+      }
+      const li = e.target.closest ? e.target.closest('li[data-i]') : null;
       if (li) escolher(vis[+li.dataset.i]);
     });
     inp.addEventListener('blur', function () { inp.value = rotuloAtual(); fechar(); });
     sel.addEventListener('change', function () { if (document.activeElement !== inp) inp.value = rotuloAtual(); });
+    /* para quem troca o valor ou as opções por código: redesenha o rótulo */
+    sel._buscaAtualizar = function () { inp.disabled = sel.disabled; if (document.activeElement !== inp) inp.value = rotuloAtual(); };
     return inp;
   }
 
