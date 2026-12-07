@@ -12208,7 +12208,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v151 — cada cobranca pronta tem caixa de marcar no RPS',
     /data-rps-sel=/.test(fatK), '');
   verificar('v151 — e o arquivo leva so as marcadas',
-    /S\.itensParaRPS\(rpsComp\)\.filter\(function \(i\) \{\s*\n\s*return \(rpsSel === null \|\| rpsSel\.has\(refRps\(i\)\)\) && !ehNacional\(i\);/.test(fatK), '');
+    /S\.itensParaRPS\(rpsComp\)\.filter\(function \(i\) \{\s*\n\s*return \(rpsSel === null \|\| rpsSel\.has\(refRps\(i\)\)\) && !foraDoArquivo\(i\);/.test(fatK), '');
   verificar('v151 — todas comecam marcadas: o caso comum segue um clique so',
     /let rpsSel = null;/.test(fatK) &&
     /rpsEscolhido = \(i, pronto\) => pronto && \(rpsSel === null \|\| rpsSel\.has\(refRps\(i\)\)\)/.test(fatK), '');

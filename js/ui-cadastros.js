@@ -187,7 +187,17 @@ ERP.cadastros = (function () {
           const val = p[c[0]] == null ? '' : (NUM_P[c[0]] ? U.num(p[c[0]]) : p[c[0]]);
           return '<div><label>' + c[1] + '</label><input data-pf="' + k + '" data-pf-campo="' + c[0] + '" value="' +
             U.esc(val) + '" placeholder="' + U.esc(c[2]) + '"></div>';
-        }).join('') + '</div></div>';
+        }).join('') + '</div>' +
+        /* v253: tipo de tributação do ISS (locação é "não incidência") e o
+           texto fixo que vai no fim de toda nota desse serviço (isenção,
+           dados bancários). */
+        '<div class="row2"><div><label>Tributação do ISS</label><select data-pf="' + k + '" data-pf-campo="trib_issqn">' +
+          [['1', 'Tributável'], ['2', 'Imunidade'], ['3', 'Exportação de serviço'], ['4', 'Não incidência (ex.: locação)']].map(function (o) {
+            return '<option value="' + o[0] + '"' + (String(p.trib_issqn || '1') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+          }).join('') + '</select></div><div></div></div>' +
+        '<label>Texto fixo no fim da descrição</label><textarea data-pf="' + k + '" data-pf-campo="texto_complementar" rows="3" ' +
+          'placeholder="ex.: observação de isenção, dados bancários">' + U.esc(p.texto_complementar || '') + '</textarea>' +
+        '</div>';
     }).join('');
   }
 
@@ -201,13 +211,17 @@ ERP.cadastros = (function () {
       '<div class="row2"><div><label for="em-nf-modo">Como esta empresa emite</label><select id="em-nf-modo">' +
         opt('rps_prefeitura', 'Arquivo de RPS da prefeitura (Barueri)', modo) +
         opt('nacional', 'Emissor Nacional (gov.br — NFS-e padrão nacional)', modo) +
+        opt('portal_manual', 'Portal próprio da prefeitura, emitido à mão (ex.: ISS Fortaleza)', modo) +
       '</select></div>' +
-      '<div><label for="em-nf-amb">Ambiente do Emissor Nacional</label><select id="em-nf-amb">' +
+      '<div class="so-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '><label for="em-nf-amb">Ambiente do Emissor Nacional</label><select id="em-nf-amb">' +
         opt('restrita', 'Produção restrita (teste, sem valor fiscal)', n.ambiente || 'restrita') +
         opt('producao', 'Produção (nota com valor fiscal)', n.ambiente || 'restrita') +
       '</select></div></div>' +
-      '<div id="em-nf-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '>' +
-      '<div class="row3">' +
+      '<div id="em-nf-nac"' + (modo === 'nacional' || modo === 'portal_manual' ? '' : ' style="display:none"') + '>' +
+      '<div class="ajuda so-portal"' + (modo === 'portal_manual' ? '' : ' style="display:none"') + '>A nota é emitida no portal da ' +
+        'prefeitura, à mão. O sistema não gera arquivo de RPS para esta empresa: na aba RPS do faturamento, cada cobrança ' +
+        'tem a <b>folha de emissão</b> com os dados e os códigos abaixo, para digitar no portal. Depois, importe o XML em Notas emitidas.</div>' +
+      '<div class="row3 so-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '>' +
         '<div><label for="em-nf-serie">Série da DPS</label><input id="em-nf-serie" value="' + v('serie_dps') + '" maxlength="5" placeholder="1"></div>' +
         '<div><label for="em-nf-prox">Começar a numeração em</label><input id="em-nf-prox" value="' + v('prox_dps') + '" inputmode="numeric" placeholder="1"></div>' +
         '<div><label for="em-nf-sn">Simples Nacional</label><select id="em-nf-sn">' +
@@ -218,7 +232,7 @@ ERP.cadastros = (function () {
         '<div><label for="em-nf-fone">Telefone (vai na nota)</label><input id="em-nf-fone" value="' + v('fone') + '" inputmode="numeric"></div>' +
         '<div><label for="em-nf-email">E-mail (vai na nota)</label><input id="em-nf-email" value="' + v('email') + '"></div>' +
       '</div>' +
-      '<div class="ajuda">A série precisa ser DIFERENTE da que o portal usa (o Emissor Nacional web usa 70000): ' +
+      '<div class="ajuda so-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '>A série precisa ser DIFERENTE da que o portal usa (o Emissor Nacional web usa 70000): ' +
         'série e número repetidos são recusados. O sistema reserva os números no servidor — duas pessoas ' +
         'emitindo ao mesmo tempo nunca pegam o mesmo.</div>' +
       '<h3 style="font-size:12px;margin:12px 0 4px">Perfis de serviço</h3>' +
@@ -227,7 +241,7 @@ ERP.cadastros = (function () {
           '<input type="file" id="em-pf-xml" accept=".xml" multiple style="display:none"></label>' +
         '<button class="btn-sm" id="em-pf-novo" type="button">+ Perfil em branco</button></div>' +
       '<div id="em-pf-lista">' + htmlPerfis() + '</div>' +
-      (e ? '<h3 style="font-size:12px;margin:12px 0 4px">Certificado digital (A1)</h3>' +
+      (e ? '<div class="so-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '><h3 style="font-size:12px;margin:12px 0 4px">Certificado digital (A1)</h3>' +
         '<div id="em-cert-status" class="ajuda">Consultando o servidor…</div>' +
         '<div class="row3"><div><label for="em-cert-arq">Arquivo .pfx</label><input type="file" id="em-cert-arq" accept=".pfx,.p12" style="border:none;padding:0"></div>' +
         '<div><label for="em-cert-senha">Senha do certificado</label><input type="password" id="em-cert-senha" autocomplete="new-password"></div>' +
@@ -237,7 +251,7 @@ ERP.cadastros = (function () {
           '<button class="btn-sm btn-cancelar" id="em-cert-tirar" type="button">Remover</button></div></div>' +
         '<div class="ajuda">O arquivo e a senha vão direto para a função do servidor, que confere se o certificado é ' +
           'desta empresa e o guarda cifrado. Ninguém — nem o administrador — consegue baixá-lo de volta pelo sistema.</div>' +
-        '' : '') +
+        '</div>' : '') +
       '</div>';
   }
 
@@ -263,7 +277,10 @@ ERP.cadastros = (function () {
   function ligarEmissao(e) {
     if (!U.el('em-nf-modo')) return;
     U.el('em-nf-modo').addEventListener('change', function () {
-      U.el('em-nf-nac').style.display = this.value === 'nacional' ? '' : 'none';
+      U.el('em-nf-nac').style.display = this.value === 'nacional' || this.value === 'portal_manual' ? '' : 'none';
+      const v = this.value;
+      document.querySelectorAll('.so-nac').forEach(function (x) { x.style.display = v === 'nacional' ? '' : 'none'; });
+      document.querySelectorAll('.so-portal').forEach(function (x) { x.style.display = v === 'portal_manual' ? '' : 'none'; });
       if (this.value === 'nacional') atualizarCert(e);
     });
     redesenharPerfis();
@@ -367,8 +384,8 @@ ERP.cadastros = (function () {
       return Object.assign({}, p, { id: p.id || S.proximoId('pf'),
         ctrib_nac: String(p.ctrib_nac || '').replace(/\D/g, ''), nbs: String(p.nbs || '').replace(/\D/g, '') });
     });
-    if (modo === 'nacional') {
-      if (serie === '70000') return { erro: ['em-nf-serie', 'A série 70000 é a do Emissor Nacional web — use outra (ex.: 1).'] };
+    if (modo === 'nacional' || modo === 'portal_manual') {
+      if (modo === 'nacional' && serie === '70000') return { erro: ['em-nf-serie', 'A série 70000 é a do Emissor Nacional web — use outra (ex.: 1).'] };
       const ruim = perfis.find(function (p) { return !p.nome || p.ctrib_nac.length !== 6; });
       if (ruim) return { erro: ['em-pf-novo', 'Todo perfil precisa de nome e código de tributação nacional com 6 dígitos.'] };
     }

@@ -561,6 +561,11 @@ ERP.faturamento = (function () {
   const rpsEscolhido = (i, pronto) => pronto && (rpsSel === null || rpsSel.has(refRps(i)));
 
   const ehNacional = i => S.modoEmissaoNfse(S.empresaEmissora(i.centro, i.competencia)) === 'nacional';
+  /* v253: empresa que emite no portal próprio da prefeitura (Fortaleza),
+     à mão: não vai no arquivo de RPS nem na Sefin — a linha oferece a
+     folha de emissão com os códigos do perfil. */
+  const ehPortal = i => S.modoEmissaoNfse(S.empresaEmissora(i.centro, i.competencia)) === 'portal_manual';
+  const foraDoArquivo = i => ehNacional(i) || ehPortal(i);
 
   function renderRPS() {
     const itens = S.itensParaRPS(rpsComp).filter(noSub);
@@ -576,8 +581,10 @@ ERP.faturamento = (function () {
     const quemEmite = S.empresaDoLoteRps(itens);
     const empRps = S.dadosDaEmpresaParaRps(quemEmite.empresa);
     const pend = itens.map(function (i) {
-      const nac = ehNacional(i);
-      return { item: i, nacional: nac, falta: nac ? S.pendenciasNacional(i) : ERP.rpsBarueri.pendencias(i, empRps) };
+      const nac = ehNacional(i), portal = ehPortal(i);
+      return { item: i, nacional: nac, portal: portal,
+        falta: portal ? (S.perfilNfseDoItem(i) ? [] : ['a empresa não tem perfil de serviço — Cadastros › Empresas'])
+          : nac ? S.pendenciasNacional(i) : ERP.rpsBarueri.pendencias(i, empRps) };
     });
     const prontos = pend.filter(function (p) { return !p.falta.length; });
     /* O que de fato vai no arquivo: pronto E escolhido. */
@@ -586,7 +593,7 @@ ERP.faturamento = (function () {
     /* v248: o arquivo de RPS é de Barueri; empresa do Emissor Nacional
        sai por outro botão, nota a nota, direto na Sefin. */
     const escNac = escolhidos.filter(function (p) { return p.nacional; });
-    const escRps = escolhidos.filter(function (p) { return !p.nacional; });
+    const escRps = escolhidos.filter(function (p) { return !p.nacional && !p.portal; });
     /* A empresa que vai no cabeçalho é a dos ESCOLHIDOS: o aviso de
        "notas de empresas diferentes" olhava o lote inteiro e
        acusava mistura que a escolha já tinha desfeito. */
@@ -650,7 +657,7 @@ ERP.faturamento = (function () {
               /* Com pendência não se marca: o item não pode ir no
                  arquivo de jeito nenhum, e uma caixa que não faz
                  nada é pior que caixa nenhuma. */
-              '<td>' + (p.falta.length
+              '<td>' + (p.portal ? '<span class="sub" title="emitida no portal da prefeitura">—</span>' : p.falta.length
                 ? '<span class="sub" title="falta cadastro — não pode ir no arquivo">—</span>'
                 : '<input type="checkbox" style="width:auto" data-rps-sel="' + U.esc(refRps(i)) + '"' +
                   (marcado ? ' checked' : '') + '>') + '</td>' +
@@ -660,14 +667,18 @@ ERP.faturamento = (function () {
                  ele escolher: sem ela, decidir quais marcar era
                  abrir a esteira e conferir uma a uma. */
               '<td class="sub">' + U.esc(S.apelidoEmpresa(S.empresaEmissora(i.centro, i.competencia))) +
-                (p.nacional ? '<div class="sub">Emissor Nacional' + ((S.perfilNfseDoItem(i) || {}).nome ? ' · ' + U.esc(S.perfilNfseDoItem(i).nome) : '') + '</div>' : '') + '</td>' +
+                (p.nacional ? '<div class="sub">Emissor Nacional' + ((S.perfilNfseDoItem(i) || {}).nome ? ' · ' + U.esc(S.perfilNfseDoItem(i).nome) : '') + '</div>' : '') +
+                (p.portal ? '<div class="sub">portal da prefeitura' + ((S.perfilNfseDoItem(i) || {}).nome ? ' · ' + U.esc(S.perfilNfseDoItem(i).nome) : '') + '</div>' : '') + '</td>' +
               '<td class="desc">' + U.esc(i.tomador_nome || '—') + '</td>' +
               '<td class="num">' + U.brl(i.valor) + '</td>' +
               '<td class="num sub">' + (ret ? U.brl(ret) : '—') + '</td>' +
               '<td>' + (p.falta.length
                 ? '<span class="badge b-vencido">falta cadastro</span><div class="sub erro">' +
                   U.esc(p.falta.join(' · ')) + '</div>'
-                : '<span class="badge b-pago">pronto</span>') + '</td></tr>';
+                : p.portal
+                  ? '<button class="btn-sm" data-rps-folha="' + U.esc(i.centro + '|' + i.competencia) + '" ' +
+                    'title="dados e códigos para digitar no portal da prefeitura">Folha de emissão</button>'
+                  : '<span class="badge b-pago">pronto</span>') + '</td></tr>';
           }).join('') + '</tbody></table>'
         : '<div class="vazio"><strong>Nada liberado para faturar nesta competência.</strong>' +
           'A esteira precisa chegar em "liberado para emissão de NF".</div>') +
@@ -721,7 +732,7 @@ ERP.faturamento = (function () {
     const prontasAgora = function () {
       const emp = S.dadosDaEmpresaParaRps(S.empresaDoLoteRps(S.itensParaRPS(rpsComp)).empresa);
       return S.itensParaRPS(rpsComp)
-        .filter(function (i) { return !(ehNacional(i) ? S.pendenciasNacional(i) : ERP.rpsBarueri.pendencias(i, emp)).length; })
+        .filter(function (i) { return !ehPortal(i) && !(ehNacional(i) ? S.pendenciasNacional(i) : ERP.rpsBarueri.pendencias(i, emp)).length; })
         .map(refRps);
     };
     if (U.el('rps-todos')) {
@@ -740,6 +751,9 @@ ERP.faturamento = (function () {
         renderRPS();
       });
     });
+    document.querySelectorAll('[data-rps-folha]').forEach(function (b) {
+      b.addEventListener('click', function () { pdfEmissaoManual(this.dataset.rpsFolha); });
+    });
     if (U.el('rps-nacional')) {
       U.el('rps-nacional').addEventListener('click', function () {
         const marcados = S.itensParaRPS(rpsComp).filter(function (i) {
@@ -756,7 +770,7 @@ ERP.faturamento = (function () {
         /* SÓ AS MARCADAS. Levava todas as prontas, e com isso o
            lote de cinco saía inteiro quando só uma devia sair. */
         const todos = S.itensParaRPS(rpsComp).filter(function (i) {
-          return (rpsSel === null || rpsSel.has(refRps(i))) && !ehNacional(i);
+          return (rpsSel === null || rpsSel.has(refRps(i))) && !foraDoArquivo(i);
         });
         const quem = S.empresaDoLoteRps(todos);
         /* UM ARQUIVO, UM PRESTADOR. O cabeçalho do RPS tem uma
@@ -2760,6 +2774,11 @@ ERP.faturamento = (function () {
     const e = S.dadosParaEmissaoManual(par[0], par[1]);
     if (ERP.app.erroDoRetorno(e)) return;
     const d = e.dossie, it = e.item, pr = e.prestador;
+    /* v253: o texto fixo do perfil (isenção, dados bancários) entra no
+       fim da descrição, igual ao que a DPS levaria. */
+    if (['nacional', 'portal_manual'].indexOf(S.modoEmissaoNfse(d.empresa)) > -1 && ERP.dpsNacional) {
+      it.discriminacao = ERP.dpsNacional.descricaoComTexto(it.discriminacao, S.perfilNfseDoItem(it));
+    }
     /* O documento do tomador fica guardado só com os dígitos; no
        portal ele é digitado com máscara, e conferir um CNPJ de
        catorze dígitos corridos contra a tela é onde o erro entra. */
@@ -2834,12 +2853,27 @@ ERP.faturamento = (function () {
     campo('Valor da nota', U.brl(d.valor));
     campo('Competência', U.fComp(d.competencia));
     campo('Vencimento previsto', d.vencimento ? U.fData(d.vencimento) : '');
-    const nfN = ((D.empresaPor(d.empresa) || {}).nfse) || {};
-    if (nfN.modo === 'nacional') {
-      campo('Onde emitir', 'Emissor Nacional — www.nfse.gov.br/EmissorNacional');
-      campo('Código de tributação nacional', nfN.ctrib_nac || 'NÃO CONFIGURADO — Cadastros › Empresas', !nfN.ctrib_nac);
-      if (nfN.ctrib_mun) campo('Código de tributação municipal', nfN.ctrib_mun);
-      if (nfN.aliq_iss != null) campo('Alíquota do ISS', U.num(nfN.aliq_iss) + '%');
+    const cadE = D.empresaPor(d.empresa) || {};
+    const nfN = cadE.nfse || {};
+    if (nfN.modo === 'nacional' || nfN.modo === 'portal_manual') {
+      /* v253: os códigos vêm do PERFIL de serviço do projeto (ou o
+         padrão da empresa) — são os mesmos que a DPS levaria. */
+      const pf = S.perfilNfseDoItem(it);
+      campo('Onde emitir', nfN.modo === 'nacional' ? 'Emissor Nacional — www.nfse.gov.br/EmissorNacional'
+        : 'Portal da prefeitura de ' + (cadE.municipio || pr.municipio || '') + (cadE.uf ? '/' + cadE.uf : ''));
+      if (!pf) campo('Códigos do serviço', 'NÃO CONFIGURADO — Cadastros › Empresas › perfis de serviço', true);
+      else {
+        const TRIB = { 1: 'Tributável', 2: 'Imunidade', 3: 'Exportação de serviço', 4: 'Não incidência' };
+        campo('Perfil', pf.nome);
+        campo('Código de tributação nacional', pf.ctrib_nac);
+        if (pf.ctrib_mun) campo('Código de tributação municipal', pf.ctrib_mun);
+        if (pf.nbs) campo('Código da NBS', pf.nbs);
+        campo('Tributação do ISS', TRIB[pf.trib_issqn || 1] || pf.trib_issqn);
+        if (pf.cst_piscofins) campo('PIS/COFINS (CST)', pf.cst_piscofins +
+          (pf.aliq_pis != null ? ' · PIS ' + U.num(pf.aliq_pis) + '% · COFINS ' + U.num(pf.aliq_cofins || 0) + '%' : ''));
+        if (pf.cst_ibscbs || pf.class_trib) campo('IBS/CBS (CST / cClassTrib)', (pf.cst_ibscbs || '—') + ' / ' + (pf.class_trib || '—'));
+        if (pf.ind_op) campo('Indicador de operação', pf.ind_op);
+      }
     } else {
       campo('Código do serviço', (e.servico.codigo_servico || '') +
         '   (LC 116 · item 4.07 — serviços médicos)');

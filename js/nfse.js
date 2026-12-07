@@ -319,6 +319,7 @@ ERP.nfse = (function () {
         return {
           cst_piscofins: texto(pc, 'CST'), aliq_pis: num(pc, 'pAliqPis'), aliq_cofins: num(pc, 'pAliqCofins'),
           tp_ret_piscofins: texto(pc, 'tpRetPisCofins'),
+          trib_issqn: texto(tribMun, 'tribISSQN'),
           ind_op: texto(pega(dps, 'IBSCBS'), 'cIndOp'), cst_ibscbs: texto(g, 'CST'), class_trib: texto(g, 'cClassTrib'),
           ptot_fed: num(pt, 'pTotTribFed'), ptot_est: num(pt, 'pTotTribEst'), ptot_mun: num(pt, 'pTotTribMun'),
           op_simp_nac: texto(pega(dps, 'regTrib'), 'opSimpNac'), reg_esp_trib: texto(pega(dps, 'regTrib'), 'regEspTrib'),
