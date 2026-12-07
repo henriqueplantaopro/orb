@@ -287,6 +287,7 @@ ERP.cadastros = (function () {
       const v = this.value;
       document.querySelectorAll('.so-nac').forEach(function (x) { x.style.display = v === 'nacional' ? '' : 'none'; });
       document.querySelectorAll('.so-portal').forEach(function (x) { x.style.display = v === 'portal_manual' ? '' : 'none'; });
+      document.querySelectorAll('.so-rps').forEach(function (x) { x.style.display = v === 'rps_prefeitura' ? '' : 'none'; });
       if (this.value === 'nacional') atualizarCert(e);
     });
     redesenharPerfis();
@@ -365,8 +366,22 @@ ERP.cadastros = (function () {
         '<div class="row2"><div><label for="nt-pf">Perfil</label><select id="nt-pf">' + perfis.map(function (p) {
           return '<option value="' + U.esc(p.id) + '"' + (p.padrao ? ' selected' : '') + '>' + U.esc(p.nome) + '</option>'; }).join('') + '</select></div>' +
         '<div><label for="nt-valor">Valor</label><input id="nt-valor" value="1,00" inputmode="decimal"></div></div>' +
+        '<label style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="nt-iss"> ISS retido pelo tomador</label>' +
+        '<div class="sub" id="nt-iss-dica"></div>' +
         '<label for="nt-desc">Descrição</label><input id="nt-desc" value="NOTA DE TESTE - PRODUCAO RESTRITA - SEM VALOR FISCAL">' +
         '<div id="nt-res" class="ajuda"></div>',
+      aoAbrir: function () {
+        /* O ISS retido acompanha o cadastro do cliente — é o que a nota
+           real vai levar, e é o que a regra do município confere (E0657). */
+        const marca = function () {
+          const cli = D.clientes.find(function (c) { return c.id === U.val('nt-cli'); }) || {};
+          const iss = (cli.retencoes || []).find(function (r) { return /ISS/i.test(r.tributo || ''); });
+          U.el('nt-iss').checked = !!iss;
+          U.el('nt-iss-dica').textContent = iss ? 'O cadastro deste cliente retém ISS (' + U.num(iss.aliquota) + '%).' :
+            'O cadastro deste cliente não retém ISS.';
+        };
+        U.el('nt-cli').addEventListener('change', marca); marca();
+      },
       acoes: [{ txt: 'Emitir teste', cls: 'btn-aprovar', fn: async function () {
         const btn = document.querySelector('.modal .btn-aprovar'); if (btn) btn.disabled = true;
         const res = U.el('nt-res');
@@ -381,14 +396,16 @@ ERP.cadastros = (function () {
           tomador_documento: cli.documento, tomador_nome: cli.nome, tomador_ibge: cli.codigo_ibge, tomador_cep: cli.cep,
           tomador_endereco: cli.endereco, tomador_numero: cli.numero, tomador_complemento: cli.complemento,
           tomador_bairro: cli.bairro, tomador_email: cli.email, valor: valor, discriminacao: U.val('nt-desc'),
-          competencia: U.mesAtual(), retencoes: [], local_prestacao: cli.codigo_ibge || ed.codigo_ibge } });
+          competencia: U.mesAtual(),
+          retencoes: U.el('nt-iss').checked ? [{ tributo: 'ISS', valor: Math.max(0.01, Math.round(valor * 2) / 100) }] : [],
+          local_prestacao: cli.codigo_ibge || ed.codigo_ibge } });
         if (dps.erros) { res.innerHTML = '<span class="erro">' + U.esc(dps.erros.join(' · ')) + '</span>'; if (btn) btn.disabled = false; return; }
         res.textContent = 'Enviando à Sefin (DPS ' + rv.numero + ')…';
         const r = await ERP.persistencia.chamarNfse({ acao: 'emitir', empresa: e.id, ambiente: 'restrita', dps_xml: dps.xml, referencia: 'teste' });
         if (btn) btn.disabled = false;
         if (!r.ok) {
           res.innerHTML = '<span class="badge b-vencido">recusada</span> <span class="erro">' + U.esc(r.erro ||
-            (r.erros || []).map(function (x) { return x.codigo + ' — ' + x.descricao + (x.complemento ? ' (' + x.complemento + ')' : ''); }).join(' · ') ||
+            (r.erros || []).map(ERP.dpsNacional.textoRejeicao).join(' · ') ||
             ('Sefin respondeu ' + r.status + ' ' + JSON.stringify(r.resposta || '').slice(0, 300))) + '</span>';
           return;
         }
@@ -503,6 +520,11 @@ ERP.cadastros = (function () {
            216, 807, 817 e 818 a noite inteira: o código de
            atividade errado estava trancado no código-fonte, e não
            havia onde corrigir. */
+        /* v259: o bloco do arquivo de RPS só aparece para quem emite por
+           arquivo de RPS — na Novaped (Emissor Nacional) e na filial CE
+           (portal) ele não é usado e confundia: os códigos dessas
+           empresas ficam nos PERFIS de serviço, mais abaixo. */
+        '<div class="so-rps"' + (((e && e.nfse) || {}).modo && e.nfse.modo !== 'rps_prefeitura' ? ' style="display:none"' : '') + '>' +
         '<h2 style="font-size:12px;margin:16px 0 6px">Emissão de RPS <span class="sub">— ' +
           'códigos fiscais desta empresa, como a prefeitura dela os conhece</span></h2>' +
         '<div class="row3">' +
@@ -521,6 +543,7 @@ ERP.cadastros = (function () {
         '</div>' +
         '<div class="ajuda">Em branco, a empresa herda o que estiver configurado para o grupo. ' +
           'Código errado aqui não trava nada aqui — volta como arquivo recusado pela prefeitura.</div>' +
+        '</div>' +
         blocoEmissao(e) +
         '<label class="hb-marca" style="display:flex;margin-top:10px">' +
           '<input type="checkbox" id="em-matriz"' + (e && e.matriz ? ' checked' : '') + '> ' +
