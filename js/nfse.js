@@ -97,6 +97,15 @@ ERP.nfse = (function () {
       if (todos[i].localName === 'InfNfse') blocos.push(todos[i]);
     }
     if (!blocos.length) {
+      /* v248: NFS-e do padrão NACIONAL (Emissor Nacional / Sefin).
+         A estrutura é outra (infNFSe + DPS), mas a saída é a mesma. */
+      const nac = [];
+      for (let i = 0; i < todos.length; i++) {
+        if (todos[i].localName === 'infNFSe') nac.push(todos[i]);
+      }
+      if (nac.length) return { ok: true, notas: nac.map(lerNacional), qtd: nac.length, padrao: 'nacional' };
+    }
+    if (!blocos.length) {
       return { erro: 'Nenhuma NFS-e encontrada no arquivo. Confira se é o XML da nota de ' +
         'serviço (e não o da NF-e de mercadoria).' };
     }
@@ -215,6 +224,113 @@ ERP.nfse = (function () {
     return { ok: true, notas: notas, qtd: notas.length };
   }
 
+  /* ── NFS-e padrão nacional ──────────────────────────────
+     infNFSe traz o que a Sefin apurou (número, chave, valores
+     finais); a DPS dentro dela traz o que o emissor declarou
+     (tomador, serviço, retenções). Os campos de retenção seguem a
+     NT 007: vRetCSLL leva a SOMA retida de PIS + COFINS + CSLL — a
+     mesma CSRF de 4,65% que o leitor ABRASF já sabe separar. */
+  function lerNacional(inf) {
+    const dps = pega(inf, 'infDPS');
+    const emit = filhoDireto(inf, 'emit');
+    const valNf = filhoDireto(inf, 'valores');
+    const toma = pega(dps, 'toma');
+    const vDps = filhoDireto(dps, 'valores');
+    const tribMun = pega(vDps, 'tribMun');
+    const tribFed = pega(vDps, 'tribFed');
+    const n = (no, tag) => valor(texto(no, tag));
+
+    const servicos = n(vDps, 'vServ');
+    const desconto = n(vDps, 'vDescIncond') + n(vDps, 'vDescCond');
+    const deducoes = n(vDps, 'vDR');
+    const tpRetIss = texto(tribMun, 'tpRetISSQN');
+    const issRetido = tpRetIss === '2' || tpRetIss === '3';
+    const iss = n(valNf, 'vISSQN');
+
+    const retencoes = [];
+    if (issRetido && iss > 0) retencoes.push({ tributo: 'ISS', valor: iss });
+    const irrf = n(tribFed, 'vRetIRRF');
+    if (irrf > 0) retencoes.push({ tributo: 'IRRF', valor: irrf });
+    const inss = n(tribFed, 'vRetCP');
+    if (inss > 0) retencoes.push({ tributo: 'INSS', valor: inss });
+    const csrf = n(tribFed, 'vRetCSLL');
+    let csrfSeparada = false;
+    if (csrf > 0) {
+      const partes = separarCsrf(servicos, csrf);
+      if (partes) {
+        retencoes.push({ tributo: 'PIS', valor: partes.PIS });
+        retencoes.push({ tributo: 'COFINS', valor: partes.COFINS });
+        retencoes.push({ tributo: 'CSLL', valor: partes.CSLL });
+        csrfSeparada = true;
+      } else retencoes.push({ tributo: 'CSLL', valor: csrf });
+    }
+    const totalRetido = Math.round(retencoes.reduce(function (s, r) { return s + r.valor; }, 0) * 100) / 100;
+
+    const id = inf.getAttribute('Id') || '';
+    const emissao = (texto(dps, 'dhEmi') || texto(inf, 'dhProc') || '').slice(0, 10);
+    const tEnd = pega(toma, 'end');
+    const vLiq = n(valNf, 'vLiq');
+    return {
+      padrao: 'nacional',
+      csrf_separada: csrfSeparada,
+      numero: texto(inf, 'nNFSe'),
+      codigo_verificacao: '',
+      chave: id.replace(/^NFS/, '') || null,
+      dps_id: (dps && dps.getAttribute('Id')) || '',
+      serie_dps: texto(dps, 'serie'), numero_dps: texto(dps, 'nDPS'),
+      emissao: emissao,
+      competencia: (texto(dps, 'dCompet') || emissao).slice(0, 7),
+      /* cStat 100 = gerada. Cancelamento vem como evento à parte; a
+         nota em si continua com 100 — quem diz é o evento. */
+      cancelada: false,
+      ambiente: texto(inf, 'ambGer') === '2' && texto(dps, 'tpAmb') === '2' ? 'restrita' : 'producao',
+      prestador_doc: soDigitos(texto(emit, 'CNPJ') || texto(emit, 'CPF')),
+      prestador_nome: texto(emit, 'xNome'),
+      prestador_im: texto(emit, 'IM'),
+      tomador_doc: soDigitos(texto(toma, 'CNPJ') || texto(toma, 'CPF')),
+      tomador_nome: texto(toma, 'xNome'),
+      tomador: {
+        logradouro: texto(tEnd, 'xLgr'), numero: texto(tEnd, 'nro'), complemento: texto(tEnd, 'xCpl'),
+        bairro: texto(tEnd, 'xBairro'), cidade_ibge: texto(tEnd, 'cMun'), cep: texto(tEnd, 'CEP'),
+        email: texto(toma, 'email')
+      },
+      discriminacao: (texto(dps, 'xDescServ') || '').replace(/\s+/g, ' ').trim(),
+      item_lista: texto(dps, 'cTribNac'),
+      trib_municipal: texto(dps, 'cTribMun'),
+      nbs: texto(dps, 'cNBS'),
+      municipio: texto(dps, 'cLocPrestacao'),
+      municipio_incidencia: texto(inf, 'cLocIncid'),
+      valor_servicos: servicos,
+      deducoes: deducoes,
+      desconto: desconto,
+      /* vLiq da Sefin já desconta retenções e descontos. */
+      valor_liquido: vLiq,
+      iss: iss,
+      iss_retido: issRetido,
+      aliquota: n(valNf, 'pAliqAplic'),
+      ibs: n(inf, 'vIBSTot'), cbs: n(inf, 'vCBS'),
+      /* Códigos fiscais que a contabilidade usou — viram o "perfil de
+         serviço" da empresa para emitir pelo sistema. */
+      fiscal: (function () {
+        const pc = pega(tribFed, 'piscofins');
+        const g = pega(pega(dps, 'IBSCBS'), 'gIBSCBS');
+        const pt = pega(vDps, 'pTotTrib');
+        const num = (no, t) => { const x = texto(no, t); return x === '' ? null : valor(x); };
+        return {
+          cst_piscofins: texto(pc, 'CST'), aliq_pis: num(pc, 'pAliqPis'), aliq_cofins: num(pc, 'pAliqCofins'),
+          tp_ret_piscofins: texto(pc, 'tpRetPisCofins'),
+          ind_op: texto(pega(dps, 'IBSCBS'), 'cIndOp'), cst_ibscbs: texto(g, 'CST'), class_trib: texto(g, 'cClassTrib'),
+          ptot_fed: num(pt, 'pTotTribFed'), ptot_est: num(pt, 'pTotTribEst'), ptot_mun: num(pt, 'pTotTribMun'),
+          op_simp_nac: texto(pega(dps, 'regTrib'), 'opSimpNac'), reg_esp_trib: texto(pega(dps, 'regTrib'), 'regEspTrib'),
+          serie_dps: texto(dps, 'serie'), c_loc_emi: texto(dps, 'cLocEmi'),
+          fone: texto(pega(dps, 'prest'), 'fone'), email: texto(pega(dps, 'prest'), 'email')
+        };
+      })(),
+      retencoes: retencoes,
+      valor_retido: totalRetido
+    };
+  }
+
   /* Converte as notas do XML para o MESMO formato que o leitor de TXT
      do portal produz, para a tela de notas emitidas servir aos dois.
      A tela já sabe escolher projeto, conferir competência, marcar o
@@ -233,8 +349,9 @@ ERP.nfse = (function () {
         documentoPrestador: n.prestador_doc || '',
         tomador: {
           documento: n.tomador_doc || '', nome: n.tomador_nome || '',
-          logradouro: '', numero: '', complemento: '', bairro: '',
-          cidade: '', uf: '', cep: '', email: ''
+          logradouro: (n.tomador || {}).logradouro || '', numero: (n.tomador || {}).numero || '',
+          complemento: (n.tomador || {}).complemento || '', bairro: (n.tomador || {}).bairro || '',
+          cidade: '', uf: '', cep: (n.tomador || {}).cep || '', email: (n.tomador || {}).email || ''
         },
         discriminacao: n.discriminacao || '',
         municipioPrestacao: n.municipio || '',
@@ -253,6 +370,8 @@ ERP.nfse = (function () {
         deducoes: n.deducoes || 0, desconto: n.desconto || 0,
         competencia: n.competencia, competenciaOrigem: 'xml', competenciaConflito: false,
         chave: n.chave || null,
+        padrao: n.padrao || 'abrasf',
+        dps_id: n.dps_id || null,
         arquivo: nomeArquivo || 'XML'
       };
     });
@@ -276,5 +395,5 @@ ERP.nfse = (function () {
     };
   }
 
-  return { ler: ler, valor: valor, comoLote: comoLote, separarCsrf: separarCsrf };
+  return { ler: ler, valor: valor, comoLote: comoLote, separarCsrf: separarCsrf, lerNacional: lerNacional };
 })();

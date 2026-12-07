@@ -20,7 +20,9 @@
    Rodar: node varredura-formato.js */
 const fs = require('fs'), path = require('path');
 const dir = path.join(__dirname, 'js');
-const isentos = ['pdf.js', 'util.js', 'exportar.js'];
+/* dps-nacional.js: o leiaute da Sefin EXIGE ponto decimal (1234.56) —
+   é dado de máquina dentro do XML, não número exibido. */
+const isentos = ['pdf.js', 'util.js', 'exportar.js', 'dps-nacional.js'];
 let achados = 0;
 
 fs.readdirSync(dir).filter(f => /\.js$/.test(f) && isentos.indexOf(f) < 0).forEach(function (arq) {

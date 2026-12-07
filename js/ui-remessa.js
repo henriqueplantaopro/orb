@@ -154,7 +154,8 @@ ERP.remessa = (function () {
             ? '<span class="badge b-reprovado">' + falta.join(' · ') + '</span>'
             : (pg.ocorrencia_banco
                 ? '<span class="badge b-pendente">recusado antes</span><div class="sub">' + U.esc(pg.ocorrencia_banco) + '</div>'
-                : '<span class="badge b-aprovado">aprovado ' + (pg.autorizado_por ? 'por ' + U.esc(pg.autorizado_por) : '') + '</span>')) + '</td>' +
+                : '<span class="badge b-aprovado">aprovado ' + (pg.autorizado_por ? 'por ' + U.esc(pg.autorizado_por) : '') + '</span>')) +
+            ' <button class="btn-sm" data-rm-voltapg="' + pg.id + '" title="Desfazer a aprovação ou voltar ao contas a pagar">Voltar etapa</button></td>' +
         '</tr>';
       }).join('')
         : '<tr><td colspan="7" class="vazio"><strong>Nada aprovado para pagamento.</strong>' +
@@ -188,6 +189,11 @@ ERP.remessa = (function () {
             ERP.app.aviso('Código de barras salvo — o pagamento entra no próximo arquivo.', 'ok');
           } }]
         });
+      });
+    });
+    U.el('rm-saida').querySelectorAll('[data-rm-voltapg]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        ERP.contas.voltarPagamento(this.dataset.rmVoltapg, function () { sel.delete(b.dataset.rmVoltapg); render(); });
       });
     });
     U.el('rm-saida').querySelectorAll('[data-rm-dados]').forEach(function (a) {
@@ -395,7 +401,8 @@ ERP.remessa = (function () {
                nem sempre chega. */
             '<td class="acoes">' + (pg.situacao === 'enviado' && S.pode('pagar')
               ? '<button class="btn-sm btn-aprovar" data-rm-ok="' + i.pagamento_id + '">Confirmar pagamento</button>' +
-                '<button class="btn-sm btn-cancelar" data-rm-volta="' + i.pagamento_id + '">Não foi pago</button>'
+                '<button class="btn-sm btn-cancelar" data-rm-volta="' + i.pagamento_id + '">Não foi pago</button>' +
+                '<button class="btn-sm" data-rm-voltapg="' + i.pagamento_id + '">Voltar etapa</button>'
               : '') + '</td></tr>';
         }).join('') + '</tbody></table>' +
         (r.itens.some(function (i) {
@@ -411,6 +418,12 @@ ERP.remessa = (function () {
             if (res.erro) return ERP.app.aviso(res.erro, 'erro');
             recarrega();
             ERP.app.aviso('Pagamento confirmado e parcela baixada.', 'ok');
+          });
+        });
+        document.querySelectorAll('.modal [data-rm-voltapg], #modal [data-rm-voltapg]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            const id = this.dataset.rmVoltapg; ERP.app.fecharModal();
+            ERP.contas.voltarPagamento(id, function () { render(); ERP.contas.render(); });
           });
         });
         document.querySelectorAll('[data-rm-volta]').forEach(function (b) {

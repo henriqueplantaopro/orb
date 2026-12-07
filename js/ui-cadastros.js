@@ -158,12 +158,249 @@ ERP.cadastros = (function () {
       (ajuda ? '<div class="sub">' + ajuda + '</div>' : '') + '</div>';
   }
 
+  /* v247/v248: COMO A EMPRESA EMITE A NOTA DE SERVIÇO.
+     Barueri recebe arquivo de RPS; a Novaped (Niterói) e a filial de
+     Fortaleza emitem pelo Emissor Nacional (gov.br). Para o Emissor
+     Nacional, os códigos fiscais ficam em PERFIS DE SERVIÇO — a Novaped
+     tem dois (hospitalar e mão de obra) — e o jeito de preencher sem
+     digitar código é importar o XML de uma nota que a contabilidade já
+     emitiu. O certificado A1 fica guardado no servidor, cifrado. */
+  let perfisEdit = [];
+  const CP = [['nome', 'Nome do perfil', 'ex.: Hospitalar'], ['ctrib_nac', 'Cód. tributação nacional', '6 dígitos'],
+    ['ctrib_mun', 'Cód. municipal', ''], ['nbs', 'NBS', '9 dígitos'], ['cst_piscofins', 'CST PIS/COFINS', '01, 08…'],
+    ['aliq_pis', 'PIS %', '0,65'], ['aliq_cofins', 'COFINS %', '3,00'], ['ind_op', 'Indicador de operação', '030101'],
+    ['cst_ibscbs', 'CST IBS/CBS', '000, 200…'], ['class_trib', 'Classificação IBS/CBS', '000001'],
+    ['ptot_fed', 'Tributos fed. %', '8,30'], ['ptot_est', 'Tributos est. %', '0,00'], ['ptot_mun', 'Tributos mun. %', 'ISS']];
+  const NUM_P = { aliq_pis: 1, aliq_cofins: 1, ptot_fed: 1, ptot_est: 1, ptot_mun: 1 };
+
+  function htmlPerfis() {
+    if (!perfisEdit.length) return '<div class="ajuda">Nenhum perfil ainda. O caminho curto: <b>Importar de uma NFS-e já ' +
+      'emitida</b> — escolha o XML de uma nota de cada tipo de serviço que a empresa já emitiu no portal.</div>';
+    return perfisEdit.map(function (p, k) {
+      return '<div style="border:1px solid var(--borda,#ddd);border-radius:6px;padding:8px;margin:6px 0">' +
+        '<div style="display:flex;gap:8px;align-items:center;justify-content:space-between">' +
+          '<label style="display:flex;gap:6px;align-items:center;font-weight:400;margin:0"><input type="radio" name="em-pf-padrao" ' +
+            'value="' + k + '" style="width:auto"' + (p.padrao ? ' checked' : '') + '> padrão</label>' +
+          (p.origem ? '<span class="sub">de ' + U.esc(p.origem) + '</span>' : '') +
+          '<button class="btn-sm btn-cancelar" data-pf-tira="' + k + '" type="button">Remover</button></div>' +
+        '<div class="row3">' + CP.map(function (c) {
+          const val = p[c[0]] == null ? '' : (NUM_P[c[0]] ? U.num(p[c[0]]) : p[c[0]]);
+          return '<div><label>' + c[1] + '</label><input data-pf="' + k + '" data-pf-campo="' + c[0] + '" value="' +
+            U.esc(val) + '" placeholder="' + U.esc(c[2]) + '"></div>';
+        }).join('') + '</div></div>';
+    }).join('');
+  }
+
+  function blocoEmissao(e) {
+    const n = (e && e.nfse) || {};
+    perfisEdit = (n.perfis || []).map(function (p) { return Object.assign({}, p); });
+    const v = k => U.esc(n[k] == null ? '' : n[k]);
+    const opt = (val, txt, atual) => '<option value="' + val + '"' + (String(atual) === val ? ' selected' : '') + '>' + txt + '</option>';
+    const modo = n.modo || 'rps_prefeitura';
+    return '<h2 style="font-size:12px;margin:16px 0 6px">Emissão de NFS-e</h2>' +
+      '<div class="row2"><div><label for="em-nf-modo">Como esta empresa emite</label><select id="em-nf-modo">' +
+        opt('rps_prefeitura', 'Arquivo de RPS da prefeitura (Barueri)', modo) +
+        opt('nacional', 'Emissor Nacional (gov.br — NFS-e padrão nacional)', modo) +
+      '</select></div>' +
+      '<div><label for="em-nf-amb">Ambiente do Emissor Nacional</label><select id="em-nf-amb">' +
+        opt('restrita', 'Produção restrita (teste, sem valor fiscal)', n.ambiente || 'restrita') +
+        opt('producao', 'Produção (nota com valor fiscal)', n.ambiente || 'restrita') +
+      '</select></div></div>' +
+      '<div id="em-nf-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '>' +
+      '<div class="row3">' +
+        '<div><label for="em-nf-serie">Série da DPS</label><input id="em-nf-serie" value="' + v('serie_dps') + '" maxlength="5" placeholder="1"></div>' +
+        '<div><label for="em-nf-prox">Começar a numeração em</label><input id="em-nf-prox" value="' + v('prox_dps') + '" inputmode="numeric" placeholder="1"></div>' +
+        '<div><label for="em-nf-sn">Simples Nacional</label><select id="em-nf-sn">' +
+          opt('1', 'Não optante', n.op_simp_nac || '1') + opt('3', 'Optante — ME/EPP', n.op_simp_nac || '1') +
+          opt('2', 'MEI', n.op_simp_nac || '1') + '</select></div>' +
+      '</div>' +
+      '<div class="row2">' +
+        '<div><label for="em-nf-fone">Telefone (vai na nota)</label><input id="em-nf-fone" value="' + v('fone') + '" inputmode="numeric"></div>' +
+        '<div><label for="em-nf-email">E-mail (vai na nota)</label><input id="em-nf-email" value="' + v('email') + '"></div>' +
+      '</div>' +
+      '<div class="ajuda">A série precisa ser DIFERENTE da que o portal usa (o Emissor Nacional web usa 70000): ' +
+        'série e número repetidos são recusados. O sistema reserva os números no servidor — duas pessoas ' +
+        'emitindo ao mesmo tempo nunca pegam o mesmo.</div>' +
+      '<h3 style="font-size:12px;margin:12px 0 4px">Perfis de serviço</h3>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
+        '<label class="btn-sm" style="cursor:pointer;margin:0">Importar de uma NFS-e já emitida (XML)' +
+          '<input type="file" id="em-pf-xml" accept=".xml" multiple style="display:none"></label>' +
+        '<button class="btn-sm" id="em-pf-novo" type="button">+ Perfil em branco</button></div>' +
+      '<div id="em-pf-lista">' + htmlPerfis() + '</div>' +
+      (e ? '<h3 style="font-size:12px;margin:12px 0 4px">Certificado digital (A1)</h3>' +
+        '<div id="em-cert-status" class="ajuda">Consultando o servidor…</div>' +
+        '<div class="row3"><div><label for="em-cert-arq">Arquivo .pfx</label><input type="file" id="em-cert-arq" accept=".pfx,.p12" style="border:none;padding:0"></div>' +
+        '<div><label for="em-cert-senha">Senha do certificado</label><input type="password" id="em-cert-senha" autocomplete="new-password"></div>' +
+        '<div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap">' +
+          '<button class="btn-sm btn-aprovar" id="em-cert-enviar" type="button">Guardar certificado</button>' +
+          '<button class="btn-sm" id="em-cert-testar" type="button">Testar conexão</button>' +
+          '<button class="btn-sm btn-cancelar" id="em-cert-tirar" type="button">Remover</button></div></div>' +
+        '<div class="ajuda">O arquivo e a senha vão direto para a função do servidor, que confere se o certificado é ' +
+          'desta empresa e o guarda cifrado. Ninguém — nem o administrador — consegue baixá-lo de volta pelo sistema.</div>' +
+        '<label for="em-cert-funcao">Endereço da função no Supabase</label><input id="em-cert-funcao" value="' +
+          U.esc(S.st.parametros.funcao_nfse || (ERP.config && ERP.config.funcaoNfse) || 'nfse-nacional') + '">' +
+        '<div class="sub">O trecho depois de /functions/v1/ na coluna URL do painel do Supabase.</div>' : '') +
+      '</div>';
+  }
+
+  function lerPerfisDaTela() {
+    document.querySelectorAll('[data-pf]').forEach(function (el) {
+      const p = perfisEdit[Number(el.dataset.pf)], c = el.dataset.pfCampo;
+      if (!p) return;
+      const t = String(el.value || '').trim();
+      p[c] = NUM_P[c] ? (t === '' ? null : U.parseValor(t)) : t;
+    });
+    const pad = document.querySelector('input[name="em-pf-padrao"]:checked');
+    perfisEdit.forEach(function (p, k) { p.padrao = pad ? Number(pad.value) === k : k === 0; });
+  }
+  function redesenharPerfis() {
+    const box = U.el('em-pf-lista');
+    if (!box) return;
+    box.innerHTML = htmlPerfis();
+    box.querySelectorAll('[data-pf-tira]').forEach(function (b) {
+      b.addEventListener('click', function () { lerPerfisDaTela(); perfisEdit.splice(Number(this.dataset.pfTira), 1); redesenharPerfis(); });
+    });
+  }
+
+  function ligarEmissao(e) {
+    if (!U.el('em-nf-modo')) return;
+    U.el('em-nf-modo').addEventListener('change', function () {
+      U.el('em-nf-nac').style.display = this.value === 'nacional' ? '' : 'none';
+      if (this.value === 'nacional') atualizarCert(e);
+    });
+    redesenharPerfis();
+    U.el('em-pf-novo').addEventListener('click', function () {
+      lerPerfisDaTela(); perfisEdit.push({ id: S.proximoId('pf'), nome: '', padrao: !perfisEdit.length }); redesenharPerfis();
+    });
+    U.el('em-pf-xml').addEventListener('change', function () {
+      lerPerfisDaTela();
+      const arqs = Array.prototype.slice.call(this.files || []);
+      Promise.all(arqs.map(function (a) { return a.text(); })).then(function (txts) {
+        let novos = 0, erros = [];
+        txts.forEach(function (t, k) {
+          const r = ERP.nfse.ler(t);
+          const nota = r.notas && r.notas[0];
+          if (!nota || nota.padrao !== 'nacional') { erros.push(arqs[k].name + ': não é NFS-e do padrão nacional'); return; }
+          const cnpjEmp = String(U.val('em-cnpj') || '').replace(/\D/g, '');
+          if (cnpjEmp && nota.prestador_doc !== cnpjEmp) { erros.push(arqs[k].name + ': a nota é do CNPJ ' + nota.prestador_doc); return; }
+          const pf = ERP.dpsNacional.perfilDaNota(nota, nota.trib_municipal ? '' : '');
+          pf.nome = /^04/.test(pf.ctrib_nac) ? 'Serviços médicos' : /^17/.test(pf.ctrib_nac) ? 'Mão de obra' : 'Serviço ' + pf.ctrib_nac;
+          const igual = perfisEdit.find(function (x) { return x.ctrib_nac === pf.ctrib_nac && x.cst_piscofins === pf.cst_piscofins &&
+            x.class_trib === pf.class_trib && x.ind_op === pf.ind_op; });
+          if (igual) return;
+          if (perfisEdit.some(function (x) { return x.nome === pf.nome; })) pf.nome += ' (' + pf.class_trib + ')';
+          pf.id = S.proximoId('pf'); pf.padrao = !perfisEdit.length;
+          perfisEdit.push(pf); novos++;
+          const f = nota.fiscal || {};
+          const pre = (id, val) => { const el = U.el(id); if (el && !el.value && val) el.value = val; };
+          pre('em-nf-fone', f.fone); pre('em-nf-email', f.email); pre('em-ibge', f.c_loc_emi);
+          if (f.op_simp_nac && U.el('em-nf-sn')) U.el('em-nf-sn').value = f.op_simp_nac;
+        });
+        redesenharPerfis();
+        ERP.app.aviso(novos + ' perfil(is) importado(s)' + (erros.length ? ' · ' + erros.join(' · ') : '') +
+          '. Confira os nomes e marque o padrão.', erros.length ? 'erro' : 'ok');
+      });
+      this.value = '';
+    });
+    if (e) ligarCert(e);
+    if (e && (e.nfse || {}).modo === 'nacional') atualizarCert(e);
+  }
+
+  const funcaoNfse = () => (U.el('em-cert-funcao') && U.val('em-cert-funcao')) || S.st.parametros.funcao_nfse ||
+    (ERP.config && ERP.config.funcaoNfse) || 'nfse-nacional';
+  function atualizarCert(e) {
+    const box = U.el('em-cert-status');
+    if (!box || !ERP.persistencia || !ERP.persistencia.chamarFuncao) { if (box) box.textContent = 'Sem conexão com o servidor.'; return; }
+    ERP.persistencia.chamarFuncao(funcaoNfse(), { acao: 'status' }).then(function (r) {
+      if (!U.el('em-cert-status')) return;
+      if (r.erro) { box.innerHTML = '<span class="erro">' + U.esc(r.erro) + '</span>'; return; }
+      const c = (r.certificados || []).find(function (x) { return x.empresa === e.id; });
+      box.innerHTML = c
+        ? '<span class="badge b-pago">guardado</span> ' + U.esc(c.titular || '') + ' · CNPJ ' + U.esc(c.cnpj_certificado || '?') +
+          ' · vale até <b>' + U.fData(String(c.valido_ate).slice(0, 10)) + '</b> · enviado por ' + U.esc(c.enviado_por || '?') +
+          ' em ' + U.fData(String(c.enviado_em).slice(0, 10))
+        : '<span class="badge b-vencido">sem certificado</span> Envie o .pfx da empresa para emitir pelo sistema.';
+    });
+  }
+  function ligarCert(e) {
+    if (!U.el('em-cert-enviar')) return;
+    const chamar = (corpo) => ERP.persistencia.chamarFuncao(funcaoNfse(), corpo);
+    U.el('em-cert-enviar').addEventListener('click', function () {
+      const arq = (U.el('em-cert-arq').files || [])[0];
+      if (!arq) return ERP.app.aviso('Escolha o arquivo .pfx.', 'erro');
+      if (!U.val('em-cert-senha')) return ERP.app.aviso('Informe a senha do certificado.', 'erro');
+      const leitor = new FileReader();
+      leitor.onload = function () {
+        const b64 = String(leitor.result).replace(/^data:[^,]*,/, '');
+        chamar({ acao: 'certificado', empresa: e.id, pfx_b64: b64, senha: U.val('em-cert-senha') }).then(function (r) {
+          U.el('em-cert-senha').value = ''; U.el('em-cert-arq').value = '';
+          if (r.erro) return ERP.app.aviso('Certificado não guardado: ' + r.erro, 'erro');
+          ERP.app.aviso('Certificado guardado — ' + (r.titular || '') + ', vale até ' + U.fData(String(r.valido_ate).slice(0, 10)) + '.', 'ok');
+          atualizarCert(e);
+        });
+      };
+      leitor.readAsDataURL(arq);
+    });
+    U.el('em-cert-testar').addEventListener('click', function () {
+      const amb = U.val('em-nf-amb') || 'restrita';
+      U.el('em-cert-status').textContent = 'Testando conexão com a Sefin (' + (amb === 'producao' ? 'produção' : 'produção restrita') + ')…';
+      chamar({ acao: 'testar', empresa: e.id, ambiente: amb }).then(function (r) {
+        const box = U.el('em-cert-status');
+        if (!box) return;
+        box.innerHTML = (r.ok ? '<span class="badge b-pago">conexão OK</span> A Sefin aceitou o certificado (HTTP ' + r.status + ').'
+          : '<span class="badge b-vencido">falhou</span> ' + U.esc(r.erro || ('HTTP ' + r.status + ' — ' + (r.resposta || '')))) +
+          '<div class="sub">via ' + U.esc(r.via || '—') + (r.tentativas && r.tentativas.length ? ' · ' + U.esc(r.tentativas.join(' | ')) : '') + '</div>';
+      });
+    });
+    U.el('em-cert-tirar').addEventListener('click', function () {
+      chamar({ acao: 'remover', empresa: e.id }).then(function (r) {
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.aviso('Certificado removido do servidor.', 'ok'); atualizarCert(e);
+      });
+    });
+  }
+
+  function lerEmissao() {
+    if (!U.el('em-nf-modo')) return { ok: true, nfse: null };
+    lerPerfisDaTela();
+    const modo = U.val('em-nf-modo');
+    const prox = (U.val('em-nf-prox') || '').replace(/\D/g, '');
+    const serie = (U.val('em-nf-serie') || '').replace(/\D/g, '');
+    const perfis = perfisEdit.map(function (p, k) {
+      return Object.assign({}, p, { id: p.id || S.proximoId('pf'),
+        ctrib_nac: String(p.ctrib_nac || '').replace(/\D/g, ''), nbs: String(p.nbs || '').replace(/\D/g, '') });
+    });
+    if (modo === 'nacional') {
+      if (serie === '70000') return { erro: ['em-nf-serie', 'A série 70000 é a do Emissor Nacional web — use outra (ex.: 1).'] };
+      const ruim = perfis.find(function (p) { return !p.nome || p.ctrib_nac.length !== 6; });
+      if (ruim) return { erro: ['em-pf-novo', 'Todo perfil precisa de nome e código de tributação nacional com 6 dígitos.'] };
+    }
+    if (U.el('em-cert-funcao')) {
+      const f = String(U.val('em-cert-funcao') || '').trim();
+      const antes = S.st.parametros.funcao_nfse || '';
+      if (f && f !== 'nfse-nacional') S.st.parametros.funcao_nfse = f;
+      else delete S.st.parametros.funcao_nfse;
+      if ((S.st.parametros.funcao_nfse || '') !== antes && ERP.persistencia && ERP.persistencia.gravarParametros) {
+        if (!S.st.parametros.funcao_nfse) S.st.parametros.funcao_nfse = '';
+        ERP.persistencia.gravarParametros();
+      }
+    }
+    return { ok: true, nfse: {
+      modo: modo, ambiente: U.val('em-nf-amb') || 'restrita',
+      serie_dps: serie || null, prox_dps: prox ? Number(prox) : null,
+      op_simp_nac: U.val('em-nf-sn') || '1',
+      fone: (U.val('em-nf-fone') || '').replace(/\D/g, '') || null, email: (U.val('em-nf-email') || '').trim() || null,
+      perfis: perfis
+    } };
+  }
+
   function editarEmpresa(id) {
     const e = id ? (D.empresas || []).find(function (x) { return x.id === id; }) : null;
     const v = (campo, pad) => U.esc(e ? (e[campo] == null ? '' : e[campo]) : (pad || ''));
     const r = { meu: (e && e.rps) || {}, base: (D.empresa && D.empresa.rps) || {} };
     ERP.app.modal({
       titulo: e ? 'Empresa · ' + (e.apelido || e.nome) : 'Nova empresa',
+      largo: true,
       corpo:
         '<div class="row2">' +
           '<div><label for="em-apelido">Apelido <span class="sub">(como aparece nas telas)</span>' +
@@ -208,6 +445,7 @@ ERP.cadastros = (function () {
         '</div>' +
         '<div class="ajuda">Em branco, a empresa herda o que estiver configurado para o grupo. ' +
           'Código errado aqui não trava nada aqui — volta como arquivo recusado pela prefeitura.</div>' +
+        blocoEmissao(e) +
         '<label class="hb-marca" style="display:flex;margin-top:10px">' +
           '<input type="checkbox" id="em-matriz"' + (e && e.matriz ? ' checked' : '') + '> ' +
           '<span>É a matriz do grupo <span class="sub">— o documento marcado como "Único" em ' +
@@ -218,7 +456,8 @@ ERP.cadastros = (function () {
              '<div class="ajuda">Desmarcar tira a empresa do painel de Documentação e dos ' +
              'seletores. Nada é apagado.</div>' : ''),
       acoes: [{ txt: e ? 'Salvar' : 'Cadastrar', cls: 'btn-aprovar', fn: function () { salvarEmpresa(id); } }]
-        .concat(e ? [{ txt: 'Excluir', cls: 'btn-cancelar', fn: function () { excluirEmpresa(id); } }] : [])
+        .concat(e ? [{ txt: 'Excluir', cls: 'btn-cancelar', fn: function () { excluirEmpresa(id); } }] : []),
+      aoAbrir: function () { ligarEmissao(e); }
     });
   }
 
@@ -275,6 +514,12 @@ ERP.cadastros = (function () {
         rps.class_trib.slice(0, 3) + ').');
     }
     if (U.el('em-rps-serv') || Object.keys(rps).length) campos.rps = rps;
+    const em = lerEmissao();
+    if (em.erro) return ERP.app.erroCampo(em.erro[0], em.erro[1]);
+    if (em.nfse) campos.nfse = em.nfse;
+    if (em.nfse && em.nfse.modo === 'nacional' && !campos.codigo_ibge) {
+      return ERP.app.erroCampo('em-ibge', 'Para o Emissor Nacional, informe o código IBGE do município (7 dígitos).');
+    }
     if (id) {
       const e = (D.empresas || []).find(function (x) { return x.id === id; });
       Object.assign(e, campos);
@@ -777,6 +1022,25 @@ ERP.cadastros = (function () {
         : '') + '</div>';
   }
 
+  /* v248: projeto de empresa que emite pelo Emissor Nacional escolhe o
+     perfil de serviço (hospitalar, mão de obra…) e o município onde o
+     serviço é prestado — é o que vai na DPS. */
+  function campoNfseProjeto(c) {
+    const opcoes = [];
+    (D.empresas || []).forEach(function (e) {
+      if (((e.nfse || {}).modo) !== 'nacional') return;
+      ((e.nfse || {}).perfis || []).forEach(function (p) {
+        opcoes.push('<option value="' + U.esc(p.id) + '"' + (c && c.perfil_nfse === p.id ? ' selected' : '') + '>' +
+          U.esc((e.apelido || e.nome) + ' · ' + p.nome) + (p.padrao ? ' (padrão)' : '') + '</option>');
+      });
+    });
+    if (!opcoes.length) return '';
+    return '<label for="pj-perfil-nfse">Perfil da NFS-e (Emissor Nacional)</label><select id="pj-perfil-nfse">' +
+      '<option value="">o padrão da empresa</option>' + opcoes.join('') + '</select>' +
+      '<label for="pj-ibge">IBGE do local da prestação</label><input id="pj-ibge" inputmode="numeric" maxlength="7" ' +
+      'placeholder="vazio = município do tomador" value="' + U.esc(c && c.codigo_ibge ? c.codigo_ibge : '') + '">';
+  }
+
   function editarProjeto(id, aoFechar, rascunho) {
     const c = id ? D.centro(id) : null;
     const imp = (c && c.impostos) || {};
@@ -794,7 +1058,7 @@ ERP.cadastros = (function () {
               ((c ? c.empresa : null) === e.id ? ' selected' : '') + '>' +
               U.esc(e.apelido || e.nome) + ' · ' + U.esc(e.cnpj ? U.cnpj(e.cnpj) : '') + '</option>';
           }).join('') + '</select></div></div>' +
-        '<div class="row2"><div></div>' +
+        '<div class="row2"><div>' + campoNfseProjeto(c) + '</div>' +
         '<div><label>Unidade</label><input id="pj-uni" list="dl-unidades" value="' + U.esc(c ? (c.unidade || '') : '') + '">' +
           '<datalist id="dl-unidades">' + D.unidades().map(function (u) {
             return '<option value="' + U.esc(u) + '">'; }).join('') + '</datalist></div></div>' +
@@ -934,7 +1198,9 @@ ERP.cadastros = (function () {
             .filter(function (s) { return s.length; }),
           itens_locacao: ts === 'locacao' ? lerItensLocacao() : [],
           sem_produtividade: U.el('pj-sem-prod').checked,
-          sem_faturamento: U.el('pj-sem-fat').checked
+          sem_faturamento: U.el('pj-sem-fat').checked,
+          perfil_nfse: (U.el('pj-perfil-nfse') && U.val('pj-perfil-nfse')) || null,
+          codigo_ibge: (U.el('pj-ibge') && (U.val('pj-ibge') || '').replace(/\D/g, '')) || null
         };
         IMP.forEach(function (i) {
           const v = U.parseValor(U.val('pj-' + i[0]));

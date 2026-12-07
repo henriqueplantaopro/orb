@@ -1160,6 +1160,45 @@ ERP.contas = (function () {
     depois();
   }
 
+  /* Pagamento aprovado (ou já no arquivo) volta um passo: sai do
+     arquivo, volta para aprovação ou volta ao contas a pagar. */
+  function abrirVoltarPagamento(pagId, depois) {
+    const pg = S.pagamento(pagId);
+    if (!pg) return;
+    const par = S.parcela(pg.parcela_id) || {};
+    const enviado = pg.situacao === 'enviado';
+    const op = function (v, titulo, sub, marcado) {
+      return '<label style="font-weight:400;display:flex;gap:8px;align-items:flex-start;margin:6px 0">' +
+        '<input type="radio" name="vp-dest" value="' + v + '" style="width:auto;margin-top:3px"' + (marcado ? ' checked' : '') + '>' +
+        '<span><b>' + titulo + '</b><br><span class="sub">' + sub + '</span></span></label>';
+    };
+    ERP.app.modal({
+      titulo: 'Voltar etapa · ' + U.esc(S.nomeCredorVisivel(par, ERP.lancamento.nomeCredor(par.credor))),
+      corpo:
+        '<div class="resumo-linha"><span>Valor</span><span class="v">' + U.brl(pg.valor + pg.juros + pg.multa) + '</span></div>' +
+        '<div class="resumo-linha"><span>Situação</span><span class="v">' +
+          (enviado ? 'no arquivo de remessa (enviado ao banco)' : 'aprovado — na fila da remessa') + '</span></div>' +
+        (enviado ? '<div class="aviso">Se o arquivo já foi transmitido ao banco, cancele também o agendamento ' +
+          'no internet banking — o sistema não alcança o banco.</div>' : '') +
+        (enviado ? op('fila', 'Tirar do arquivo', 'Volta para a fila da remessa, ainda aprovado. Entra no próximo arquivo.', true) : '') +
+        op('aprovacao', 'Desfazer a aprovação', 'Volta para "aguardando aprovação" — a diretoria aprova de novo.', !enviado) +
+        op('cancelar', 'Voltar ao contas a pagar', 'Desfaz a solicitação: a parcela fica em aberto para corrigir, ' +
+          'trocar a forma de pagamento ou cancelar o título.', false) +
+        '<label for="vp-motivo">Motivo</label><textarea id="vp-motivo" placeholder="Ex.: favorecido errado"></textarea>',
+      acoes: [{ txt: 'Voltar etapa', cls: 'btn-cancelar', fn: function () {
+        const d = document.querySelector('input[name="vp-dest"]:checked');
+        const r = S.voltarPagamento(pagId, d ? d.value : '', U.val('vp-motivo'));
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        ERP.app.aviso({ fila: 'Pagamento tirado do arquivo — voltou para a fila da remessa.',
+          aprovacao: 'Aprovação desfeita — o pagamento voltou para aprovação.',
+          cancelar: 'Solicitação desfeita — a parcela voltou ao contas a pagar.' }[d.value], 'ok');
+        if (typeof depois === 'function') depois();
+        try { render(); } catch (e) { /* tela fechada */ }
+      } }]
+    });
+  }
+
   function abrirRecusarPagamento(pagId) {
     ERP.app.modal({
       titulo: 'Recusar pagamento',
@@ -1892,8 +1931,9 @@ ERP.contas = (function () {
                   : (S.pode('pagar')
                       ? '<button class="btn-sm btn-cancelar" data-des="' + pg.id + '">Desfazer</button>'
                       : '<span class="sub">na fila da diretoria</span>'))
-              : (pg.situacao === 'autorizado' || pg.situacao === 'enviado') && S.pode('pagar')
-                ? '<button class="btn-sm btn-pagar" data-liq="' + pg.id + '">Confirmar pagamento</button>'
+              : (pg.situacao === 'autorizado' || pg.situacao === 'enviado') && (S.pode('pagar') || S.pode('aprovar'))
+                ? (S.pode('pagar') ? '<button class="btn-sm btn-pagar" data-liq="' + pg.id + '">Confirmar pagamento</button>' : '') +
+                  '<button class="btn-sm btn-cancelar" data-volta-pg="' + pg.id + '">Voltar etapa</button>'
               : pg.situacao === 'liquidado' && S.pode('estornar')
                 ? '<button class="btn-sm btn-cancelar" data-est="' + pg.id + '">Estornar</button>' : '') +
           '</td></tr>';
@@ -1930,6 +1970,9 @@ ERP.contas = (function () {
             if (ERP.app.erroDoRetorno(r)) return;
             ERP.app.fecharModal(); ERP.app.aviso('Pagamento confirmado — baixa registrada.', 'ok'); depois();
           });
+        });
+        document.querySelectorAll('[data-volta-pg]').forEach(function (b) {
+          b.addEventListener('click', function () { abrirVoltarPagamento(this.dataset.voltaPg, depois); });
         });
         document.querySelectorAll('[data-est]').forEach(b => b.addEventListener('click', function () {
           const motivo = prompt('Motivo do estorno:');
@@ -2181,6 +2224,6 @@ ERP.contas = (function () {
   /* A produtividade abre a MESMA janela de nota fiscal, em vez de
      ter uma cópia sua. Duas janelas para o mesmo ato acabariam
      divergindo — e é nesta que a sugestão de retenção mora. */
-  return { montar, render, preFiltrar, verDetalhe: abrirDetalhe, verNota, saldoBancarioResumoHTML, abrirAba,
+  return { montar, render, preFiltrar, verDetalhe: abrirDetalhe, voltarPagamento: abrirVoltarPagamento, verNota, saldoBancarioResumoHTML, abrirAba,
            abrirNF: abrirNF, editar: abrirEditar };
 })();

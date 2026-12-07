@@ -12208,17 +12208,17 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v151 — cada cobranca pronta tem caixa de marcar no RPS',
     /data-rps-sel=/.test(fatK), '');
   verificar('v151 — e o arquivo leva so as marcadas',
-    /S\.itensParaRPS\(rpsComp\)\.filter\(function \(i\) \{\s*\n\s*return rpsSel === null \|\| rpsSel\.has\(refRps\(i\)\);/.test(fatK), '');
+    /S\.itensParaRPS\(rpsComp\)\.filter\(function \(i\) \{\s*\n\s*return \(rpsSel === null \|\| rpsSel\.has\(refRps\(i\)\)\) && !ehNacional\(i\);/.test(fatK), '');
   verificar('v151 — todas comecam marcadas: o caso comum segue um clique so',
     /let rpsSel = null;/.test(fatK) &&
     /rpsEscolhido = \(i, pronto\) => pronto && \(rpsSel === null \|\| rpsSel\.has\(refRps\(i\)\)\)/.test(fatK), '');
   verificar('v151 — o botao conta as MARCADAS, nao as prontas',
-    /'>Gerar arquivo \(' \+ escolhidos\.length \+ ' RPS\)<\/button>'/.test(fatK), '');
+    /'>Gerar arquivo \(' \+ escRps\.length \+ ' RPS\)<\/button>'/.test(fatK) && /const escRps = escolhidos\.filter/.test(fatK), '');
   verificar('v151 — a tabela diz por qual empresa cada cobranca sai',
     /<th>Emite<\/th>/.test(fatK) &&
     /U\.esc\(S\.apelidoEmpresa\(S\.empresaEmissora\(i\.centro, i\.competencia\)\)\)/.test(fatK), '');
   verificar('v151 — e o aviso de "empresas diferentes" olha as marcadas',
-    /const quemEscolhido = S\.empresaDoLoteRps\(escolhidos\.map/.test(fatK), '');
+    /const quemEscolhido = S\.empresaDoLoteRps\(escRps\.map/.test(fatK), '');
   /* O campo do protocolo abre com o que ja esta gravado: vazio, ele
      escondia o numero e convidava a digitar outro parecido. */
   verificar('v151 — o campo do protocolo abre com o numero ja gravado',
