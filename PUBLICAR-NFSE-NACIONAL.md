@@ -113,6 +113,13 @@ troque o **Ambiente** da Novaped para **Produção**.
 - **"Testar conexão" falha**: mande a tela. A linha "via …" diz por
   qual caminho a conexão foi tentada, e é com ela que se ajusta a
   função.
+- **E1235 — Falha no esquema XML**: a Sefin mudou o leiaute. A
+  produção restrita já usa o da NT 009 (Reforma Tributária) e a
+  produção ainda usa o anterior; com **Leiaute da DPS** em
+  "Automático" o sistema escolhe sozinho. Se a produção passar a
+  recusar com E1235, troque para "Sempre NT 009" na empresa.
+- **"certificado guardado foi cifrado com outra chave"**: em
+  Certificado digital, clique em Remover e guarde o .pfx de novo.
 - **Nota recusada**: a tela mostra o código e a descrição que a Sefin
   devolveu (por exemplo, E0310). Mande a tela.
 

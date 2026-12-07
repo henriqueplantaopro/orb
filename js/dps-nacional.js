@@ -158,28 +158,38 @@
         tag('pTotTribMun', dec(p.ptot_mun || 0)) + '</pTotTrib></totTrib>'
       : '<totTrib><indTotTrib>0</indTotTrib></totTrib>';
 
+    /* v255: DOIS LEIAUTES CONVIVENDO. A produção restrita passou ao
+       leiaute da NT 009 (XSD PRODREST de 20/10/2026): finNFSe sai do
+       grupo IBSCBS e vai para logo depois de tpEmit; no cServ, a
+       descrição passa para depois do NBS; CST e cClassTrib ficam direto
+       em trib (sem gIBSCBS). A produção continua no leiaute antigo — é
+       o das notas que a Novaped emitiu em dez/2026. Padrão: restrita →
+       nt009, produção → antigo; a empresa pode forçar um dos dois. */
+    const lei = d.leiaute || (d.empresa && d.empresa.leiaute) || 'auto';
+    const nt009 = lei !== 'auto' ? lei === 'nt009' : d.ambiente !== 'producao';
+    const desc = tag('xDescServ', limpo(descricaoComTexto(it.discriminacao, p), 2000));
+    const grpCst = tag('CST', so(p.cst_ibscbs).padStart(3, '0')) + tag('cClassTrib', so(p.class_trib).padStart(6, '0'));
     const inf = '<infDPS Id="' + id + '">' +
       tag('tpAmb', d.ambiente === 'producao' ? '1' : '2') +
       tag('dhEmi', dhEmi) + tag('verAplic', VER_APLIC) +
       tag('serie', so(d.serie).replace(/^0+(?=\d)/, '')) + tag('nDPS', String(Number(d.numero))) +
       tag('dCompet', d.dCompet || dataCompetencia(it.competencia, dhEmi)) +
-      tag('tpEmit', '1') + tag('cLocEmi', cLocEmi) +
+      tag('tpEmit', '1') + (nt009 ? tag('finNFSe', '0') : '') + tag('cLocEmi', cLocEmi) +
       '<prest>' + tag('CNPJ', so(emp.cnpj)) + tag('fone', so(emp.fone).slice(0, 20)) + tag('email', limpo(emp.email, 80)) +
         '<regTrib>' + tag('opSimpNac', String(emp.op_simp_nac || '1')) + tag('regEspTrib', String(emp.reg_esp_trib || '0')) + '</regTrib>' +
       '</prest>' +
       toma +
       '<serv><locPrest>' + tag('cLocPrestacao', so(it.local_prestacao || cLocEmi)) + '</locPrest>' +
         '<cServ>' + tag('cTribNac', so(p.ctrib_nac)) + tag('cTribMun', so(p.ctrib_mun) ? String(p.ctrib_mun).trim() : '') +
-        tag('xDescServ', limpo(descricaoComTexto(it.discriminacao, p), 2000)) + tag('cNBS', so(p.nbs)) + '</cServ></serv>' +
+        (nt009 ? tag('cNBS', so(p.nbs)) + desc : desc + tag('cNBS', so(p.nbs))) + '</cServ></serv>' +
       '<valores><vServPrest>' + tag('vServ', dec(vServ)) + '</vServPrest>' +
         '<trib><tribMun>' + tag('tribISSQN', String(p.trib_issqn || '1')) + tag('tpRetISSQN', ret.issRetido ? '2' : '1') + '</tribMun>' +
         tribFed + totTrib + '</trib></valores>' +
-      '<IBSCBS>' + tag('finNFSe', '0') + tag('indFinal', '0') + tag('cIndOp', so(p.ind_op)) + tag('indDest', '0') +
-        '<valores><trib><gIBSCBS>' + tag('CST', so(p.cst_ibscbs).padStart(3, '0')) +
-        tag('cClassTrib', so(p.class_trib).padStart(6, '0')) + '</gIBSCBS></trib></valores></IBSCBS>' +
+      '<IBSCBS>' + (nt009 ? '' : tag('finNFSe', '0')) + tag('indFinal', '0') + tag('cIndOp', so(p.ind_op)) + tag('indDest', '0') +
+        '<valores><trib>' + (nt009 ? grpCst : '<gIBSCBS>' + grpCst + '</gIBSCBS>') + '</trib></valores></IBSCBS>' +
       '</infDPS>';
     const xml = '<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="' + NS + '" versao="' + VERSAO + '">' + inf + '</DPS>';
-    return { ok: true, xml: xml, id: id, dhEmi: dhEmi, retencoes: ret, vPis: vPis, vCofins: vCofins };
+    return { ok: true, xml: xml, id: id, dhEmi: dhEmi, retencoes: ret, vPis: vPis, vCofins: vCofins, leiaute: nt009 ? 'nt009' : 'antigo' };
   }
 
   /* Texto fixo do perfil (isenção, dados bancários) no fim da

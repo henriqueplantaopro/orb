@@ -116,7 +116,10 @@ async function tratar(corpo, token, env, deps) {
   const certDe = async function (empresaId) {
     const reg = ((await S.ler('nfse_certificados?select=*&empresa=eq.' + encodeURIComponent(empresaId))) || [])[0];
     if (!reg) throw new Error('esta empresa não tem certificado guardado — Cadastros › Empresas › Certificado digital');
-    const c = N.abrirPfx(N.decifrar(reg.pfx_cifrado, env.servico), N.decifrar(reg.senha_cifrada, env.servico));
+    let pfx, senha;
+    try { pfx = N.decifrar(reg.pfx_cifrado, env.servico); senha = N.decifrar(reg.senha_cifrada, env.servico); }
+    catch (e) { throw new Error('o certificado guardado foi cifrado com outra chave (de antes da mudança para o Vercel) — em Cadastros › Empresas › Certificado digital, clique em Remover e guarde o .pfx de novo'); }
+    const c = N.abrirPfx(pfx, senha);
     return Object.assign(c, { registro: reg });
   };
 

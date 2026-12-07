@@ -528,7 +528,9 @@ ERP.dp = (function () {
        fechar setembro antes, e entraria na folha errada se a pessoa
        nem percebesse a troca. */
     if (ajustesFolhaComp !== comp) { ajustesFolha = {}; ajustesFolhaComp = comp; }
-    const ativos = S.funcionariosDaFolha(comp);
+    let ativos = [], erroLista = '';
+    try { ativos = S.funcionariosDaFolha(comp); }
+    catch (e) { console.error('Folha: lista de funcionários', e); erroLista = (e && e.message) || String(e); }
     const jaFechada = S.folhas({ competencia: comp }).find(function (fl) { return !fl.cancelada; });
     /* Folha já fechada, mas alguém ficou de fora (dados de pagamento
        aprovados depois, rescisão cancelada, admissão retroativa): mostra
@@ -552,8 +554,16 @@ ERP.dp = (function () {
       '<div id="dp-fl-historico"></div>';
 
     U.el('dp-fl-comp').addEventListener('change', renderFolha);
-    if (!jaFechada) renderPreviaFolha(comp, ativos);
-    else if (fora.length) renderPreviaFolha(comp, fora);
+    try {
+      if (erroLista) throw new Error(erroLista);
+      if (!jaFechada) renderPreviaFolha(comp, ativos);
+      else if (fora.length) renderPreviaFolha(comp, fora);
+    } catch (e) {
+      console.error('Folha: prévia', e);
+      const pv = U.el('dp-fl-previa');
+      if (pv) pv.innerHTML = '<div class="ajuda erro">A prévia da folha não abriu: ' + U.esc((e && e.message) || String(e)) +
+        '. Mande um print desta mensagem.</div>';
+    }
     renderHistoricoFolhas();
   }
 
@@ -562,12 +572,27 @@ ERP.dp = (function () {
     if (!ativos.length) { box.innerHTML = '<div class="ajuda">Nenhum funcionário ativo.</div>'; return; }
 
     let totalLiquido = 0;
+    /* v255: UM CADASTRO RUIM NÃO APAGA A FOLHA. Uma exceção no
+       holerite de um funcionário derrubava a tela inteira — a aba ficava
+       em branco, sem dizer quem nem por quê. Agora o funcionário com
+       problema sai num aviso, com o erro, e os demais seguem na grade. */
+    const comErro = [];
     const linhas = ativos.map(function (f) {
-      const extras = S.extrasComDiasPadrao(f, comp, ajustesFolha[f.id]);
-      const h = S.calcularHolerite(f.id, comp, extras);
-      totalLiquido += h.liquido;
-      return { f: f, h: h };
-    });
+      try {
+        const extras = S.extrasComDiasPadrao(f, comp, ajustesFolha[f.id]);
+        const h = S.calcularHolerite(f.id, comp, extras);
+        totalLiquido += h.liquido;
+        return { f: f, h: h };
+      } catch (e) {
+        console.error('Folha: não calculei ' + f.nome, e);
+        comErro.push({ f: f, msg: (e && e.message) || String(e) });
+        return null;
+      }
+    }).filter(Boolean);
+    const avisoErro = comErro.length ? '<div class="ajuda erro" style="margin-bottom:8px">Não consegui calcular ' +
+      comErro.length + ' funcionário(s) — confira o cadastro (salário, admissão, cargo, empresa) e me mande esta mensagem: ' +
+      comErro.map(function (x) { return '<b>' + U.esc(x.f.nome) + '</b> (' + U.esc(x.msg) + ')'; }).join('; ') +
+      '. Eles ficaram fora da grade e a folha não pode ser fechada até corrigir.</div>' : '';
 
     /* Insalubridade/periculosidade, salário-família, pensão e crédito
        do trabalhador aparecem SEMPRE, mesmo zerados — antes só
@@ -584,7 +609,7 @@ ERP.dp = (function () {
        títulos longos foram abreviados e o nome trunca com "..."
        guardando o nome inteiro no `title`. Truncar um nome é menos
        pior que esconder o líquido. */
-    box.innerHTML =
+    box.innerHTML = avisoErro +
       '<table class="parcelas tab-cabe tab-folha"><thead><tr><th style="width:12%">Funcionário</th>' +
         '<th class="num cv">Sal. base</th>' +
         '<th class="num ce">HE 50%</th><th class="num ce">HE 100%</th>' +
@@ -651,7 +676,7 @@ ERP.dp = (function () {
         }).join('') +
       '</tbody></table>' +
       '<div class="dif ok" style="margin-top:8px">Total líquido da folha: ' + U.brl(totalLiquido) + ' · ' + linhas.length + ' funcionário(s)</div>' +
-      (podeDP() ? '<button class="btn-linha" id="dp-fechar-folha" style="margin-top:10px">' + (modoComplementar ? 'Fechar folha complementar de ' : 'Fechar folha de ') + U.fComp(comp) + '</button>' : '');
+      (podeDP() && !comErro.length ? '<button class="btn-linha" id="dp-fechar-folha" style="margin-top:10px">' + (modoComplementar ? 'Fechar folha complementar de ' : 'Fechar folha de ') + U.fComp(comp) + '</button>' : '');
 
     box.querySelectorAll('input[data-fn]').forEach(function (inp) {
       inp.addEventListener('change', function () {
