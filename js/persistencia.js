@@ -183,6 +183,25 @@ ERP.persistencia = (function () {
     return error ? { erro: error.message } : { ok: true };
   }
 
+  /* v262: NATUREZA NOVA vai ao banco NA HORA, antes de qualquer
+     lançamento apontar para ela — `parcelas.conta` tem chave
+     estrangeira para `plano_contas`. Sem banco (modo local), fica só
+     na memória, como o resto. */
+  async function salvarNatureza(conta) {
+    const c = cliente();
+    if (!c) return { ok: true, local: true };
+    if (!conta || !conta.cod) return { erro: 'natureza sem código — nada foi enviado ao banco.' };
+    const linha = { cod: conta.cod, nome: conta.nome, nivel: conta.nivel,
+      tipo: conta.nivel === 1 ? (conta.tipo || null) : null, pai: conta.pai || null };
+    const { error } = await c.from('plano_contas').upsert([linha], { onConflict: 'cod' });
+    if (!error) return { ok: true };
+    if (/row-level security|permission denied|42501/i.test(error.message || '')) {
+      return { erro: 'o banco recusou: falta rodar a atualização 80 (SQL da v262), que libera o cadastro de ' +
+        'natureza para quem movimenta o Financeiro.' };
+    }
+    return { erro: error.message };
+  }
+
   /* ── O PERFIL DE ACESSO VAI AO BANCO ─────────────────────
      Esta função faltava, e a falta era do mesmo tipo da que
      derrubou `cargos` na v115: a tabela `perfis` era LIDA na
@@ -2135,7 +2154,7 @@ ERP.persistencia = (function () {
            aindaNaoGravados: aindaNaoGravados, refotografar: refotografar,
            esquecerDaFoto: esquecerDaFoto, gravando: () => salvando,
            alteracaoNaoGravada: alteracaoNaoGravada,
-           salvarUsuario: salvarUsuario,
+           salvarUsuario: salvarUsuario, salvarNatureza: salvarNatureza,
            salvarPerfil: salvarPerfil, apagarPerfil: apagarPerfil,
            vincularLogin: vincularLogin,
            statusLogins: statusLogins, vincularPendentes: vincularPendentes,

@@ -56,11 +56,11 @@ const escritaPropria = {};
 });
 
 /* SOMENTE LEITURA, POR DECISÃO — e o motivo junto. */
-const somenteLeitura = {
-  plano_contas: 'O plano de contas é estrutura contábil, mantida por SQL ' +
-    'com a contabilidade. Não há tela que crie conta, e não deve haver: ' +
-    'conta nova fora do plano quebra o DRE e a classificação de despesa.'
-};
+/* v262: `plano_contas` saiu desta lista — ganhou tela (Cadastros ›
+   Naturezas e o "+ Cadastrar nova natureza" dos combos) e grava por
+   `salvarNatureza`. A natureza nasce SEMPRE dentro de um grupo, com o
+   código seguinte dele, que era o receio que a mantinha aqui. */
+const somenteLeitura = {};
 
 let falhas = 0;
 const linha = (ok, txt, det) => {

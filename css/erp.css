@@ -1376,3 +1376,14 @@ tr.cn-separa td{background:transparent;padding-top:12px;font-size:12px;}
   border-radius:999px;background:#fff;font-weight:400;cursor:pointer;white-space:nowrap;}
 .f-marcas label input{width:auto;margin:0;}
 .f-marcas label.sel{background:var(--brand);border-color:var(--brand);color:#fff;}
+
+/* v262: natureza nova na hora, e a tela do plano */
+.sel-busca-lista li.sel-busca-extra{color:var(--brand);font-weight:650;border-top:1px solid var(--line);}
+.sel-busca-lista li.sel-busca-extra:hover{background:var(--brand-soft);}
+.nat-rapida{position:fixed;z-index:70;width:320px;background:var(--surface);border:1px solid var(--line);border-radius:4px;
+  box-shadow:0 8px 24px rgba(0,0,0,.18);padding:10px 12px;}
+.nat-rapida-tit{font-weight:650;margin-bottom:4px;}
+.nat-rapida .erro{margin-top:4px;}
+.nat-plano td{padding:5px 8px;}
+.nat-plano tr.nat-grupo td{background:var(--bg,#f6f7f9);border-top:1px solid var(--line);}
+.nat-form{border:1px solid var(--line);border-radius:4px;padding:10px;margin:8px 0;}

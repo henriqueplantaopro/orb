@@ -700,6 +700,8 @@ ERP.app = (function () {
     ERP.procedimentos.montar();
     ERP.compras.montar();
     ERP.conciliacao.montar();
+    /* v262: busca digitável em todo combo de centro de custo e natureza */
+    if (ERP.naturezas) ERP.naturezas.iniciar();
     ERP.saldo.montar();
     ERP.ativos.montar();
     ERP.retencoes.montar();

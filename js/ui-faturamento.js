@@ -1693,6 +1693,7 @@ ERP.faturamento = (function () {
         '<label>Discriminação — o texto que vai na NF</label>' +
         '<textarea id="es-conf-obs" rows="5" placeholder="competência, ofício, medição, plantões, ' +
           'o que o tomador exige ver na nota">' + U.esc(discInicial) + '</textarea>' +
+        avisoTextoAnterior(par[0], par[1], grupo, discInicial) +
         /* OS DOCUMENTOS QUE VÃO JUNTO. A AF do órgão e o relatório
            de escala chegam agora, junto com o valor — e não no dia
            de montar o e-mail para o cliente.
@@ -2161,6 +2162,7 @@ ERP.faturamento = (function () {
         '<label>Discriminação (como saiu na ' + DOC + ')</label>' +
         '<textarea id="nfe-disc" rows="3" placeholder="o texto que consta no documento">' +
           U.esc(S.discriminacaoDaNota(par[0], par[1], grupo, '')) + '</textarea>' +
+        avisoTextoAnterior(par[0], par[1], grupo, S.discriminacaoDaNota(par[0], par[1], grupo, '')) +
         '<label style="margin-top:8px">Arquivo da ' + DOC + ' (PDF ou XML) *</label>' +
         '<input type="file" id="nfe-arq" accept=".pdf,.xml,.jpg,.jpeg,.png" style="border:none;padding:0">' +
         '<div class="ajuda" id="nfe-aviso">O valor sugerido é o que a esteira confirmou. Se a ' + DOC +
@@ -2192,6 +2194,20 @@ ERP.faturamento = (function () {
           U.brl(r.receber.valor_bruto) + ').' + (r.aviso ? ' ' + r.aviso : ''), 'ok');
       } }]
     });
+  }
+
+  /* v261: aviso de que o texto veio da nota do mês anterior. Só
+     aparece quando é ele que está no campo (ninguém escreveu nada
+     para esta competência ainda). */
+  function avisoTextoAnterior(centro, competencia, grupo, textoNoCampo) {
+    const a = S.discriminacaoDoMesAnterior ? S.discriminacaoDoMesAnterior(centro, competencia, grupo) : null;
+    if (!a || String(textoNoCampo || '').trim() !== String(a.texto).trim()) return '';
+    const trocou = a.texto !== a.texto_original;
+    return '<div class="aviso-linha" style="margin-top:6px">Texto copiado da ' +
+      (a.fonte === 'nota' ? (a.numero ? 'NF ' + U.esc(a.numero) + ' ' : 'nota ') : 'descrição ') +
+      'de ' + U.fComp(a.competencia) + ' deste projeto' +
+      (trocou ? ', com as datas e os meses já passados para ' + U.fComp(competencia) : '') +
+      '. Confira plantões, quantidades e o que mudou no mês antes de seguir.</div>';
   }
 
   /* ── o arquivo vai para o balde privado ──────────────────
@@ -2417,6 +2433,9 @@ ERP.faturamento = (function () {
             : d.discriminacao_origem === 'antiga'
               ? 'Este texto foi <b>lançado antes da atualização</b>, no campo da autorização — está ' +
                 'sendo usado na nota. Grave aqui para fixá-lo no campo novo.'
+            : d.discriminacao_origem === 'anterior'
+              ? 'Este texto veio da <b>nota do mês anterior deste projeto</b>, com a competência já trocada. ' +
+                'Ajuste o que mudou e grave para fixá-lo nesta competência.'
               : 'Ninguém escreveu nada ainda: este é o texto que o <b>sistema monta sozinho</b>. ' +
                 'O que for digitado aqui passa a valer no lugar dele.') +
           (edita && d.discriminacao_origem !== 'sistema'
@@ -3491,7 +3510,8 @@ ERP.faturamento = (function () {
                de plantões. Campo de uma linha não servia — e, vazio,
                não dizia que o sistema escreveria um texto no lugar. */
             '<label>Discriminação — o texto que vai na NF</label>' +
-            '<textarea id="es-obs" rows="5">' + U.esc(discInicial) + '</textarea>',
+            '<textarea id="es-obs" rows="5">' + U.esc(discInicial) + '</textarea>' +
+            avisoTextoAnterior(par[0], par[1], gr, discInicial),
           acoes: [{ txt: 'Registrar autorização', cls: 'btn-aprovar', fn: function () {
             const escrito = U.val('es-obs').trim();
             const intocado = escrito === String(discInicial).trim();
