@@ -4692,7 +4692,7 @@ ERP.store = (function () {
     const n = cad.nfse || {};
     return { id: cad.id, cnpj: cad.cnpj, codigo_ibge: cad.codigo_ibge, nome: cad.nome,
       fone: n.fone || '', email: n.email || '', op_simp_nac: n.op_simp_nac || '1', reg_esp_trib: n.reg_esp_trib || '0',
-      ambiente: n.ambiente || 'restrita', serie: n.serie_dps || '', prox: n.prox_dps || 1 };
+      ambiente: n.ambiente || 'restrita', leiaute: n.leiaute_dps || 'auto', serie: n.serie_dps || '', prox: n.prox_dps || 1 };
   }
   /* O que impede a DPS de sair — mesma validação do montador, com
      série e número de mentira (quem dá o número é o servidor). */

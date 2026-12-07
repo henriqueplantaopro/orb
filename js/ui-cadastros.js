@@ -228,6 +228,11 @@ ERP.cadastros = (function () {
           opt('1', 'Não optante', n.op_simp_nac || '1') + opt('3', 'Optante — ME/EPP', n.op_simp_nac || '1') +
           opt('2', 'MEI', n.op_simp_nac || '1') + '</select></div>' +
       '</div>' +
+      '<div class="so-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '><label for="em-nf-lei">Leiaute da DPS</label><select id="em-nf-lei">' +
+        opt('auto', 'Automático — NT 009 na produção restrita, atual na produção', n.leiaute_dps || 'auto') +
+        opt('nt009', 'Sempre NT 009 (Reforma Tributária)', n.leiaute_dps || 'auto') +
+        opt('antigo', 'Sempre o atual (anterior à NT 009)', n.leiaute_dps || 'auto') + '</select>' +
+        '<div class="ajuda">Deixe em Automático. Quando a produção passar a exigir a NT 009 (a Sefin recusa com E1235), troque para "Sempre NT 009".</div></div>' +
       '<div class="row2">' +
         '<div><label for="em-nf-fone">Telefone (vai na nota)</label><input id="em-nf-fone" value="' + v('fone') + '" inputmode="numeric"></div>' +
         '<div><label for="em-nf-email">E-mail (vai na nota)</label><input id="em-nf-email" value="' + v('email') + '"></div>' +
@@ -456,7 +461,7 @@ ERP.cadastros = (function () {
     return { ok: true, nfse: {
       modo: modo, ambiente: U.val('em-nf-amb') || 'restrita',
       serie_dps: serie || null, prox_dps: prox ? Number(prox) : null,
-      op_simp_nac: U.val('em-nf-sn') || '1',
+      op_simp_nac: U.val('em-nf-sn') || '1', leiaute_dps: U.val('em-nf-lei') || 'auto',
       fone: (U.val('em-nf-fone') || '').replace(/\D/g, '') || null, email: (U.val('em-nf-email') || '').trim() || null,
       perfis: perfis
     } };
