@@ -57,6 +57,19 @@
   /* Perfil de serviço: o conjunto de códigos fiscais de UM tipo de
      serviço da empresa. A Novaped tem dois (hospitalar e mão de obra),
      com CST, NBS e classificação do IBS/CBS diferentes. */
+  /* v259: rejeição da Sefin em texto, com o que fazer nas que dependem
+     de cadastro (e não de programa). */
+  const DICAS = {
+    E0657: 'O município onde o ISS é devido tem regra própria de retenção para este tomador: ' +
+      'ou ele exige que o tomador retenha o ISS, ou proíbe. Acerte a retenção de ISS no cadastro do ' +
+      'cliente (ou marque/desmarque "ISS retido" na nota de teste) e emita de novo.',
+    E0532: 'Código de serviço 99.xx.xx precisa de tributação do ISS "Não incidência" no perfil.'
+  };
+  function textoRejeicao(x) {
+    const cod = String((x && x.codigo) || '');
+    return cod + ' — ' + ((x && x.descricao) || '') + (x && x.complemento ? ' (' + x.complemento + ')' : '') +
+      (DICAS[cod] ? ' ► ' + DICAS[cod] : '');
+  }
   const CAMPOS_PERFIL = ['nome', 'ctrib_nac', 'ctrib_mun', 'nbs', 'cst_piscofins', 'aliq_pis',
     'aliq_cofins', 'ind_op', 'cst_ibscbs', 'class_trib', 'ptot_fed', 'ptot_est', 'ptot_mun', 'trib_issqn', 'texto_complementar'];
 
@@ -227,7 +240,7 @@
   }
 
   const api = { NS, VERSAO, VER_APLIC, idDps, dhAgora, dataCompetencia, retencoesParaDps,
-    validar, montar, perfilDaNota, descricaoComTexto, CAMPOS_PERFIL };
+    validar, montar, perfilDaNota, descricaoComTexto, textoRejeicao, CAMPOS_PERFIL };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (raiz) { raiz.ERP = raiz.ERP || {}; raiz.ERP.dpsNacional = api; }
 })(typeof window !== 'undefined' ? window : null);

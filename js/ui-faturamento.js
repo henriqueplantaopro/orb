@@ -1037,7 +1037,7 @@ ERP.faturamento = (function () {
       if (dps.erros) { res.push({ item: i, erro: dps.erros.join(' · ') }); continue; }
       const r = await P.chamarNfse({ acao: 'emitir', empresa: empId, ambiente: e.ambiente, dps_xml: dps.xml, referencia: refRps(i) + '|' + i.competencia });
       if (!r.ok) {
-        res.push({ item: i, erro: r.erro || (r.erros || []).map(function (x) { return x.codigo + ' — ' + x.descricao + (x.complemento ? ' (' + x.complemento + ')' : ''); }).join(' · ') || ('Sefin respondeu ' + r.status), dps: dps.id });
+        res.push({ item: i, erro: r.erro || (r.erros || []).map(ERP.dpsNacional.textoRejeicao).join(' · ') || ('Sefin respondeu ' + r.status), dps: dps.id });
         continue;
       }
       const lida = ERP.nfse.ler(r.nfse_xml || '');
