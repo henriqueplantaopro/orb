@@ -1040,6 +1040,33 @@ ERP.cadastros = (function () {
       'placeholder="vazio = município do tomador" value="' + U.esc(c && c.codigo_ibge ? c.codigo_ibge : '') + '">';
   }
 
+  function oferecerRecalculoRetencao(clienteId) {
+    const lista = S.titulosComRetencaoDivergente(clienteId);
+    if (!lista.length) return;
+    ERP.app.modal({
+      titulo: 'Recalcular a retenção dos títulos em aberto?',
+      fecharTxt: 'Agora não',
+      corpo: '<div class="ajuda">' + lista.length + ' título(s) deste cliente no contas a receber foram calculados ' +
+        'com a retenção anterior. Recalculando, o líquido passa a seguir o cadastro novo. Título com recebimento ' +
+        'não entra — ali vale o que o banco pagou.</div>' +
+        '<table style="margin-top:8px"><thead><tr><th>Título</th><th>Projeto</th><th>Comp.</th><th class="num">Bruto</th>' +
+        '<th class="num">Retido hoje</th><th class="num">Retido novo</th></tr></thead><tbody>' +
+        lista.map(function (x) {
+          return '<tr><td class="mono">' + U.esc(x.numero || '') + '<div class="sub">' + U.esc(x.status) + '</div></td>' +
+            '<td>' + U.esc(x.projeto) + '</td><td class="mono">' + U.fComp(x.competencia) + '</td>' +
+            '<td class="num">' + U.brl(x.bruto) + '</td><td class="num">' + U.brl(x.retido_atual) + '</td>' +
+            '<td class="num">' + U.brl(x.retido_novo) + '</td></tr>';
+        }).join('') + '</tbody></table>',
+      acoes: [{ txt: 'Recalcular ' + lista.length, cls: 'btn-aprovar', fn: function () {
+        const r = S.recalcularRetencoesDoCliente(clienteId);
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        ERP.app.atualizarContadores();
+        ERP.app.aviso(r.n + ' título(s) recalculado(s) com a retenção do cadastro.', 'ok');
+      } }]
+    });
+  }
+
   function editarProjeto(id, aoFechar, rascunho) {
     const c = id ? D.centro(id) : null;
     const imp = (c && c.impostos) || {};
@@ -2005,6 +2032,9 @@ ERP.cadastros = (function () {
         ERP.app.aviso('Cliente salvo.', 'ok');
         if (aoFechar) aoFechar(r.cliente.id);
         else render();
+        /* v251: alíquota de retenção corrigida — os títulos em aberto
+           que foram calculados com a antiga aparecem para recalcular. */
+        if (c && S.pode('faturar')) oferecerRecalculoRetencao(c.id);
       } }].concat(c ? [{ txt: 'Excluir', cls: 'btn-cancelar', fn: function () {
         const p = S.clientePreso(c.id);
         if (p.notas.length + p.contratos.length + p.projetos.length === 0 &&

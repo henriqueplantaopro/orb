@@ -538,7 +538,20 @@ ERP.app = (function () {
     atualizarContadores();
   }
 
+  /* v250: nota nova que achou previsão para substituir — a pergunta
+     abre sozinha, assim que nenhuma outra janela estiver aberta. */
+  function perguntarVinculoQuandoLivre(tentativas) {
+    if (!(S.st._perguntarVinculo) || !ERP.receber || !ERP.receber.perguntarVinculos) return;
+    if (document.querySelector('.modal')) {
+      if ((tentativas || 0) < 240) setTimeout(function () { perguntarVinculoQuandoLivre((tentativas || 0) + 1); }, 500);
+      return;
+    }
+    S.st._perguntarVinculo = false;
+    ERP.receber.perguntarVinculos();
+  }
+
   function atualizarContadores() {
+    if (S.st._perguntarVinculo) setTimeout(perguntarVinculoQuandoLivre, 300);
     [['cont-pendentes', S.pagamentosAguardando().length],
      ['cont-receber', S.contasReceber().filter(S.receberAberto).length],
      ['cont-receber-atraso', S.contasReceber().filter(function (r) { return S.receberVencido(r); }).length],

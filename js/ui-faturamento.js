@@ -1031,6 +1031,7 @@ ERP.faturamento = (function () {
       const reg = S.registrarNfseNacional(i, nota, { ambiente: e.ambiente });
       res.push({ item: i, ok: true, nota: nota, ambiente: e.ambiente, xml: r.nfse_xml, aviso: reg.erro || null, alertas: r.alertas || [] });
     }
+    ERP.app.atualizarContadores();
     if (res.some(function (x) { return x.ok; }) && ERP.persistencia.sincronizar) {
       try { await ERP.persistencia.sincronizar(); } catch (_e) { /* a gravação normal tenta de novo */ }
     }
@@ -4159,11 +4160,13 @@ ERP.faturamento = (function () {
      contratos a retenção real é outra. Com alíquotas cadastradas, o
      sistema calcula sobre o bruto e ignora o que a nota diz. */
   function retencaoDe(nota) {
-    const cli = clientePorDoc(nota.tomador.documento);
     /* Prioridade: percentual do PROJETO (é por contrato), depois as
        alíquotas do cliente, e só então o que vem destacado na NF. */
     const esc0 = centroDaNota(nota);
     const centro = /^grupo:/.test(esc0 || '') ? D.centro(S.principalDoGrupo(esc0.slice(6))) : D.centro(esc0);
+    /* v250: CNPJ do tomador que não bate com o cadastro (filial, digitado
+       diferente) não pode zerar a retenção: vale o cliente do projeto. */
+    const cli = clientePorDoc(nota.tomador.documento) || (centro ? D.clienteDoCentro(centro.id) : null);
     if (centro && centro.retencao_pct) {
       const v = Math.round(nota.valor * centro.retencao_pct) / 100;
       return {

@@ -75,7 +75,8 @@ const ACAO_PARA_MODULO = {
 const permitido = {
   'ui-cadastros.js': {
     produtividade: 'O botão "Alterar dados bancários" do cadastro do médico grava pela mesma regra da produtividade (informarDadosBancarios exige produtividade M ou lançar): chave PIX de médico é dado de pagamento, não cadastro solto. Quem tem só Cadastros vê o aviso e a quem pedir.',
-    lancar: 'Idem: quem lança no financeiro também altera os dados bancários do médico, pela mesma função do store.'
+    lancar: 'Idem: quem lança no financeiro também altera os dados bancários do médico, pela mesma função do store.',
+    faturar: 'v251: ao corrigir a retenção do cliente, a oferta de recalcular os títulos em aberto aparece só para quem fatura — mexe no contas a receber. Quem tem só Cadastros salva o cliente normalmente, sem a pergunta.'
   },
   'ui-ativos.js': {
     faturar: 'Locação de ativo gera receita: quem fatura precisa poder abrir a tela de locação mesmo sem movimentar o inventário.',
