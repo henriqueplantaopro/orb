@@ -58,7 +58,7 @@
      serviço da empresa. A Novaped tem dois (hospitalar e mão de obra),
      com CST, NBS e classificação do IBS/CBS diferentes. */
   const CAMPOS_PERFIL = ['nome', 'ctrib_nac', 'ctrib_mun', 'nbs', 'cst_piscofins', 'aliq_pis',
-    'aliq_cofins', 'ind_op', 'cst_ibscbs', 'class_trib', 'ptot_fed', 'ptot_est', 'ptot_mun'];
+    'aliq_cofins', 'ind_op', 'cst_ibscbs', 'class_trib', 'ptot_fed', 'ptot_est', 'ptot_mun', 'trib_issqn', 'texto_complementar'];
 
   /* Retenções do cadastro do cliente → campos da DPS. A NT 007 manda a
      SOMA de PIS + COFINS + CSLL retidos em vRetCSLL, com tpRetPisCofins
@@ -170,9 +170,9 @@
       toma +
       '<serv><locPrest>' + tag('cLocPrestacao', so(it.local_prestacao || cLocEmi)) + '</locPrest>' +
         '<cServ>' + tag('cTribNac', so(p.ctrib_nac)) + tag('cTribMun', so(p.ctrib_mun) ? String(p.ctrib_mun).trim() : '') +
-        tag('xDescServ', limpo(it.discriminacao, 2000)) + tag('cNBS', so(p.nbs)) + '</cServ></serv>' +
+        tag('xDescServ', limpo(descricaoComTexto(it.discriminacao, p), 2000)) + tag('cNBS', so(p.nbs)) + '</cServ></serv>' +
       '<valores><vServPrest>' + tag('vServ', dec(vServ)) + '</vServPrest>' +
-        '<trib><tribMun>' + tag('tribISSQN', '1') + tag('tpRetISSQN', ret.issRetido ? '2' : '1') + '</tribMun>' +
+        '<trib><tribMun>' + tag('tribISSQN', String(p.trib_issqn || '1')) + tag('tpRetISSQN', ret.issRetido ? '2' : '1') + '</tribMun>' +
         tribFed + totTrib + '</trib></valores>' +
       '<IBSCBS>' + tag('finNFSe', '0') + tag('indFinal', '0') + tag('cIndOp', so(p.ind_op)) + tag('indDest', '0') +
         '<valores><trib><gIBSCBS>' + tag('CST', so(p.cst_ibscbs).padStart(3, '0')) +
@@ -180,6 +180,15 @@
       '</infDPS>';
     const xml = '<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="' + NS + '" versao="' + VERSAO + '">' + inf + '</DPS>';
     return { ok: true, xml: xml, id: id, dhEmi: dhEmi, retencoes: ret, vPis: vPis, vCofins: vCofins };
+  }
+
+  /* Texto fixo do perfil (isenção, dados bancários) no fim da
+     descrição — uma vez só, mesmo se a descrição já o trouxer. */
+  function descricaoComTexto(desc, p) {
+    const t = String((p && p.texto_complementar) || '').trim();
+    const d = String(desc || '').trim();
+    if (!t || d.indexOf(t) > -1) return d;
+    return d ? d + ' ' + t : t;
   }
 
   /* Perfil a partir de uma NFS-e já emitida (lida por ERP.nfse). É o
@@ -195,12 +204,13 @@
       ind_op: f.ind_op || '', cst_ibscbs: f.cst_ibscbs || '', class_trib: f.class_trib || '',
       ptot_fed: f.ptot_fed != null ? f.ptot_fed : null, ptot_est: f.ptot_est != null ? f.ptot_est : null,
       ptot_mun: f.ptot_mun != null ? f.ptot_mun : null,
+      trib_issqn: f.trib_issqn || '1',
       origem: 'NFS-e ' + (n.numero || '') + ' de ' + (n.emissao || '')
     };
   }
 
   const api = { NS, VERSAO, VER_APLIC, idDps, dhAgora, dataCompetencia, retencoesParaDps,
-    validar, montar, perfilDaNota, CAMPOS_PERFIL };
+    validar, montar, perfilDaNota, descricaoComTexto, CAMPOS_PERFIL };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (raiz) { raiz.ERP = raiz.ERP || {}; raiz.ERP.dpsNacional = api; }
 })(typeof window !== 'undefined' ? window : null);
