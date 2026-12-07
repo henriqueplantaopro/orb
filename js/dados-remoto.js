@@ -546,7 +546,16 @@ ERP.dadosRemoto = (function () {
     const { data: par } = pParam ? await pParam : { data: null };
     (par || []).forEach(function (p) {
       if (p.chave === 'tabela_inss' && p.valor) Object.assign(D.tabelaINSS, p.valor);
-      if (p.chave === 'tabela_irrf' && p.valor) Object.assign(D.tabelaIRRF, p.valor);
+      if (p.chave === 'tabela_irrf' && p.valor) {
+        Object.assign(D.tabelaIRRF, p.valor);
+        /* v255: a última faixa do IRRF é "acima de", guardada como
+           Infinity — que o JSON do banco grava como null. Depois de
+           salvar as Tabelas uma vez, quem ganhava acima da 4ª faixa
+           quebrava o holerite ("reading 'aliquota'"). */
+        (D.tabelaIRRF.faixas || []).forEach(function (f) {
+          if (f.ate == null || f.ate === '' || !isFinite(Number(f.ate))) f.ate = Infinity;
+        });
+      }
       if (p.chave === 'parametros_dp' && p.valor) Object.assign(D.parametrosDP, p.valor);
       /* Política: alçada, segregação, trava de competência. Era lida
          do código e nunca do banco — o que a Administração ajustava
