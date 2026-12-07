@@ -560,6 +560,8 @@ ERP.faturamento = (function () {
   const refRps = i => i.referencia || (i.grupo ? 'grupo:' + i.grupo : 'centro:' + i.centro);
   const rpsEscolhido = (i, pronto) => pronto && (rpsSel === null || rpsSel.has(refRps(i)));
 
+  const ehNacional = i => S.modoEmissaoNfse(S.empresaEmissora(i.centro, i.competencia)) === 'nacional';
+
   function renderRPS() {
     const itens = S.itensParaRPS(rpsComp).filter(noSub);
     /* Lote já gerado aparece no submódulo se tiver ao menos um RPS dele. */
@@ -574,16 +576,21 @@ ERP.faturamento = (function () {
     const quemEmite = S.empresaDoLoteRps(itens);
     const empRps = S.dadosDaEmpresaParaRps(quemEmite.empresa);
     const pend = itens.map(function (i) {
-      return { item: i, falta: ERP.rpsBarueri.pendencias(i, empRps) };
+      const nac = ehNacional(i);
+      return { item: i, nacional: nac, falta: nac ? S.pendenciasNacional(i) : ERP.rpsBarueri.pendencias(i, empRps) };
     });
     const prontos = pend.filter(function (p) { return !p.falta.length; });
     /* O que de fato vai no arquivo: pronto E escolhido. */
     const escolhidos = prontos.filter(function (p) { return rpsEscolhido(p.item, true); });
     const total = Math.round(escolhidos.reduce(function (a, p) { return a + p.item.valor; }, 0) * 100) / 100;
+    /* v248: o arquivo de RPS é de Barueri; empresa do Emissor Nacional
+       sai por outro botão, nota a nota, direto na Sefin. */
+    const escNac = escolhidos.filter(function (p) { return p.nacional; });
+    const escRps = escolhidos.filter(function (p) { return !p.nacional; });
     /* A empresa que vai no cabeçalho é a dos ESCOLHIDOS: o aviso de
        "notas de empresas diferentes" olhava o lote inteiro e
        acusava mistura que a escolha já tinha desfeito. */
-    const quemEscolhido = S.empresaDoLoteRps(escolhidos.map(function (p) { return p.item; }));
+    const quemEscolhido = S.empresaDoLoteRps(escRps.map(function (p) { return p.item; }));
 
     U.el('fa-aba-rps').innerHTML =
       '<h2>RPS em lote<span class="sub">gera o arquivo que o portal da prefeitura converte em NF-e</span></h2>' +
@@ -591,8 +598,12 @@ ERP.faturamento = (function () {
         '<input type="month" id="rps-comp" value="' + rpsComp + '"></div>' +
         (rpsComp ? '<button class="btn-sm" id="rps-todas" style="align-self:flex-end">Todas as liberadas</button>' : '') +
         '<button class="btn-linha" id="rps-gerar" style="align-self:flex-end"' +
-          (escolhidos.length ? '' : ' disabled title="Nenhuma cobrança marcada — marque na primeira coluna"') +
-          '>Gerar arquivo (' + escolhidos.length + ' RPS)</button>' +
+          (escRps.length ? '' : ' disabled title="Nenhuma cobrança de RPS (Barueri) marcada"') +
+          '>Gerar arquivo (' + escRps.length + ' RPS)</button>' +
+        (pend.some(function (p) { return p.nacional; })
+          ? '<button class="btn-linha btn-aprovar" id="rps-nacional" style="align-self:flex-end"' +
+            (escNac.length ? '' : ' disabled title="Nenhuma cobrança do Emissor Nacional marcada"') +
+            '>Emitir no Emissor Nacional (' + escNac.length + ')</button>' : '') +
         (prontos.length > 1
           ? '<button class="btn-sm" id="rps-todos" style="align-self:flex-end">Marcar todas</button>' +
             '<button class="btn-sm" id="rps-nenhum" style="align-self:flex-end">Desmarcar</button>'
@@ -648,7 +659,8 @@ ERP.faturamento = (function () {
               /* POR QUAL CNPJ ESTA SAI. É a coluna que faltava para
                  ele escolher: sem ela, decidir quais marcar era
                  abrir a esteira e conferir uma a uma. */
-              '<td class="sub">' + U.esc(S.apelidoEmpresa(S.empresaEmissora(i.centro, i.competencia))) + '</td>' +
+              '<td class="sub">' + U.esc(S.apelidoEmpresa(S.empresaEmissora(i.centro, i.competencia))) +
+                (p.nacional ? '<div class="sub">Emissor Nacional' + ((S.perfilNfseDoItem(i) || {}).nome ? ' · ' + U.esc(S.perfilNfseDoItem(i).nome) : '') + '</div>' : '') + '</td>' +
               '<td class="desc">' + U.esc(i.tomador_nome || '—') + '</td>' +
               '<td class="num">' + U.brl(i.valor) + '</td>' +
               '<td class="num sub">' + (ret ? U.brl(ret) : '—') + '</td>' +
@@ -709,7 +721,7 @@ ERP.faturamento = (function () {
     const prontasAgora = function () {
       const emp = S.dadosDaEmpresaParaRps(S.empresaDoLoteRps(S.itensParaRPS(rpsComp)).empresa);
       return S.itensParaRPS(rpsComp)
-        .filter(function (i) { return !ERP.rpsBarueri.pendencias(i, emp).length; })
+        .filter(function (i) { return !(ehNacional(i) ? S.pendenciasNacional(i) : ERP.rpsBarueri.pendencias(i, emp)).length; })
         .map(refRps);
     };
     if (U.el('rps-todos')) {
@@ -728,6 +740,14 @@ ERP.faturamento = (function () {
         renderRPS();
       });
     });
+    if (U.el('rps-nacional')) {
+      U.el('rps-nacional').addEventListener('click', function () {
+        const marcados = S.itensParaRPS(rpsComp).filter(function (i) {
+          return (rpsSel === null || rpsSel.has(refRps(i))) && ehNacional(i) && !S.pendenciasNacional(i).length;
+        });
+        emitirNacional(marcados);
+      });
+    }
     if (U.el('rps-gerar')) {
       U.el('rps-gerar').addEventListener('click', function () {
         /* A EMPRESA DO LOTE VEM DO CADASTRO, não da cópia escrita
@@ -736,7 +756,7 @@ ERP.faturamento = (function () {
         /* SÓ AS MARCADAS. Levava todas as prontas, e com isso o
            lote de cinco saía inteiro quando só uma devia sair. */
         const todos = S.itensParaRPS(rpsComp).filter(function (i) {
-          return rpsSel === null || rpsSel.has(refRps(i));
+          return (rpsSel === null || rpsSel.has(refRps(i))) && !ehNacional(i);
         });
         const quem = S.empresaDoLoteRps(todos);
         /* UM ARQUIVO, UM PRESTADOR. O cabeçalho do RPS tem uma
@@ -748,6 +768,13 @@ ERP.faturamento = (function () {
             ' empresas diferentes (' + quem.empresas.map(S.apelidoEmpresa).join(', ') +
             '). O arquivo de RPS é de um prestador só — gere um lote por empresa, ' +
             'filtrando na esteira.', 'erro');
+        }
+        /* v247: empresa que emite pelo Emissor Nacional não usa o
+           arquivo de RPS de Barueri — sairia no layout errado. */
+        if (S.modoEmissaoNfse(quem.empresa) === 'nacional') {
+          return ERP.app.aviso(S.apelidoEmpresa(quem.empresa) + ' emite pelo Emissor Nacional (gov.br), ' +
+            'não por arquivo de RPS. Por enquanto, emita no portal com a folha "Emissão manual" de cada ' +
+            'nota; a emissão direta pelo sistema entra na próxima etapa.', 'erro');
         }
         const emp = S.dadosDaEmpresaParaRps(quem.empresa);
         const itens = todos.filter(function (i) {
@@ -936,6 +963,107 @@ ERP.faturamento = (function () {
     const s = String(d || '').replace(/\D/g, '');
     return s.length === 8 ? s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8) : U.hoje();
   };
+
+  /* ── EMISSÃO PELO EMISSOR NACIONAL (v248) ───────────────
+     Nota a nota: reserva o número da DPS no servidor, monta a DPS aqui,
+     e a função do Supabase assina com o certificado e envia à Sefin. A
+     resposta é a própria NFS-e: em produção, o contas a receber nasce
+     na hora, com número e chave. Em produção restrita, é só teste. */
+  function emitirNacional(itens) {
+    if (!itens.length) return;
+    const emps = {};
+    itens.forEach(function (i) { emps[S.empresaEmissora(i.centro, i.competencia)] = true; });
+    const ambientes = Object.keys(emps).map(function (id) { return S.empresaParaDps(id).ambiente; });
+    const producao = ambientes.indexOf('producao') > -1;
+    const total = Math.round(itens.reduce(function (a, i) { return a + i.valor; }, 0) * 100) / 100;
+    ERP.app.modal({
+      titulo: 'Emitir ' + itens.length + ' NFS-e no Emissor Nacional',
+      corpo:
+        '<div class="' + (producao ? 'aviso' : 'ajuda') + '">' + (producao
+          ? '<b>PRODUÇÃO</b> — as notas saem com valor fiscal, em nome de ' +
+            U.esc(Object.keys(emps).map(S.apelidoEmpresa).join(', ')) + '. Cancelar depois é um pedido à Sefin.'
+          : '<b>Produção restrita (teste)</b> — as notas não têm valor fiscal e o contas a receber não é tocado. ' +
+            'Quando estiver tudo certo, troque o ambiente em Cadastros › Empresas.') + '</div>' +
+        '<table class="parcelas"><thead><tr><th>Cobrança</th><th>Tomador</th><th>Perfil</th><th class="num">Valor</th></tr></thead><tbody>' +
+        itens.map(function (i) {
+          return '<tr><td class="desc">' + U.esc(i.grupo ? 'Nota única · ' + i.grupo : (D.centro(i.centro) || {}).curto || '') +
+            '<div class="sub">' + U.fComp(i.competencia) + '</div></td>' +
+            '<td class="desc">' + U.esc(i.tomador_nome) + '</td>' +
+            '<td class="sub">' + U.esc((S.perfilNfseDoItem(i) || {}).nome || '—') + '</td>' +
+            '<td class="num">' + U.brl(i.valor) + '</td></tr>';
+        }).join('') + '</tbody><tfoot><tr><td colspan="3">Total</td><td class="num">' + U.brl(total) + '</td></tr></tfoot></table>' +
+        (producao ? '<label style="display:flex;gap:6px;align-items:flex-start;margin-top:10px;font-weight:400">' +
+          '<input type="checkbox" id="nn-confirma" style="width:auto;margin-top:3px"> Conferi tomador, valor e perfil — ' +
+          'pode emitir com valor fiscal.</label>' : '') +
+        '<div id="nn-progresso" class="ajuda"></div>',
+      acoes: [{ txt: 'Emitir', cls: 'btn-aprovar', fn: function () {
+        if (producao && !(U.el('nn-confirma') && U.el('nn-confirma').checked)) {
+          return ERP.app.aviso('Marque a conferência antes de emitir em produção.', 'erro');
+        }
+        const btn = document.querySelector('.modal .btn-aprovar');
+        if (btn) btn.disabled = true;
+        processarEmissaoNacional(itens, function (msg) { const el = U.el('nn-progresso'); if (el) el.innerHTML = msg; })
+          .then(function (res) { ERP.app.fecharModal(); renderRPS(); mostrarResultadoNacional(res); });
+      } }]
+    });
+  }
+
+  async function processarEmissaoNacional(itens, progresso) {
+    const P = ERP.persistencia, nomeF = S.st.parametros.funcao_nfse || (ERP.config && ERP.config.funcaoNfse) || 'nfse-nacional';
+    const res = [];
+    for (let k = 0; k < itens.length; k++) {
+      const i = itens[k];
+      const empId = S.empresaEmissora(i.centro, i.competencia);
+      const e = S.empresaParaDps(empId);
+      progresso('Emitindo ' + (k + 1) + ' de ' + itens.length + ' — ' + U.esc(i.tomador_nome) + '…');
+      const reserva = await P.chamarFuncao(nomeF, { acao: 'reservar', empresa: empId, ambiente: e.ambiente, serie: e.serie, minimo: e.prox });
+      if (reserva.erro) { res.push({ item: i, erro: reserva.erro }); if (reserva.nao_publicada) break; continue; }
+      const dps = ERP.dpsNacional.montar({ empresa: e, perfil: S.perfilNfseDoItem(i), ambiente: e.ambiente, serie: e.serie,
+        numero: reserva.numero, item: Object.assign({}, i, { local_prestacao: S.localDaPrestacao(i) }) });
+      if (dps.erros) { res.push({ item: i, erro: dps.erros.join(' · ') }); continue; }
+      const r = await P.chamarFuncao(nomeF, { acao: 'emitir', empresa: empId, ambiente: e.ambiente, dps_xml: dps.xml, referencia: refRps(i) + '|' + i.competencia });
+      if (!r.ok) {
+        res.push({ item: i, erro: r.erro || (r.erros || []).map(function (x) { return x.codigo + ' — ' + x.descricao + (x.complemento ? ' (' + x.complemento + ')' : ''); }).join(' · ') || ('Sefin respondeu ' + r.status), dps: dps.id });
+        continue;
+      }
+      const lida = ERP.nfse.ler(r.nfse_xml || '');
+      const nota = (lida.notas || [])[0] || { chave: r.chave, numero: r.numero, emissao: U.hoje() };
+      const reg = S.registrarNfseNacional(i, nota, { ambiente: e.ambiente });
+      res.push({ item: i, ok: true, nota: nota, ambiente: e.ambiente, xml: r.nfse_xml, aviso: reg.erro || null, alertas: r.alertas || [] });
+    }
+    if (res.some(function (x) { return x.ok; }) && ERP.persistencia.sincronizar) {
+      try { await ERP.persistencia.sincronizar(); } catch (_e) { /* a gravação normal tenta de novo */ }
+    }
+    return res;
+  }
+
+  function mostrarResultadoNacional(res) {
+    const okN = res.filter(function (x) { return x.ok; }).length;
+    ERP.app.modal({
+      titulo: okN + ' de ' + res.length + ' NFS-e emitida(s)',
+      corpo: '<table class="parcelas"><thead><tr><th>Cobrança</th><th>Resultado</th><th></th></tr></thead><tbody>' +
+        res.map(function (x, k) {
+          return '<tr><td class="desc">' + U.esc(x.item.tomador_nome) + '<div class="sub">' + U.brl(x.item.valor) + '</div></td>' +
+            '<td>' + (x.ok
+              ? '<span class="badge b-pago">NFS-e ' + U.esc(x.nota.numero) + (x.ambiente === 'producao' ? '' : ' (teste)') + '</span>' +
+                '<div class="sub mono" style="word-break:break-all">' + U.esc(x.nota.chave) + '</div>' +
+                (x.aviso ? '<div class="sub erro">' + U.esc(x.aviso) + '</div>' : '') +
+                (x.alertas.length ? '<div class="sub">' + U.esc(JSON.stringify(x.alertas).slice(0, 300)) + '</div>' : '')
+              : '<span class="badge b-vencido">recusada</span><div class="sub erro">' + U.esc(x.erro) + '</div>') + '</td>' +
+            '<td class="acoes">' + (x.ok && x.xml ? '<button class="btn-sm" data-nn-xml="' + k + '">XML</button>' : '') + '</td></tr>';
+        }).join('') + '</tbody></table>',
+      aoAbrir: function () {
+        document.querySelectorAll('[data-nn-xml]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            const x = res[Number(this.dataset.nnXml)];
+            const blob = new Blob([x.xml], { type: 'text/xml' });
+            const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+            a.download = 'NFSe-' + x.nota.chave + '.xml'; a.click();
+          });
+        });
+      }
+    });
+  }
 
   function informarNFe(loteId) {
     const lote = S.st.lotesRPS.find(function (l) { return l.id === loteId; });
@@ -2705,8 +2833,16 @@ ERP.faturamento = (function () {
     campo('Valor da nota', U.brl(d.valor));
     campo('Competência', U.fComp(d.competencia));
     campo('Vencimento previsto', d.vencimento ? U.fData(d.vencimento) : '');
-    campo('Código do serviço', (e.servico.codigo_servico || '') +
-      '   (LC 116 · item 4.07 — serviços médicos)');
+    const nfN = ((D.empresaPor(d.empresa) || {}).nfse) || {};
+    if (nfN.modo === 'nacional') {
+      campo('Onde emitir', 'Emissor Nacional — www.nfse.gov.br/EmissorNacional');
+      campo('Código de tributação nacional', nfN.ctrib_nac || 'NÃO CONFIGURADO — Cadastros › Empresas', !nfN.ctrib_nac);
+      if (nfN.ctrib_mun) campo('Código de tributação municipal', nfN.ctrib_mun);
+      if (nfN.aliq_iss != null) campo('Alíquota do ISS', U.num(nfN.aliq_iss) + '%');
+    } else {
+      campo('Código do serviço', (e.servico.codigo_servico || '') +
+        '   (LC 116 · item 4.07 — serviços médicos)');
+    }
     campo('Local da prestação', e.servico.local_prestacao === '1'
       ? 'no município do prestador' : 'informe conforme o contrato');
     campo('Protocolo do órgão', d.protocolo);
@@ -3922,7 +4058,7 @@ ERP.faturamento = (function () {
         if (!window.JSZip) return Promise.resolve([{ nome: a.name, erro: 'descompactador não carregado' }]);
         return JSZip.loadAsync(a).then(function (z) {
           const dentro = [];
-          z.forEach(function (caminho, f) { if (!f.dir && /\.txt$/i.test(caminho)) dentro.push(f); });
+          z.forEach(function (caminho, f) { if (!f.dir && /\.(txt|xml)$/i.test(caminho)) dentro.push(f); });
           return Promise.all(dentro.map(function (f) {
             return f.async('string').then(function (t) { return { nome: f.name, conteudo: t }; });
           }));
@@ -4058,13 +4194,19 @@ ERP.faturamento = (function () {
     ? n.valorLiquido
     : Math.round((n.valor - retencaoDe(n).total) * 100) / 100;
 
-  const jaLancada = n => S.contasReceber().some(function (r) { return r.numero === n.numero; });
+  /* v248: a NFS-e nacional tem chave de 50 dígitos — é por ela que
+     se reconhece, porque o número (39, 44…) recomeça em cada empresa e
+     colidiria com as notas de Barueri. */
+  const mesmaNota = (r, n) => n.padrao === 'nacional' && n.chave ? r.nf_chave === n.chave : r.numero === n.numero;
+  const jaLancada = n => S.contasReceber().some(function (r) { return mesmaNota(r, n); });
+  const empresaDaNota = n => (D.empresas || []).find(function (e) {
+    return n.documentoPrestador && String(e.cnpj || '').replace(/\D/g, '') === n.documentoPrestador; }) || null;
   /* v237: nota JÁ LANÇADA mostra o projeto que ficou no contas a
      receber. Depois de recarregar a página, a tela perdia a escolha e
      voltava a adivinhar — e a adivinhação aparecia em branco para o
      projeto inativo, como se a nota tivesse ficado sem projeto. */
   function projetoLancado(n) {
-    const r = S.contasReceber().find(function (x) { return x.numero === n.numero; }) || {};
+    const r = S.contasReceber().find(function (x) { return mesmaNota(x, n); }) || {};
     if (r.grupo_faturamento) return '<span>Nota única · ' + U.esc(r.grupo_faturamento) + '</span>' +
       '<div class="sub">rateada em ' + ((r.rateio_centros || []).length || 1) + ' projeto(s)</div>';
     const c = D.centro(r.centro);
@@ -4413,7 +4555,7 @@ ERP.faturamento = (function () {
       if (/^grupo:/.test(centro)) {
         const rg = S.faturarGrupo({
           grupo: centro.slice(6), competencia: compDe(n), valor: n.valor,
-          numero: n.numero, emissao: n.emissao, nf_chave: n.verificacao,
+          numero: n.numero, emissao: n.emissao, nf_chave: n.chave || n.verificacao,
           cliente_doc: n.tomador.documento, cliente_nome: n.tomador.nome,
           discriminacao: n.discriminacao,
           valor_retido: ret.total, retencoes: ret.retencoes, retencao_origem: ret.origem,
@@ -4424,7 +4566,8 @@ ERP.faturamento = (function () {
         return;
       }
       const r = S.criarReceber({
-        numero: n.numero, nf_chave: n.verificacao, emissao: n.emissao,
+        numero: n.numero, nf_chave: n.chave || n.verificacao, emissao: n.emissao,
+        empresa: (empresaDaNota(n) || {}).id || undefined, nf_padrao: n.padrao || undefined,
         cliente_doc: n.tomador.documento, cliente_nome: n.tomador.nome,
         centro: centro, conta: '1.01',
         competencia: compDe(n),

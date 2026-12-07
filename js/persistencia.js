@@ -397,6 +397,38 @@ ERP.persistencia = (function () {
     }
   }
 
+  /* v248: chamada genérica a uma função do servidor (Edge Function),
+     com a sessão de quem pede. Usada pela emissão de NFS-e nacional. */
+  async function chamarFuncao(nome, corpo) {
+    const c = cliente();
+    if (!c) return { erro: 'Sem conexão com o banco — a emissão pelo Emissor Nacional precisa do sistema on-line.' };
+    const { data: { session } } = await c.auth.getSession();
+    if (!session) return { erro: 'Sessão expirada. Entre de novo.' };
+    const base = (ERP.config.url || '').replace(/\/$/, '');
+    const naoAchou = function () {
+      const projeto = (base.match(/https:\/\/([a-z0-9]+)\.supabase\.co/) || [])[1] || '(desconhecido)';
+      return { erro: 'Não encontrei a função "' + nome + '" no projeto ' + projeto + ' do Supabase. Publique ' +
+        'supabase/funcoes/nfse-nacional/index.ts em Edge Functions (veja PUBLICAR-NFSE-NACIONAL.md) e confira ' +
+        'se o trecho depois de /functions/v1/ na coluna URL é igual ao endereço configurado em ' +
+        'Cadastros › Empresas › Certificado digital.', nao_publicada: true };
+    };
+    try {
+      const resp = await fetch(base + '/functions/v1/' + nome, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + session.access_token, 'apikey': ERP.config.anon,
+          'Content-Type': 'application/json' },
+        body: JSON.stringify(corpo || {})
+      });
+      if (resp.status === 404) return naoAchou();
+      const r = await resp.json().catch(function () { return {}; });
+      if (resp.ok) return r;
+      return Object.assign({}, r, { erro: r.erro || ('falha ' + resp.status) });
+    } catch (e) {
+      if (/failed to fetch|networkerror|load failed/i.test(e.message || '')) return naoAchou();
+      return { erro: e.message };
+    }
+  }
+
   /* Chamados abertos pelo QR das etiquetas. Leitura e fechamento
      exigem o módulo de Ativos — as políticas do banco garantem
      isso; aqui é só o caminho. */
@@ -470,6 +502,9 @@ ERP.persistencia = (function () {
        recarga — o mesmo defeito que os cargos e os perfis ja
        tiveram, e que e invisivel justamente porque a tela mostra o
        valor certo ate alguem atualizar a pagina. */
+    /* v248: endereço da função de NFS-e nacional, quando o painel do
+       Supabase publica com nome automático. */
+    'funcao_nfse',
     'credor_vt', 'credor_vr'];
 
   async function gravarParametros() {
@@ -2075,7 +2110,7 @@ ERP.persistencia = (function () {
            salvarPerfil: salvarPerfil, apagarPerfil: apagarPerfil,
            vincularLogin: vincularLogin,
            statusLogins: statusLogins, vincularPendentes: vincularPendentes,
-           criarLogin: criarLogin,
+           criarLogin: criarLogin, chamarFuncao: chamarFuncao,
            listarChamados: listarChamados, responderChamado: responderChamado,
            falhasGravacao: falhasGravacao, gravarMatriz: gravarMatriz,
            gravarParametros: gravarParametros,

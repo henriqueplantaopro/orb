@@ -1629,6 +1629,13 @@ ERP.store = (function () {
     return r;
   }
 
+  /* v247: por onde a empresa emite NFS-e. Sem configuração, é o
+     arquivo de RPS da prefeitura — o caminho que já existia. */
+  function modoEmissaoNfse(empresaId) {
+    const cad = D.empresaPor(empresaId || EMPRESA_PADRAO);
+    return ((cad && cad.nfse) || {}).modo || 'rps_prefeitura';
+  }
+
   function dadosDaEmpresaParaRps(empresaId) {
     const base = D.empresa || {};
     const cad = D.empresaPor(empresaId || EMPRESA_PADRAO);
@@ -4260,6 +4267,61 @@ ERP.store = (function () {
     return { ok: true };
   }
 
+  /* ── voltar um passo ──────────────────────────────────
+     Depois de aprovado (ou já no arquivo de remessa) o pagamento pode:
+       'fila'      → sai do arquivo e volta para a fila da remessa
+                     (só quando está "enviado"; a aprovação continua);
+       'aprovacao' → desfaz a aprovação: volta a aguardar a diretoria;
+       'cancelar'  → desfaz a solicitação: a parcela volta ao contas a
+                     pagar, em aberto.
+     Pagamento liquidado não volta por aqui — o dinheiro saiu, o
+     caminho é o estorno. Motivo é obrigatório e vai para o histórico. */
+  function voltarPagamento(pagId, destino, motivo) {
+    if (!pode('aprovar') && !pode('pagar')) return { erro: 'Seu perfil não altera pagamento aprovado.' };
+    motivo = String(motivo || '').trim();
+    if (!motivo) return { erro: 'Informe o motivo.' };
+    const pg = pagamento(pagId);
+    if (!pg || pg.estornado) return { erro: 'Pagamento não encontrado.' };
+    if (pg.situacao === 'liquidado') {
+      return { erro: 'Este pagamento já foi liquidado — o dinheiro saiu. O caminho é o estorno.' };
+    }
+    if (['autorizado', 'enviado'].indexOf(pg.situacao) < 0) {
+      return { erro: 'Só pagamento aprovado ou enviado ao banco volta por aqui.' };
+    }
+    if (['fila', 'aprovacao', 'cancelar'].indexOf(destino) < 0) return { erro: 'Destino inválido.' };
+    if (destino === 'fila' && pg.situacao !== 'enviado') {
+      return { erro: 'O pagamento já está na fila da remessa.' };
+    }
+    const estava = pg.situacao;
+    const rem = pg.remessa_id ? st.remessas.find(function (r) { return r.id === pg.remessa_id; }) : null;
+    if (rem) {
+      const it = rem.itens.find(function (i) { return i.pagamento_id === pg.id; });
+      if (it) { it.retirado_em = new Date(); it.retirado_motivo = motivo; }
+    }
+    pg.remessa_id = null;
+    pg.enviado_em = null;
+    if (destino === 'fila') {
+      pg.situacao = 'autorizado';
+    } else {
+      pg.desaprovado_em = new Date();
+      pg.desaprovado_por = (usuario() || {}).nome;
+      pg.motivo_volta = motivo;
+      pg.autorizado_por = null; pg.autorizado_em = null;
+      pg.situacao = 'aguardando';
+      if (destino === 'cancelar') {
+        pg.situacao = 'cancelado';
+        pg.cancelado_em = new Date();
+      }
+    }
+    recalcular(pg.parcela_id);
+    const txt = { fila: 'tirou o pagamento do arquivo — voltou para a fila da remessa',
+      aprovacao: 'desfez a aprovação — pagamento voltou para aprovação',
+      cancelar: 'desfez a solicitação de pagamento aprovado — parcela voltou ao contas a pagar' }[destino];
+    logar('conta_pagar', pg.parcela_id, txt, U.brl(pg.valor) + ' · ' + motivo +
+      (rem ? ' · remessa ' + rem.sequencial : ''));
+    return { ok: true, estava: estava, remessa: rem ? rem.sequencial : null };
+  }
+
   /* ── estorno ────────────────────────────────────────────
      Só diretoria/sócio e com motivo. O pagamento não some do
      histórico: fica marcado como estornado. */
@@ -4610,6 +4672,81 @@ ERP.store = (function () {
 
   /* Retorno do portal: para cada RPS, o número da NF-e que ele virou.
      É aqui que o recebível nasce — com o número real da nota. */
+  /* ── NFS-e PELO EMISSOR NACIONAL (v248) ─────────────────
+     O perfil de serviço reúne os códigos fiscais de um tipo de serviço
+     da empresa (a Novaped tem hospitalar e mão de obra). O projeto pode
+     fixar o seu; sem isso, vale o perfil marcado como padrão. */
+  function perfisNfse(empresaId) {
+    const cad = D.empresaPor(empresaId) || {};
+    return (((cad.nfse || {}).perfis) || []).slice();
+  }
+  function perfilNfseDoItem(item) {
+    const emp = empresaEmissora(item.centro, item.competencia);
+    const perfis = perfisNfse(emp);
+    const c = D.centro(item.centro) || {};
+    return perfis.find(function (p) { return p.id === c.perfil_nfse; }) ||
+      perfis.find(function (p) { return p.padrao; }) || perfis[0] || null;
+  }
+  function empresaParaDps(empresaId) {
+    const cad = D.empresaPor(empresaId) || {};
+    const n = cad.nfse || {};
+    return { id: cad.id, cnpj: cad.cnpj, codigo_ibge: cad.codigo_ibge, nome: cad.nome,
+      fone: n.fone || '', email: n.email || '', op_simp_nac: n.op_simp_nac || '1', reg_esp_trib: n.reg_esp_trib || '0',
+      ambiente: n.ambiente || 'restrita', serie: n.serie_dps || '', prox: n.prox_dps || 1 };
+  }
+  /* O que impede a DPS de sair — mesma validação do montador, com
+     série e número de mentira (quem dá o número é o servidor). */
+  function pendenciasNacional(item) {
+    const emp = empresaEmissora(item.centro, item.competencia);
+    const e = empresaParaDps(emp);
+    const perfil = perfilNfseDoItem(item);
+    const falta = [];
+    if (!perfil) falta.push('a empresa não tem perfil de serviço — Cadastros › Empresas › Emissão de NFS-e');
+    if (!e.serie) falta.push('série da DPS não configurada na empresa');
+    const v = ERP.dpsNacional ? ERP.dpsNacional.validar({ empresa: e, perfil: perfil || {}, serie: e.serie || '1', numero: 1,
+      item: Object.assign({}, item, { local_prestacao: item.local_prestacao || localDaPrestacao(item) }) }) : [];
+    return falta.concat(v.filter(function (x) { return !(perfil === null && /perfil/.test(x)); }));
+  }
+  /* Município da prestação: o do projeto, quando cadastrado; senão o
+     do tomador; senão o do prestador (é o que o montador assume). */
+  function localDaPrestacao(item) {
+    const c = D.centro(item.centro) || {};
+    return c.codigo_ibge || item.tomador_ibge || '';
+  }
+  /* A nota voltou autorizada da Sefin: nasce o contas a receber, com o
+     número e a chave reais. Em produção restrita (teste) não nasce
+     nada — a nota de teste não tem valor fiscal. */
+  function registrarNfseNacional(item, nota, opcoes) {
+    opcoes = opcoes || {};
+    if (!pode('faturar')) return { erro: 'Seu perfil não emite nota.' };
+    if (!nota || !nota.chave) return { erro: 'Nota sem chave de acesso.' };
+    const emp = empresaEmissora(item.centro, item.competencia);
+    const registro = { ambiente: opcoes.ambiente || 'producao', chave: nota.chave, numero: nota.numero,
+      emissao: nota.emissao, referencia: item.referencia, competencia: item.competencia, valor: item.valor,
+      empresa: emp, em: new Date(), por: (usuario() || {}).nome };
+    st.nfseNacional = st.nfseNacional || [];
+    st.nfseNacional.push(registro);
+    if (registro.ambiente !== 'producao') {
+      logar('conta_receber', item.referencia, 'emitiu NFS-e de TESTE (produção restrita)', 'nº ' + nota.numero + ' · ' + U.brl(item.valor));
+      return { ok: true, teste: true };
+    }
+    const extra = { nf_chave: nota.chave, empresa: emp, nf_padrao: 'nacional',
+      retencoes: item.retencoes || [], valor_retido: Math.round((item.retencoes || []).reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100 };
+    const ref = String(item.referencia || '');
+    const res = item.grupo || ref.indexOf('grupo:') === 0
+      ? faturarGrupo(Object.assign({ grupo: item.grupo || ref.slice(6), competencia: item.competencia,
+          valor: item.valor, numero: nota.numero, emissao: nota.emissao,
+          cliente_doc: item.tomador_documento, cliente_nome: item.tomador_nome, discriminacao: item.discriminacao }, extra))
+      : criarReceber(Object.assign({ numero: nota.numero, emissao: nota.emissao, centro: item.centro,
+          competencia: item.competencia, valor_bruto: item.valor,
+          cliente_doc: item.tomador_documento, cliente_nome: item.tomador_nome,
+          origem: 'nota', discriminacao: item.discriminacao }, extra));
+    if (res.erro) return { erro: 'A nota ' + nota.numero + ' foi AUTORIZADA na Sefin, mas o contas a receber não nasceu: ' +
+      res.erro + ' — importe o XML dela em Notas emitidas.', autorizada: true };
+    logar('conta_receber', item.referencia, 'emitiu NFS-e pelo Emissor Nacional', 'nº ' + nota.numero + ' · ' + U.brl(item.valor));
+    return { ok: true, receber: res.receber };
+  }
+
   function converterLoteRPS(loteId, numeros) {
     if (!pode('faturar')) return { erro: 'Seu perfil não emite nota.' };
     const lote = st.lotesRPS.find(function (l) { return l.id === loteId; });
@@ -20789,6 +20926,9 @@ ERP.store = (function () {
          por aqui. É com ele que se confere a nota no site da
          prefeitura. */
       codigo_verificacao: d.codigo_verificacao || null,
+      /* v248: empresa que EMITIU a nota (Novaped, filial…), quando a
+         nota diz — o projeto pode ser de outra. */
+      empresa: d.empresa || null, nf_padrao: d.nf_padrao || null,
       cliente_doc: d.cliente_doc, cliente_nome: d.cliente_nome,
       centro: d.centro || null, conta: d.conta || '1.01',
       competencia: d.competencia, competencia_presumida: !!d.competencia_presumida,
@@ -24457,7 +24597,8 @@ ERP.store = (function () {
     credorPorNome, tipoCredorPorConta, lancarReceberAvulso,
     aptasParaRemessa, remessaProntas, remessaBloqueadas, informarCodigoBarras,
     chaveDoGrupo, agruparRepasses, agruparPagamentos, nomeDoGrupo, aptasParaSolicitar, prontasParaRemessa, pendentesDeDados, solicitarLote, cancelarSolicitacao,
-    marcarEnviados, liquidar, devolverParaRemessa,
+    marcarEnviados, liquidar, devolverParaRemessa, voltarPagamento, modoEmissaoNfse,
+    perfisNfse, perfilNfseDoItem, empresaParaDps, pendenciasNacional, localDaPrestacao, registrarNfseNacional,
     proximoSeuNumero, registrarRemessa, cancelarRemessa, remessas,
     remessaPorSequencial, proximoSequencialRemessa, aplicarRetorno, todosPagamentos,
     grupoDe, projetosDoGrupo, baseDoGrupo, valoresPorSetor, ratearNoGrupo, faturarGrupo,
