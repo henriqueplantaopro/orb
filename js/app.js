@@ -493,6 +493,78 @@ ERP.app = (function () {
   }
 
   /* ── sessão ────────────────────────────────────────────*/
+  /* v263: CAMPO DE DATA QUE ACEITA DIGITAÇÃO, EM TODO O SISTEMA.
+
+     O campo de data do navegador avisa "mudou" a cada pedaço digitado
+     que já forma uma data: digitando o ano 2026, ele dispara com 0002,
+     0020, 0202 e só então 2026. Cada aviso redesenhava a tela (filtro
+     da conciliação, dos relatórios, das listas), o campo era recriado
+     no meio da digitação e o resto do que se digitava se perdia — o
+     "às vezes funciona, às vezes não".
+
+     Em vez de consertar tela por tela (e esquecer alguma), um guarda
+     só, no documento inteiro: enquanto a pessoa está DIGITANDO num
+     campo de data, o aviso fica segurado. Ele é entregue uma vez só,
+     quando ela para de digitar (0,8 s), aperta Enter ou sai do campo —
+     e só com o ano completo. Escolher a data no calendário continua
+     imediato, porque aí não há tecla. */
+  function guardaDigitacaoDeData() {
+    const ehData = el => el && el.tagName === 'INPUT' && (el.type === 'date' || el.type === 'month');
+    const anoOk = v => { if (!v) return true; const a = parseInt(String(v).slice(0, 4), 10); return a >= 1900 && a <= 2200; };
+    const entregar = function (el) {
+      clearTimeout(el._dataTimer);
+      if (!el._dataPendente) return;
+      if (!anoOk(el.value) && document.activeElement === el) return;   // ano pela metade: espera
+      el._dataPendente = false;
+      if (el.value === el._dataEntregue) return;
+      el._dataEntregue = el.value;
+      ['input', 'change'].forEach(function (tipo) {
+        const ev = new Event(tipo, { bubbles: true });
+        ev._dataLiberada = true;
+        el.dispatchEvent(ev);
+      });
+    };
+    document.addEventListener('focusin', function (e) {
+      if (ehData(e.target) && !e.target._dataPendente && e.target._dataEntregue === undefined) e.target._dataEntregue = e.target.value;
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      const el = e.target;
+      if (!ehData(el)) return;
+      if (e.key === 'Enter') { entregar(el); return; }
+      if (e.key === 'Tab' || e.key === 'Escape') return;
+      el._digitandoEm = Date.now();
+    }, true);
+    ['input', 'change'].forEach(function (tipo) {
+      document.addEventListener(tipo, function (e) {
+        const el = e.target;
+        if (!ehData(el) || e._dataLiberada) return;
+        /* "Digitando" é ter apertado tecla no campo há pouco. Não dá
+           para conferir o foco: entre um pedaço e outro da data o Chrome
+           às vezes já o reporta fora do campo. */
+        const digitando = el._digitandoEm && Date.now() - el._digitandoEm < 1500;
+        if (!digitando && anoOk(el.value)) { el._dataEntregue = el.value; return; }   // calendário, colar, apagar
+        e.stopImmediatePropagation();
+        el._dataPendente = true;
+        clearTimeout(el._dataTimer);
+        el._dataTimer = setTimeout(function () { entregar(el); }, 800);
+      }, true);
+    });
+    /* Saiu do campo de verdade? O campo de data do Chrome passa o foco
+       entre dia, mês e ano por dentro dele e avisa "saiu" a cada pulo —
+       entregar ali redesenhava a tela no meio da digitação de novo.
+       Espera um instante e confere se o foco ainda está no campo. */
+    document.addEventListener('focusout', function (e) {
+      const el = e.target;
+      if (!ehData(el)) return;
+      setTimeout(function () {
+        if (document.activeElement !== el && el._dataPendente) entregar(el);
+      }, 0);
+    }, true);
+    document.addEventListener('focusin', function (e) {
+      if (ehData(e.target) && e.target._dataPendente) clearTimeout(e.target._dataSaida);
+    }, true);
+  }
+
   function montarSessao() {
     const sel = U.el('sessao-usuario');
     /* Com login, o seletor de usuário não existe: a barra mostra
@@ -684,6 +756,7 @@ ERP.app = (function () {
     document.addEventListener('focusin', function (e) {
       if (e.target.classList && e.target.classList.contains('num')) e.target.select();
     });
+    guardaDigitacaoDeData();
     montarSessao();
     ERP.lancamento.montar();
     ERP.contas.montar();
