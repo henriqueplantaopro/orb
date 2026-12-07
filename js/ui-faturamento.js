@@ -1217,8 +1217,10 @@ ERP.faturamento = (function () {
     const base = (fEst.anteriores
       ? S.esteiraFaturamento({ anteriores: COMPETENCIAS_DE_ATRASO, incluir_inativos: incl,
           sem_documento: fEst.sem_doc, falta_enviar: fEst.falta_enviar })
-      : (fEst.falta_enviar
-          ? S.esteiraFaturamento({ falta_enviar: true, incluir_inativos: incl, sem_documento: fEst.sem_doc })
+      /* v264: "Sem documento" também atravessa a competência — a
+         etiqueta já contava todas, e a lista mostrava só o mês aberto. */
+      : (fEst.falta_enviar || fEst.sem_doc
+          ? S.esteiraFaturamento({ falta_enviar: fEst.falta_enviar || undefined, incluir_inativos: incl, sem_documento: fEst.sem_doc })
           : S.esteiraFaturamento({ competencia: fEst.competencia,
               incluir_inativos: incl, sem_documento: fEst.sem_doc }))).filter(noSub)
       /* A busca entra ANTES das contagens: os números das etapas
@@ -1230,6 +1232,11 @@ ERP.faturamento = (function () {
     });
     const lista = fEst.etapa
       ? base.filter(function (l) { return l.etapa === fEst.etapa; }) : base;
+    /* v264: o que os botões "marcar todas" vão alcançar — exatamente o
+       que está na tela (competência, busca, etapa e filtros). */
+    loteEsteira.semDoc = lista.filter(function (l) { return l.sem_documento; });
+    loteEsteira.aEnviar = lista.filter(function (l) { return l.etapa === 'faturado' && !l.enviado_cliente_em; });
+    const podeLote = S.podeMover('faturamento');
 
     /* As duas contagens que ela pediu, e que não dependem do mês
        aberto: o que está confirmado sem documento, e o que ficou
@@ -1337,7 +1344,7 @@ ERP.faturamento = (function () {
             ? 'Mostrando só o que casa com <b>' + U.esc(fEst.busca.trim()) + '</b>: ' + base.length +
               (base.length === 1 ? ' linha' : ' linhas') + '. '
             : 'Nada casa com <b>' + U.esc(fEst.busca.trim()) + '</b> ' +
-              (fEst.anteriores || fEst.falta_enviar ? 'nesta visão' : 'em ' + U.fComp(fEst.competencia)) +
+              (fEst.anteriores || fEst.falta_enviar || fEst.sem_doc ? 'nesta visão' : 'em ' + U.fComp(fEst.competencia)) +
               '. Confira a competência, o submódulo ou os filtros acima. ') +
           '<button class="btn-ghost" data-es-limpa-busca>Limpar busca</button></div>'
         : '') +
@@ -1352,11 +1359,17 @@ ERP.faturamento = (function () {
         : '') +
       (fEst.sem_doc
         ? '<div class="ajuda">Mostrando só os que estão <b>sem documento</b>. Anexe a AF ou a escala, ' +
-          'ou marque que este faturamento não tem documento — aí ele sai desta conta.</div>'
+          'ou marque que este faturamento não tem documento — aí ele sai desta conta.' +
+          (podeLote && loteEsteira.semDoc.length
+            ? ' <button class="btn-sm btn-aprovar" data-es-lote-semdoc>Marcar as ' + loteEsteira.semDoc.length +
+              ' como "não tem documento"</button>' : '') + '</div>'
         : '') +
       (fEst.falta_enviar
         ? '<div class="ajuda">Mostrando só as notas <b>emitidas e ainda não enviadas ao cliente</b>. ' +
-          'O botão <b>Enviar</b> na linha mostra o que vai no pacote e registra o envio.</div>'
+          'O botão <b>Enviar</b> na linha mostra o que vai no pacote e registra o envio.' +
+          (podeLote && loteEsteira.aEnviar.length
+            ? ' <button class="btn-sm btn-aprovar" data-es-lote-env>Marcar as ' + loteEsteira.aEnviar.length +
+              ' como enviadas</button>' : '') + '</div>'
         : '') +
       '<div class="tabela-rolagem" style="margin:0 -14px"><table><thead><tr>' +
         /* Cabeçalhos curtos e colunas de etapa estreitas: eram quatro
@@ -2215,6 +2228,7 @@ ERP.faturamento = (function () {
      habilitação: balde privado, link assinado de curta duração,
      nada público. O registro guarda o caminho, nunca o arquivo. */
   const BALDE_FAT = 'faturamento';
+  const loteEsteira = { semDoc: [], aEnviar: [] };
   async function subirArquivo(file, pasta, idAviso) {
     const cli = (ERP.auth && ERP.auth.cliente && ERP.auth.cliente()) || null;
     if (!cli) {
@@ -2474,7 +2488,8 @@ ERP.faturamento = (function () {
                     ? '<span class="mono">' + U.esc(doc.arquivo.nome) + '</span> ' +
                       '<button class="btn-sm" data-rv-ver="' + U.esc(doc.arquivo.path) + '|' +
                       U.esc(doc.arquivo.nome) + '">Ver</button>'
-                    : '<span class="sub">emitida pelo sistema — sem arquivo anexado</span>') +
+                    : '<button class="btn-sm" data-rv-espelho="' + U.esc(doc.id) + '" title="espelho montado com os dados da nota ' +
+                      '(o PDF não veio na importação)">Ver NF</button> <span class="sub">espelho — sem arquivo anexado</span>') +
                   ' <span class="sub">· ' + U.brl(doc.valor) + '</span></li>';
               }).join('') + '</ul>'
             : '') +
@@ -2579,6 +2594,9 @@ ERP.faturamento = (function () {
         if (t) { t.value = d.discriminacao_padrao; t.focus(); }
       });
     }
+    document.querySelectorAll('[data-rv-espelho]').forEach(function (b) {
+      b.addEventListener('click', function () { ERP.espelhoNfse.abrir(this.dataset.rvEspelho); });
+    });
     document.querySelectorAll('[data-rv-ver]').forEach(function (b) {
       b.addEventListener('click', function () {
         const p = this.dataset.rvVer.split('|');
@@ -3376,6 +3394,59 @@ ERP.faturamento = (function () {
         renderEsteira();
       });
     });
+    /* v264: MARCAR TODAS DE UMA VEZ — para quem importou as notas do
+       ano inteiro e precisa dizer que já foram enviadas e que não há
+       documento para anexar. Vale para o que está na tela. */
+    if (box.querySelector('[data-es-lote-semdoc]')) {
+      box.querySelector('[data-es-lote-semdoc]').addEventListener('click', function () {
+        const alvo = loteEsteira.semDoc.slice();
+        ERP.app.modal({
+          titulo: 'Marcar ' + alvo.length + ' faturamento(s) como sem documento',
+          fecharTxt: 'Cancelar',
+          corpo: '<p>Os <b>' + alvo.length + '</b> faturamentos da lista saem da pendência de documento ' +
+              '(ficam como "sem doc."). Dá para desfazer um a um, no botão da linha.</p>' +
+            '<label for="lt-motivo">Motivo <span class="sub">(vale para todos)</span></label>' +
+            '<input id="lt-motivo" placeholder="ex.: notas importadas do portal — sem AF a anexar">',
+          acoes: [{ txt: 'Marcar todos', cls: 'btn-aprovar', fn: function () {
+            const motivo = U.val('lt-motivo');
+            let n = 0; const erros = [];
+            alvo.forEach(function (l) {
+              const r = S.dispensarDocumentoFaturamento(l.centro, l.competencia, true, motivo);
+              if (r && r.erro) erros.push(((l.projeto || {}).curto || l.centro) + ' ' + U.fComp(l.competencia) + ': ' + r.erro);
+              else n++;
+            });
+            ERP.app.fecharModal(); renderEsteira();
+            ERP.app.aviso(n + ' marcado(s) como sem documento' + (erros.length ? '. ' + erros.length + ' não: ' + erros[0] : '.'),
+              erros.length ? 'erro' : 'ok');
+          } }]
+        });
+      });
+    }
+    if (box.querySelector('[data-es-lote-env]')) {
+      box.querySelector('[data-es-lote-env]').addEventListener('click', function () {
+        const alvo = loteEsteira.aEnviar.slice();
+        ERP.app.modal({
+          titulo: 'Marcar ' + alvo.length + ' nota(s) como enviadas ao cliente',
+          fecharTxt: 'Cancelar',
+          corpo: '<p>As <b>' + alvo.length + '</b> notas da lista passam a contar como enviadas, com a data de hoje. ' +
+              'Dá para desfazer uma a uma, no botão "Enviada" da linha.</p>' +
+            '<label for="lt-como">Como foram enviadas <span class="sub">(vale para todas)</span></label>' +
+            '<input id="lt-como" placeholder="ex.: enviadas na época pelo portal / e-mail — registro em lote">',
+          acoes: [{ txt: 'Marcar todas', cls: 'btn-aprovar', fn: function () {
+            const como = U.val('lt-como') || 'marcado em lote';
+            let n = 0; const erros = [];
+            alvo.forEach(function (l) {
+              const r = S.marcarEnvioAoCliente(l.centro, l.competencia, true, como);
+              if (r && r.erro) erros.push(((l.projeto || {}).curto || l.centro) + ' ' + U.fComp(l.competencia) + ': ' + r.erro);
+              else n++;
+            });
+            ERP.app.fecharModal(); renderEsteira();
+            ERP.app.aviso(n + ' marcada(s) como enviadas' + (erros.length ? '. ' + erros.length + ' não: ' + erros[0] : '.'),
+              erros.length ? 'erro' : 'ok');
+          } }]
+        });
+      });
+    }
     if (box.querySelector('[data-es-semdoc]')) {
       box.querySelector('[data-es-semdoc]').addEventListener('click', function () {
         fEst.sem_doc = !fEst.sem_doc;
