@@ -248,7 +248,8 @@ ERP.cadastros = (function () {
         '<div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap">' +
           '<button class="btn-sm btn-aprovar" id="em-cert-enviar" type="button">Guardar certificado</button>' +
           '<button class="btn-sm" id="em-cert-testar" type="button">Testar conexão</button>' +
-          '<button class="btn-sm btn-cancelar" id="em-cert-tirar" type="button">Remover</button></div></div>' +
+          '<button class="btn-sm btn-cancelar" id="em-cert-tirar" type="button">Remover</button>' +
+          '<button class="btn-sm" id="em-nota-teste" type="button" title="só em produção restrita">Emitir nota de teste</button></div></div>' +
         '<div class="ajuda">O arquivo e a senha vão direto para a função do servidor, que confere se o certificado é ' +
           'desta empresa e o guarda cifrado. Ninguém — nem o administrador — consegue baixá-lo de volta pelo sistema.</div>' +
         '</div>' : '') +
@@ -336,8 +337,71 @@ ERP.cadastros = (function () {
         : '<span class="badge b-vencido">sem certificado</span> Envie o .pfx da empresa para emitir pelo sistema.';
     });
   }
+  /* v254: NOTA DE TESTE sem depender de faturamento liberado. Só em
+     produção restrita (sem valor fiscal); não toca esteira nem contas a
+     receber. Serve para validar certificado, perfil e tomador antes de
+     virar para produção. */
+  function notaDeTeste(e) {
+    const cad = D.empresaPor(e.id) || {};
+    const n = cad.nfse || {};
+    if ((U.val('em-nf-amb') || n.ambiente) !== 'restrita' || n.ambiente !== 'restrita') {
+      return ERP.app.aviso('Nota de teste só em PRODUÇÃO RESTRITA: deixe o ambiente em "Produção restrita" e salve a empresa antes.', 'erro');
+    }
+    const perfis = (n.perfis || []);
+    if (!perfis.length || !n.serie_dps) return ERP.app.aviso('Salve antes a série da DPS e pelo menos um perfil de serviço.', 'erro');
+    const clientes = (D.clientes || []).filter(function (c) { return c.ativo !== false && String(c.documento || '').replace(/\D/g, '').length >= 11; })
+      .sort(function (a, b) { return String(a.nome).localeCompare(String(b.nome), 'pt-BR'); });
+    ERP.app.modal({
+      titulo: 'Nota de teste · ' + U.esc(cad.apelido || cad.nome),
+      corpo: '<div class="ajuda">Emite uma NFS-e em <b>produção restrita</b> — o ambiente de teste da Receita, ' +
+          'sem valor fiscal. Nada muda no faturamento nem no contas a receber.</div>' +
+        '<label for="nt-cli">Tomador</label><select id="nt-cli">' + clientes.map(function (c) {
+          return '<option value="' + U.esc(c.id) + '">' + U.esc(c.nome) + '</option>'; }).join('') + '</select>' +
+        '<div class="row2"><div><label for="nt-pf">Perfil</label><select id="nt-pf">' + perfis.map(function (p) {
+          return '<option value="' + U.esc(p.id) + '"' + (p.padrao ? ' selected' : '') + '>' + U.esc(p.nome) + '</option>'; }).join('') + '</select></div>' +
+        '<div><label for="nt-valor">Valor</label><input id="nt-valor" value="1,00" inputmode="decimal"></div></div>' +
+        '<label for="nt-desc">Descrição</label><input id="nt-desc" value="NOTA DE TESTE - PRODUCAO RESTRITA - SEM VALOR FISCAL">' +
+        '<div id="nt-res" class="ajuda"></div>',
+      acoes: [{ txt: 'Emitir teste', cls: 'btn-aprovar', fn: async function () {
+        const btn = document.querySelector('.modal .btn-aprovar'); if (btn) btn.disabled = true;
+        const res = U.el('nt-res');
+        const cli = D.clientes.find(function (c) { return c.id === U.val('nt-cli'); }) || {};
+        const pf = perfis.find(function (p) { return p.id === U.val('nt-pf'); });
+        const valor = U.parseValor(U.val('nt-valor'));
+        const ed = S.empresaParaDps(e.id);
+        res.textContent = 'Reservando o número da DPS…';
+        const rv = await ERP.persistencia.chamarNfse({ acao: 'reservar', empresa: e.id, ambiente: 'restrita', serie: ed.serie, minimo: ed.prox });
+        if (rv.erro) { res.innerHTML = '<span class="erro">' + U.esc(rv.erro) + '</span>'; if (btn) btn.disabled = false; return; }
+        const dps = ERP.dpsNacional.montar({ empresa: ed, perfil: pf, ambiente: 'restrita', serie: ed.serie, numero: rv.numero, item: {
+          tomador_documento: cli.documento, tomador_nome: cli.nome, tomador_ibge: cli.codigo_ibge, tomador_cep: cli.cep,
+          tomador_endereco: cli.endereco, tomador_numero: cli.numero, tomador_complemento: cli.complemento,
+          tomador_bairro: cli.bairro, tomador_email: cli.email, valor: valor, discriminacao: U.val('nt-desc'),
+          competencia: U.mesAtual(), retencoes: [], local_prestacao: cli.codigo_ibge || ed.codigo_ibge } });
+        if (dps.erros) { res.innerHTML = '<span class="erro">' + U.esc(dps.erros.join(' · ')) + '</span>'; if (btn) btn.disabled = false; return; }
+        res.textContent = 'Enviando à Sefin (DPS ' + rv.numero + ')…';
+        const r = await ERP.persistencia.chamarNfse({ acao: 'emitir', empresa: e.id, ambiente: 'restrita', dps_xml: dps.xml, referencia: 'teste' });
+        if (btn) btn.disabled = false;
+        if (!r.ok) {
+          res.innerHTML = '<span class="badge b-vencido">recusada</span> <span class="erro">' + U.esc(r.erro ||
+            (r.erros || []).map(function (x) { return x.codigo + ' — ' + x.descricao + (x.complemento ? ' (' + x.complemento + ')' : ''); }).join(' · ') ||
+            ('Sefin respondeu ' + r.status + ' ' + JSON.stringify(r.resposta || '').slice(0, 300))) + '</span>';
+          return;
+        }
+        res.innerHTML = '<span class="badge b-pago">NFS-e ' + U.esc(r.numero) + ' (teste)</span> chave <span class="mono">' + U.esc(r.chave) + '</span> ' +
+          '<button class="btn-sm" id="nt-xml" type="button">Baixar XML</button>' +
+          '<div class="sub">Confira em www.producaorestrita.nfse.gov.br/EmissorNacional › Notas emitidas.</div>';
+        U.el('nt-xml').addEventListener('click', function () {
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(new Blob([r.nfse_xml || ''], { type: 'text/xml' }));
+          a.download = 'NFSe-teste-' + r.chave + '.xml'; a.click();
+        });
+      } }]
+    });
+  }
+
   function ligarCert(e) {
     if (!U.el('em-cert-enviar')) return;
+    U.el('em-nota-teste').addEventListener('click', function () { notaDeTeste(e); });
     const chamar = chamarNfse;
     U.el('em-cert-enviar').addEventListener('click', function () {
       const arq = (U.el('em-cert-arq').files || [])[0];
