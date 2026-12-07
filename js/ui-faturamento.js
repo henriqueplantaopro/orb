@@ -18,7 +18,7 @@ ERP.faturamento = (function () {
      todas. Agora cada nota guarda o seu; o "usar nas outras" é um
      clique explícito, não um efeito colateral. */
   let porNota = {};    // número da nota -> centro escolhido na tela
-  const centroDaNota = n => porNota[n.numero] || mapa[n.tomador.documento] || sugerirCentro(n);
+  const centroDaNota = n => porNota[kNota(n)] || mapa[n.tomador.documento] || sugerirCentro(n);
   let sel = new Set();
 
   const ROT_ORIGEM = {
@@ -26,7 +26,13 @@ ERP.faturamento = (function () {
     periodo:   { txt: 'do período', cls: 'b-aprovado' },
     presumida: { txt: 'presumida', cls: 'b-pendente' }
   };
-  const compDe = n => comps[n.numero] || n.competencia;
+  const compDe = n => comps[kNota(n)] || n.competencia;
+  /* v260: IDENTIDADE DA NOTA = EMPRESA + NÚMERO. O número recomeça em
+     cada empresa (matriz Barueri, filial CE, Novaped): a NF 61 da HJM e
+     a NF 61 da Novaped são notas diferentes. Tudo nesta tela que era
+     guardado "por número" (marcação, projeto, competência) passa a ser
+     guardado por esta chave. */
+  function kNota(n) { return (n.documentoPrestador || '') + '|' + n.numero; }
 
   /* ══ SUBMÓDULOS: SERVIÇOS MÉDICOS × LOCAÇÕES ══════════════════
 
@@ -4127,14 +4133,14 @@ ERP.faturamento = (function () {
         lote.arquivos = xmls.length;
         comps = {}; porNota = {};
         sel = new Set(lote.notas.filter(function (n) { return !n.cancelada; })
-          .map(function (n) { return n.numero; }));
+          .map(kNota));
         render();
         return;
       }
       lote = ERP.nfseEmitidas.consolidar(arquivos);
       lote.arquivos = arquivos.length;
       comps = {}; porNota = {};
-      sel = new Set(lote.notas.filter(function (n) { return !n.cancelada; }).map(function (n) { return n.numero; }));
+      sel = new Set(lote.notas.filter(function (n) { return !n.cancelada; }).map(kNota));
       render();
     }).catch(function (err) {
       ERP.app.aviso('Não consegui abrir o pacote: ' + err.message, 'erro');
@@ -4234,7 +4240,32 @@ ERP.faturamento = (function () {
   /* v248: a NFS-e nacional tem chave de 50 dígitos — é por ela que
      se reconhece, porque o número (39, 44…) recomeça em cada empresa e
      colidiria com as notas de Barueri. */
-  const mesmaNota = (r, n) => n.padrao === 'nacional' && n.chave ? r.nf_chave === n.chave : r.numero === n.numero;
+  /* v260: GRAVE — o número sozinho confundia empresas: a NF 61 da HJM
+     aparecia como "já no contas a receber" (e travada) porque existia a
+     NF 61 da Novaped. Agora a nota só é a mesma se: tiver a mesma chave
+     (padrão nacional), o mesmo código de verificação, ou o mesmo número
+     da mesma empresa e do mesmo tomador. */
+  const soDig = x => String(x || '').replace(/\D/g, '');
+  const empresaDoTitulo = r => r.empresa || (r.centro && S.empresaEmissora ? S.empresaEmissora(r.centro, r.competencia) : null);
+  const mesmaNota = function (r, n) {
+    if (n.padrao === 'nacional' && n.chave) return r.nf_chave === n.chave;
+    if (String(r.numero || '') !== String(n.numero || '')) return false;
+    if (r.nf_padrao === 'nacional' && r.nf_chave && /^\d{50}$/.test(r.nf_chave)) return false;   // nacional só casa pela chave
+    /* Mesmo código de verificação: é a mesma nota, sem discussão. Código
+       diferente não prova nada — o retorno do RPS de Barueri guarda outro
+       campo como chave —, então aí seguem as outras conferências. */
+    const vn = String(n.chave || n.verificacao || '').trim().toUpperCase(), vr = String(r.nf_chave || '').trim().toUpperCase();
+    if (vn && vr && vn === vr) return true;
+    const ne = (empresaDaNota(n) || {}).id;
+    /* Empresa GRAVADA no título (desde a v248) decide. Título antigo não
+       tem empresa: aí quem decide é o tomador; a empresa deduzida do
+       projeto só entra quando nem o tomador dá para comparar. */
+    if (ne && r.empresa && ne !== r.empresa) return false;
+    const tn = soDig(n.tomador && n.tomador.documento), tr = soDig(r.cliente_doc);
+    if (tn && tr) return tn === tr;
+    if (ne && !r.empresa) { const re = empresaDoTitulo(r); if (re && re !== ne) return false; }
+    return true;
+  };
   const jaLancada = n => S.contasReceber().some(function (r) { return mesmaNota(r, n); });
   const empresaDaNota = n => (D.empresas || []).find(function (e) {
     return n.documentoPrestador && String(e.cnpj || '').replace(/\D/g, '') === n.documentoPrestador; }) || null;
@@ -4296,7 +4327,7 @@ ERP.faturamento = (function () {
     const L = lote;
     if (!L) return;
     const validas = L.notas.filter(function (n) { return !n.cancelada; });
-    const marcadas = validas.filter(function (n) { return sel.has(n.numero) && !jaLancada(n); });
+    const marcadas = validas.filter(function (n) { return sel.has(kNota(n)) && !jaLancada(n); });
     const somaSel = Math.round(marcadas.reduce(function (s, n) { return s + liquidoDe(n); }, 0) * 100) / 100;
     const retEfetiva = Math.round(validas.reduce(function (s, n) { return s + retencaoDe(n).total; }, 0) * 100) / 100;
     const semCadastro = validas.filter(function (n) {
@@ -4343,28 +4374,28 @@ ERP.faturamento = (function () {
         const centro = centroDaNota(n);
         const ret = retencaoDe(n);
         /* outras notas do mesmo cliente ainda sem escolha própria */
-        const irmas = porNota[n.numero] ? L.notas.filter(function (o) {
-          return o !== n && !o.cancelada && !jaLancada(o) && !porNota[o.numero] &&
+        const irmas = porNota[kNota(n)] ? L.notas.filter(function (o) {
+          return o !== n && !o.cancelada && !jaLancada(o) && !porNota[kNota(o)] &&
             o.tomador.documento === n.tomador.documento;
         }).length : 0;
-        return '<tr class="' + (n.cancelada ? 'cancelada' : (sel.has(n.numero) && !lancada ? 'sel' : '')) + '">' +
+        return '<tr class="' + (n.cancelada ? 'cancelada' : (sel.has(kNota(n)) && !lancada ? 'sel' : '')) + '">' +
           '<td>' + (n.cancelada || lancada ? '' :
-            '<input type="checkbox" style="width:auto" data-nf="' + n.numero + '"' +
-            (sel.has(n.numero) ? ' checked' : '') + '>') + '</td>' +
+            '<input type="checkbox" style="width:auto" data-nf="' + U.esc(kNota(n)) + '"' +
+            (sel.has(kNota(n)) ? ' checked' : '') + '>') + '</td>' +
           '<td class="mono">' + U.esc(n.numero) + '</td>' +
           '<td class="mono">' + U.fData(n.emissao) + '</td>' +
           '<td class="desc" title="' + U.esc(n.discriminacao.slice(0, 300)) + '">' +
             U.esc(n.tomador.nome) + '<div class="sub">' + U.esc(n.tomador.documento) + ' · ' +
             U.esc(n.tomador.cidade) + '/' + U.esc(n.tomador.uf) + '</div></td>' +
           '<td>' + (n.cancelada ? '—' : lancada ? projetoLancado(n) :
-            '<select data-centro-nf="' + U.esc(n.numero) + '" style="min-width:200px">' +
+            '<select data-centro-nf="' + U.esc(kNota(n)) + '" style="min-width:200px">' +
               '<option value="">Escolher…</option>' +
               opcoesProjeto(centro) + '</select>' +
-            (irmas ? '<div><button class="btn-ghost" data-centro-irmas="' + U.esc(n.numero) + '">Usar nas outras ' + irmas +
+            (irmas ? '<div><button class="btn-ghost" data-centro-irmas="' + U.esc(kNota(n)) + '">Usar nas outras ' + irmas +
               ' nota(s) deste cliente</button></div>' : '')) + '</td>' +
           '<td>' + (n.cancelada
             ? '<span class="mono">' + U.fComp(n.competencia) + '</span>'
-            : '<input type="month" data-comp="' + n.numero + '" value="' + compDe(n) + '" style="min-width:112px">' +
+            : '<input type="month" data-comp="' + U.esc(kNota(n)) + '" value="' + compDe(n) + '" style="min-width:112px">' +
               '<div><span class="badge ' + (ROT_ORIGEM[n.competenciaOrigem] || {}).cls + '">' +
                 ((ROT_ORIGEM[n.competenciaOrigem] || {}).txt || '?') + '</span>' +
               (n.competenciaConflito ? ' <span class="badge b-reprovado" title="o período aponta ' +
@@ -4405,17 +4436,17 @@ ERP.faturamento = (function () {
     });
     U.el('fa-saida').querySelectorAll('[data-centro-irmas]').forEach(function (b) {
       b.addEventListener('click', function () {
-        const base = L.notas.find(function (x) { return x.numero === this.dataset.centroIrmas; }.bind(this));
+        const base = L.notas.find(function (x) { return kNota(x) === this.dataset.centroIrmas; }.bind(this));
         if (!base) return;
         L.notas.forEach(function (o) {
-          if (o !== base && !o.cancelada && !jaLancada(o) && !porNota[o.numero] &&
-              o.tomador.documento === base.tomador.documento) porNota[o.numero] = porNota[base.numero];
+          if (o !== base && !o.cancelada && !jaLancada(o) && !porNota[kNota(o)] &&
+              o.tomador.documento === base.tomador.documento) porNota[kNota(o)] = porNota[kNota(base)];
         });
         render();
       });
     });
     U.el('fa-todos').addEventListener('click', function () {
-      validas.forEach(function (n) { if (!jaLancada(n)) sel.add(n.numero); });
+      validas.forEach(function (n) { if (!jaLancada(n)) sel.add(kNota(n)); });
       render();
     });
     U.el('fa-nada').addEventListener('click', function () { sel.clear(); render(); });
@@ -4582,7 +4613,7 @@ ERP.faturamento = (function () {
   /* ── geração ────────────────────────────────────────────*/
   function gerar() {
     const alvo = lote.notas.filter(function (n) {
-      return !n.cancelada && sel.has(n.numero) && !jaLancada(n);
+      return !n.cancelada && sel.has(kNota(n)) && !jaLancada(n);
     });
     let feitas = 0, semProjeto = 0, aConferir = 0, erros = [];
     alvo.forEach(function (n) {
@@ -4596,7 +4627,7 @@ ERP.faturamento = (function () {
           cliente_doc: n.tomador.documento, cliente_nome: n.tomador.nome,
           discriminacao: n.discriminacao,
           valor_retido: ret.total, retencoes: ret.retencoes, retencao_origem: ret.origem,
-          competencia_presumida: n.competenciaPresumida && !comps[n.numero],
+          competencia_presumida: n.competenciaPresumida && !comps[kNota(n)],
           forcar_sem_liberacao: true, sem_base_no_principal: true
         });
         if (rg.ok) feitas++; else erros.push('NF ' + n.numero + ': ' + rg.erro);
@@ -4608,7 +4639,7 @@ ERP.faturamento = (function () {
         cliente_doc: n.tomador.documento, cliente_nome: n.tomador.nome,
         centro: centro, conta: '1.01',
         competencia: compDe(n),
-        competencia_presumida: n.competenciaPresumida && !comps[n.numero],
+        competencia_presumida: n.competenciaPresumida && !comps[kNota(n)],
         vencimento: previsaoDe(centro, compDe(n), n.tomador.documento),
         valor_bruto: n.valor,
         valor_retido: ret.total, retencoes: ret.retencoes, retencao_origem: ret.origem,
