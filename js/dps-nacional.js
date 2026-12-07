@@ -178,14 +178,14 @@
       '<prest>' + tag('CNPJ', so(emp.cnpj)) + tag('fone', so(emp.fone).slice(0, 20)) + tag('email', limpo(emp.email, 80)) +
         '<regTrib>' + tag('opSimpNac', String(emp.op_simp_nac || '1')) + tag('regEspTrib', String(emp.reg_esp_trib || '0')) + '</regTrib>' +
       '</prest>' +
-      toma +
+      toma + (nt009 ? tag('indDest', '0') : '') +   /* XSD de 24/11/2026: indDest saiu do IBSCBS e veio para cá */
       '<serv><locPrest>' + tag('cLocPrestacao', so(it.local_prestacao || cLocEmi)) + '</locPrest>' +
         '<cServ>' + tag('cTribNac', so(p.ctrib_nac)) + tag('cTribMun', so(p.ctrib_mun) ? String(p.ctrib_mun).trim() : '') +
         (nt009 ? tag('cNBS', so(p.nbs)) + desc : desc + tag('cNBS', so(p.nbs))) + '</cServ></serv>' +
       '<valores><vServPrest>' + tag('vServ', dec(vServ)) + '</vServPrest>' +
         '<trib><tribMun>' + tag('tribISSQN', String(p.trib_issqn || '1')) + tag('tpRetISSQN', ret.issRetido ? '2' : '1') + '</tribMun>' +
         tribFed + totTrib + '</trib></valores>' +
-      '<IBSCBS>' + (nt009 ? '' : tag('finNFSe', '0')) + tag('indFinal', '0') + tag('cIndOp', so(p.ind_op)) + tag('indDest', '0') +
+      '<IBSCBS>' + (nt009 ? '' : tag('finNFSe', '0')) + tag('indFinal', '0') + tag('cIndOp', so(p.ind_op)) + (nt009 ? '' : tag('indDest', '0')) +
         '<valores><trib>' + (nt009 ? grpCst : '<gIBSCBS>' + grpCst + '</gIBSCBS>') + '</trib></valores></IBSCBS>' +
       '</infDPS>';
     const xml = '<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="' + NS + '" versao="' + VERSAO + '">' + inf + '</DPS>';
