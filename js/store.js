@@ -20854,6 +20854,7 @@ ERP.store = (function () {
       const doCliente = cliente ? (D.projetosDoCliente(cliente.id) || []) : [];
       const jaImportada = st.receber.find(function (r) {
         if (n.chave && r.nf_chave) return r.nf_chave === n.chave;
+        if (empresa && r.empresa && r.empresa !== empresa.id) return false;   // v260: número recomeça por empresa
         return r.numero === n.numero && r.cliente_doc &&
           String(r.cliente_doc).replace(/\D/g, '') === n.tomador_doc &&
           ['cancelado'].indexOf(r.status) < 0;
