@@ -5811,7 +5811,8 @@ ERP.store = (function () {
     const deducao = Math.max(deducoesLegais, t.desconto_simplificado || 0);
     const base = Math.round((rendimento - deducao) * 100) / 100;
     if (base <= 0) return 0;
-    const faixa = t.faixas.find(function (f) { return base <= f.ate; });
+    /* Faixa sem teto (null, vindo do banco) é a última: "acima de". */
+    const faixa = t.faixas.find(function (f) { return f.ate == null || base <= Number(f.ate); }) || t.faixas[t.faixas.length - 1];
     const irTabela = Math.round(Math.max(0, base * faixa.aliquota / 100 - faixa.deduzir) * 100) / 100;
     if (irTabela <= 0) return 0;
     const r = t.redutor;
