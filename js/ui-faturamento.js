@@ -1360,16 +1360,12 @@ ERP.faturamento = (function () {
       (fEst.sem_doc
         ? '<div class="ajuda">Mostrando só os que estão <b>sem documento</b>. Anexe a AF ou a escala, ' +
           'ou marque que este faturamento não tem documento — aí ele sai desta conta.' +
-          (podeLote && loteEsteira.semDoc.length
-            ? ' <button class="btn-sm btn-aprovar" data-es-lote-semdoc>Marcar as ' + loteEsteira.semDoc.length +
-              ' como "não tem documento"</button>' : '') + '</div>'
+          (podeLote && loteEsteira.semDoc.length ? barraLote('semdoc') : '') + '</div>'
         : '') +
       (fEst.falta_enviar
         ? '<div class="ajuda">Mostrando só as notas <b>emitidas e ainda não enviadas ao cliente</b>. ' +
           'O botão <b>Enviar</b> na linha mostra o que vai no pacote e registra o envio.' +
-          (podeLote && loteEsteira.aEnviar.length
-            ? ' <button class="btn-sm btn-aprovar" data-es-lote-env>Marcar as ' + loteEsteira.aEnviar.length +
-              ' como enviadas</button>' : '') + '</div>'
+          (podeLote && loteEsteira.aEnviar.length ? barraLote('env') : '') + '</div>'
         : '') +
       '<div class="tabela-rolagem" style="margin:0 -14px"><table><thead><tr>' +
         /* Cabeçalhos curtos e colunas de etapa estreitas: eram quatro
@@ -1400,7 +1396,7 @@ ERP.faturamento = (function () {
                texto: a tabela inteira cresceu um terço para dizer,
                em quase todas as linhas, a mesma coisa ("HJM
                Matriz"). Unidade e emitente cabem na mesma linha. */
-            '<td class="desc col-proj">' +
+            '<td class="desc col-proj">' + caixaLote(l) +
               (l.eh_grupo
                 ? '<button class="btn-ghost" data-est-exp="' + U.esc(l.grupo + '|' + l.competencia) + '" ' +
                     'title="ver especialidades">' + (expandidos[l.grupo + '|' + l.competencia] ? '▾' : '▸') + '</button> ' +
@@ -2229,6 +2225,29 @@ ERP.faturamento = (function () {
      nada público. O registro guarda o caminho, nunca o arquivo. */
   const BALDE_FAT = 'faturamento';
   const loteEsteira = { semDoc: [], aEnviar: [] };
+  /* v265: a escolha é LINHA A LINHA. "Todas ou nada" não servia: das 68
+     notas, 63 se marcam de uma vez e as outras 5 ainda vão receber
+     documento. Caixa em cada linha, "marcar todas" / "desmarcar" para
+     começar de um lado, e o botão age só nas marcadas. */
+  const selEst = new Set();
+  const refEst = l => l.centro + '|' + l.competencia;
+  const elegivelLote = l => (fEst.sem_doc && l.sem_documento) || (fEst.falta_enviar && l.etapa === 'faturado' && !l.enviado_cliente_em);
+  function caixaLote(l) {
+    if (!(fEst.sem_doc || fEst.falta_enviar) || !S.podeMover('faturamento') || !elegivelLote(l)) return '';
+    return '<input type="checkbox" style="width:auto;margin-right:6px" data-es-sel="' + U.esc(refEst(l)) + '"' +
+      (selEst.has(refEst(l)) ? ' checked' : '') + ' title="incluir na marcação em lote">';
+  }
+  const marcadosDe = lista => lista.filter(function (l) { return selEst.has(refEst(l)); });
+  function barraLote(tipo) {
+    const lista = tipo === 'semdoc' ? loteEsteira.semDoc : loteEsteira.aEnviar;
+    const n = marcadosDe(lista).length;
+    return '<div class="ap-acoes" style="margin-top:6px">' +
+      '<button class="btn-sm" data-es-lote-todas="' + tipo + '">Marcar todas (' + lista.length + ')</button>' +
+      '<button class="btn-sm" data-es-lote-nenhuma="' + tipo + '">Desmarcar</button>' +
+      '<button class="btn-sm btn-aprovar" data-es-lote-' + (tipo === 'semdoc' ? 'semdoc' : 'env') + (n ? '' : ' disabled') + '>' +
+        (tipo === 'semdoc' ? 'Marcar as <b data-es-lote-n>' + n + '</b> selecionadas como "não tem documento"'
+          : 'Marcar as <b data-es-lote-n>' + n + '</b> selecionadas como enviadas') + '</button></div>';
+  }
   async function subirArquivo(file, pasta, idAviso) {
     const cli = (ERP.auth && ERP.auth.cliente && ERP.auth.cliente()) || null;
     if (!cli) {
@@ -3394,16 +3413,52 @@ ERP.faturamento = (function () {
         renderEsteira();
       });
     });
+    /* v265: caixas por linha — sem redesenhar a tela a cada clique (a
+       lista é longa e a rolagem voltaria ao topo); só o número do botão
+       muda. */
+    const atualizarLote = function () {
+      ['semdoc', 'env'].forEach(function (t) {
+        const b = box.querySelector('[data-es-lote-' + t + ']');
+        if (!b) return;
+        const n = marcadosDe(t === 'semdoc' ? loteEsteira.semDoc : loteEsteira.aEnviar).length;
+        b.disabled = !n;
+        const nb = b.querySelector('[data-es-lote-n]'); if (nb) nb.textContent = n;
+      });
+    };
+    box.querySelectorAll('[data-es-sel]').forEach(function (c) {
+      c.addEventListener('change', function () {
+        this.checked ? selEst.add(this.dataset.esSel) : selEst.delete(this.dataset.esSel);
+        atualizarLote();
+      });
+      c.addEventListener('click', function (e) { e.stopPropagation(); });
+    });
+    box.querySelectorAll('[data-es-lote-todas]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        (this.dataset.esLoteTodas === 'semdoc' ? loteEsteira.semDoc : loteEsteira.aEnviar)
+          .forEach(function (l) { selEst.add(refEst(l)); });
+        box.querySelectorAll('[data-es-sel]').forEach(function (c) { c.checked = selEst.has(c.dataset.esSel); });
+        atualizarLote();
+      });
+    });
+    box.querySelectorAll('[data-es-lote-nenhuma]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        (this.dataset.esLoteNenhuma === 'semdoc' ? loteEsteira.semDoc : loteEsteira.aEnviar)
+          .forEach(function (l) { selEst.delete(refEst(l)); });
+        box.querySelectorAll('[data-es-sel]').forEach(function (c) { c.checked = selEst.has(c.dataset.esSel); });
+        atualizarLote();
+      });
+    });
     /* v264: MARCAR TODAS DE UMA VEZ — para quem importou as notas do
        ano inteiro e precisa dizer que já foram enviadas e que não há
        documento para anexar. Vale para o que está na tela. */
     if (box.querySelector('[data-es-lote-semdoc]')) {
       box.querySelector('[data-es-lote-semdoc]').addEventListener('click', function () {
-        const alvo = loteEsteira.semDoc.slice();
+        const alvo = marcadosDe(loteEsteira.semDoc);
+        if (!alvo.length) return;
         ERP.app.modal({
-          titulo: 'Marcar ' + alvo.length + ' faturamento(s) como sem documento',
+          titulo: 'Marcar ' + alvo.length + ' faturamento(s) selecionado(s) como sem documento',
           fecharTxt: 'Cancelar',
-          corpo: '<p>Os <b>' + alvo.length + '</b> faturamentos da lista saem da pendência de documento ' +
+          corpo: '<p>Os <b>' + alvo.length + '</b> faturamentos marcados saem da pendência de documento ' +
               '(ficam como "sem doc."). Dá para desfazer um a um, no botão da linha.</p>' +
             '<label for="lt-motivo">Motivo <span class="sub">(vale para todos)</span></label>' +
             '<input id="lt-motivo" placeholder="ex.: notas importadas do portal — sem AF a anexar">',
@@ -3412,6 +3467,7 @@ ERP.faturamento = (function () {
             let n = 0; const erros = [];
             alvo.forEach(function (l) {
               const r = S.dispensarDocumentoFaturamento(l.centro, l.competencia, true, motivo);
+              if (!(r && r.erro)) selEst.delete(refEst(l));
               if (r && r.erro) erros.push(((l.projeto || {}).curto || l.centro) + ' ' + U.fComp(l.competencia) + ': ' + r.erro);
               else n++;
             });
@@ -3424,11 +3480,12 @@ ERP.faturamento = (function () {
     }
     if (box.querySelector('[data-es-lote-env]')) {
       box.querySelector('[data-es-lote-env]').addEventListener('click', function () {
-        const alvo = loteEsteira.aEnviar.slice();
+        const alvo = marcadosDe(loteEsteira.aEnviar);
+        if (!alvo.length) return;
         ERP.app.modal({
           titulo: 'Marcar ' + alvo.length + ' nota(s) como enviadas ao cliente',
           fecharTxt: 'Cancelar',
-          corpo: '<p>As <b>' + alvo.length + '</b> notas da lista passam a contar como enviadas, com a data de hoje. ' +
+          corpo: '<p>As <b>' + alvo.length + '</b> notas marcadas passam a contar como enviadas, com a data de hoje. ' +
               'Dá para desfazer uma a uma, no botão "Enviada" da linha.</p>' +
             '<label for="lt-como">Como foram enviadas <span class="sub">(vale para todas)</span></label>' +
             '<input id="lt-como" placeholder="ex.: enviadas na época pelo portal / e-mail — registro em lote">',
@@ -3437,6 +3494,7 @@ ERP.faturamento = (function () {
             let n = 0; const erros = [];
             alvo.forEach(function (l) {
               const r = S.marcarEnvioAoCliente(l.centro, l.competencia, true, como);
+              if (!(r && r.erro)) selEst.delete(refEst(l));
               if (r && r.erro) erros.push(((l.projeto || {}).curto || l.centro) + ' ' + U.fComp(l.competencia) + ': ' + r.erro);
               else n++;
             });

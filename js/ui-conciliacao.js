@@ -23,6 +23,8 @@ ERP.conciliacao = (function () {
   let filtroDe = '', filtroAte = '';
   let filtroSit = 'todos';   // 'todos' | 'conciliado' | 'nao_conciliado'
   let filtroBusca = '';
+  /* v266: projeto em todas as abas; competência na de produtividade. */
+  let filtroProj = '', filtroComp = '';
 
   function montar() {
     U.el('cn-arquivo').addEventListener('change', importar);
@@ -168,7 +170,7 @@ ERP.conciliacao = (function () {
        aba === 'concretos'     ? telaConcretos(g.concretos) :
        aba === 'possiveis'     ? telaPossiveis(g.possiveis) :
        aba === 'sem'           ? telaSem(g.sem) :
-       aba === 'produtividade' ? telaProdutividade(prod) :
+       aba === 'produtividade' ? telaProdutividade(filtrarProd(prod), prod) :
        aba === 'regras'        ? telaRegras() :
        aba === 'mutuos'        ? telaMutuos() : telaFeitos());
     ligar();
@@ -342,9 +344,11 @@ ERP.conciliacao = (function () {
   /* Entradas e saídas embaralhadas na mesma lista confundem na hora de
      procurar um valor — o filtro é raso de propósito (só esconde
      linhas), então não precisa zerar seleção nem mexer no resto. */
+  const centrosDoItem = i => [i.alvo].concat(i.cands || []).filter(Boolean).map(function (c) { return c.centro; });
   const porDirecao = itens => itens.filter(function (i) {
     if (filtroDe && i.linha.data < filtroDe) return false;
     if (filtroAte && i.linha.data > filtroAte) return false;
+    if (filtroProj && centrosDoItem(i).indexOf(filtroProj) < 0) return false;
     return filtroDir === 'todos' || (filtroDir === 'entrada' ? i.linha.entrada > 0 : i.linha.saida > 0);
   });
 
@@ -359,6 +363,14 @@ ERP.conciliacao = (function () {
       '<div><label for="cn-de" class="sub">Pagamento de</label><input type="date" id="cn-de" value="' + filtroDe + '"></div>' +
       '<div><label for="cn-ate" class="sub">até</label><input type="date" id="cn-ate" value="' + filtroAte + '"></div>' +
       (filtroDe || filtroAte ? '<button class="btn-ghost" id="cn-limpa-data">limpar datas</button>' : '') +
+      '<div style="min-width:220px"><label for="cn-proj" class="sub">Projeto</label><select id="cn-proj">' +
+        '<option value="">Todos os projetos</option>' +
+        D.centros.filter(function (c) { return c.tipo === 'projeto'; }).sort(function (a, b) {
+          return (b.ativo ? 1 : 0) - (a.ativo ? 1 : 0) || String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR');
+        }).map(function (c) {
+          return '<option value="' + c.id + '"' + (filtroProj === c.id ? ' selected' : '') + '>' + U.esc(c.curto || c.nome) +
+            (c.ativo ? '' : ' (inativo)') + '</option>';
+        }).join('') + '</select></div>' +
       (extra || '') +
     '</div>';
 
@@ -380,6 +392,11 @@ ERP.conciliacao = (function () {
   /* Nome do candidato do sistema — projeto e código de reconhecimento
      juntos, curtos, pra caber na tela e ainda dizer "é deste hospital
      mesmo". */
+  /* v266: A COMPETÊNCIA DO TÍTULO em todo lugar onde se escolhe um.
+     Médico que recebe o mesmo valor todo mês tem títulos iguais em
+     meses diferentes — sem o mês à vista, vincular o PIX de outubro no
+     título de novembro é um clique. */
+  const compTxt = c => c ? String(c).split(',').map(function (x) { return U.fComp(x); }).join(' + ') : '—';
   const nomeCandidato = c => {
     const proj = c.codigo_hospital || c.projeto || '';
     return U.esc((c.nome || '—').slice(0, 28)) + (proj ? ' <span class="sub">· ' + U.esc(proj) + '</span>' : '');
@@ -422,6 +439,9 @@ ERP.conciliacao = (function () {
     const bate = Math.abs(valorExtrato - liquido) <= 0.05 ? 'líquido'
       : Math.abs(valorExtrato - bruto) <= 0.05 ? 'bruto' : null;
     return '<td class="cn-lado">' +
+      (alvo.competencia ? '<div class="cn-comp" title="competência do título">comp. <b>' + compTxt(alvo.competencia) + '</b>' +
+        (alvo.gemeos && alvo.gemeos.length ? ' <span class="erro">· mesmo valor também em ' + compTxt(alvo.gemeos.join(',')) + '</span>' : '') +
+        '</div>' : '') +
       '<div class="num"><b>' + U.brl(liquido) + '</b>' +
         (temRetencao ? ' <span class="sub">líquido</span>' : '') + '</div>' +
       (temRetencao ? '<div class="num sub">' + U.brl(bruto) + ' bruto · ' +
@@ -648,7 +668,7 @@ ERP.conciliacao = (function () {
      nome (do extrato ou do título candidato) ou pelo valor. */
   const ROT_CLASSE = { concreto: 'vínculo concreto', possivel: 'vínculo possível', sem: 'sem vínculo' };
   function telaTodos(banco) {
-    const lista = S.lancamentosConciliacao(banco, { de: filtroDe, ate: filtroAte, situacao: filtroSit, busca: filtroBusca,
+    const lista = S.lancamentosConciliacao(banco, { de: filtroDe, ate: filtroAte, situacao: filtroSit, busca: filtroBusca, centro: filtroProj,
       tipo: filtroDir === 'todos' ? '' : filtroDir });
     const LIM = 300;
     const extra = '<div><label for="cn-sit" class="sub">Situação</label><select id="cn-sit" data-sem-busca>' +
@@ -663,7 +683,7 @@ ERP.conciliacao = (function () {
       '<div class="sub" style="margin:0 0 6px">' + lista.length + ' lançamento(s)' +
         (lista.length > LIM ? ' — mostrando os ' + LIM + ' mais recentes; filtre a data ou busque para ver os outros' : '') + '</div>' +
       '<div class="tabela-rolagem" style="margin:0 -14px"><table><thead><tr><th>Data</th><th>No extrato do banco</th>' +
-      '<th>No sistema</th><th>Situação</th><th></th></tr></thead><tbody>' +
+      '<th>No sistema</th><th>Comp.</th><th>Situação</th><th></th></tr></thead><tbody>' +
       (lista.length ? lista.slice(0, LIM).map(function (x) {
         const l = x.linha;
         const sit = l.situacao === 'conciliado' ? '<span class="badge b-pago">conciliado</span>'
@@ -691,9 +711,10 @@ ERP.conciliacao = (function () {
           }
           acoes += '<button class="btn-sm btn-cancelar" data-cn-ign="' + l.id + '">Ignorar</button>';
         }
-        return '<tr>' + linhaBase(l, false) + sistema + '<td>' + sit + '</td><td class="acoes">' + acoes + '</td></tr>';
+        return '<tr>' + linhaBase(l, false) + sistema + '<td class="mono">' + compTxt(x.competencia) + '</td><td>' + sit +
+          '</td><td class="acoes">' + acoes + '</td></tr>';
       }).join('')
-        : '<tr><td colspan="5" class="vazio"><strong>Nenhum lançamento com estes filtros.</strong></td></tr>') +
+        : '<tr><td colspan="6" class="vazio"><strong>Nenhum lançamento com estes filtros.</strong></td></tr>') +
       '</tbody></table></div>';
   }
 
@@ -794,7 +815,29 @@ ERP.conciliacao = (function () {
             '</td></tr>';
         }).join('') + '</tbody></table></div>' : '');
   }
-  function telaProdutividade(grupos) {
+  /* v266: filtros da aba Produtividade — projeto, COMPETÊNCIA (o mais
+     importante: é ela que separa o repasse de outubro do de novembro) e
+     dia do pagamento. Com o dia, o fechamento aparece se algum médico
+     dele foi pago naquele período, e ao abrir mostra só esses. */
+  function filtrarProd(grupos) {
+    const naData = d => d && (!filtroDe || d >= filtroDe) && (!filtroAte || d <= filtroAte);
+    return grupos.filter(function (f) {
+      if (filtroProj && f.centro !== filtroProj) return false;
+      if (filtroComp && f.comp !== filtroComp) return false;
+      if ((filtroDe || filtroAte) && !f.itens.some(function (i) { return i.linha && naData(i.linha.data); })) return false;
+      return true;
+    }).map(function (f) {
+      if (!(filtroDe || filtroAte)) return f;
+      return Object.assign({}, f, { itens: f.itens.filter(function (i) { return i.linha && naData(i.linha.data); }), soData: true });
+    });
+  }
+  function telaProdutividade(grupos, todosGrupos) {
+    const comps = (todosGrupos || grupos).map(function (f) { return f.comp; })
+      .filter(function (c, i, a) { return c && a.indexOf(c) === i; }).sort().reverse();
+    const filtros = filtroDirHTML('<div><label for="cn-comp" class="sub">Competência</label><select id="cn-comp" data-sem-busca>' +
+      '<option value="">Todas</option>' + comps.map(function (c) {
+        return '<option value="' + c + '"' + (filtroComp === c ? ' selected' : '') + '>' + U.fComp(c) + '</option>'; }).join('') +
+      '</select></div>');
     const geral = grupos.reduce(function (a, f) {
       a.medicos += f.total; a.naoPagos += f.naoPagos; a.pagos += f.pagos; a.sem += f.semPagamento;
       a.aberto += f.valorAberto; a.pago += f.valorPago; return a;
@@ -815,6 +858,10 @@ ERP.conciliacao = (function () {
         (f.acima ? '<div class="aviso-linha erro" style="margin:0 0 8px"><b>' + f.acima + ' médico(s) pago(s) a mais</b>, ' +
             U.brl(f.valorAcima) + ' acima do saldo. Confira se o PIX é mesmo deste médico; sendo, use "Registrar pago a ' +
             'mais" na linha dele — o repasse é baixado e o excesso fica pendente (devolução ou abatimento).</div>' : '') +
+        (f.soData ? '<div class="ajuda" style="margin:0 0 8px">Mostrando só os <b>' + f.itens.length +
+          '</b> pagamento(s) deste fechamento feitos ' + (filtroDe === filtroAte ? 'em ' + U.fData(filtroDe)
+            : 'entre ' + (filtroDe ? U.fData(filtroDe) : 'o início') + ' e ' + (filtroAte ? U.fData(filtroAte) : 'hoje')) +
+          '. Os números da linha de cima são do fechamento inteiro.</div>' : '') +
         '<table class="rel" data-prod-tab="' + U.esc(f.chave) + '"><thead><tr><th>Médico</th>' +
         '<th class="num">Valor do fechamento</th><th>Situação</th><th>No extrato</th>' +
         '<th class="num">Neste extrato</th><th class="num">Já pago</th><th class="num">Saldo a pagar</th>' +
@@ -856,7 +903,7 @@ ERP.conciliacao = (function () {
         '</td></tr>';
     };
 
-    return painelPagoAMais() + '<div class="ajuda" style="margin:10px 0">A produtividade é paga de uma vez, mas cai no ' +
+    return painelPagoAMais() + filtros + '<div class="ajuda" style="margin:10px 0">A produtividade é paga de uma vez, mas cai no ' +
       'extrato como um PIX por médico. Cada linha abaixo é UMA produtividade importada (o projeto e o arquivo) ' +
       'que encostou neste extrato. Clique para abrir os médicos.</div>' +
       (grupos.length
@@ -905,8 +952,9 @@ ERP.conciliacao = (function () {
                 '<td class="num">' + U.num(f.valorTotal) + '</td></tr>' +
               (aberto ? detalhe(f) : '');
           }).join('') + '</tbody></table></div>'
-        : '<div class="vazio"><strong>Nenhum fechamento de produtividade encostou neste extrato.</strong>' +
-          'Importe a produtividade e gere os títulos: os fechamentos aparecem aqui, pagos e não pagos.</div>');
+        : (todosGrupos && todosGrupos.length ? '<div class="vazio"><strong>Nenhum fechamento com estes filtros.</strong></div>' :
+          '<div class="vazio"><strong>Nenhum fechamento de produtividade encostou neste extrato.</strong>' +
+          'Importe a produtividade e gere os títulos: os fechamentos aparecem aqui, pagos e não pagos.</div>'));
   }
 
   /* Relatório da produtividade: não pagos primeiro, pagos depois.
@@ -1322,11 +1370,12 @@ ERP.conciliacao = (function () {
     return '<tr><td colspan="7" style="background:#fafbfc;padding:10px 8px">' +
       '<div class="ajuda" style="margin:0 0 6px">Extrato: <b>' + U.brl(Math.abs(l.valor)) + '</b> em ' +
         U.fData(l.data) + ' · ' + U.esc((l.contraparte || l.memo || '').slice(0, 48)) + '</div>' +
-      '<table style="margin:0"><thead><tr><th>Título no sistema</th><th>O que é</th>' +
+      '<table style="margin:0"><thead><tr><th>Título no sistema</th><th>Comp.</th><th>O que é</th>' +
       '<th class="num">Líquido</th><th class="num">Bruto</th><th class="num">Diferença p/ o extrato</th>' +
       '<th class="num">Dias</th><th></th></tr></thead><tbody>' +
       cands.map(function (c) {
         return '<tr><td class="desc">' + nomeCandidato(c) + '</td>' +
+          '<td class="mono"><b>' + compTxt(c.competencia) + '</b></td>' +
           '<td class="sub">' + U.esc(c.detalhe) + '</td>' +
           /* Líquido e bruto em colunas próprias: são dois números
              diferentes e a pessoa precisa saber qual bateu. */
@@ -1494,7 +1543,7 @@ ERP.conciliacao = (function () {
     const desenha = (busca) => {
       const f = (busca || '').toUpperCase();
       const vis = linhas.filter(function (x) {
-        return !f || (x.nome + ' ' + x.doc + ' ' + x.centro + ' ' + x.codigo).toUpperCase().indexOf(f) > -1;
+        return !f || (x.nome + ' ' + x.doc + ' ' + x.centro + ' ' + x.codigo + ' ' + (x.competencia ? U.fComp(x.competencia) : '')).toUpperCase().indexOf(f) > -1;
       }).slice(0, 60);
       const somaMulti = Math.round(Object.keys(multi).reduce(function (a, k) { return a + multi[k]; }, 0) * 100) / 100;
       U.el('bs-lista').innerHTML =
@@ -1520,6 +1569,7 @@ ERP.conciliacao = (function () {
                 '<div class="sub">' + U.esc(c.motivo) + '</div></td>' +
                 '<td class="num">' + U.brl(c.valor) +
                   (c.valorBruto && c.valorBruto !== c.valor ? '<div class="sub">bruto ' + U.brl(c.valorBruto) + '</div>' : '') + '</td>' +
+                '<td class="mono"><span class="sub">comp.</span> <b>' + compTxt(c.competencia) + '</b></td>' +
                 '<td class="mono sub">' + U.fData(c.data) + '</td>' +
                 '<td class="acoes"><button class="btn-sm btn-aprovar" data-bs="' +
                   U.esc(c.id) + '" data-tipo="' + c.tipo + '">Vincular</button></td></tr>';
@@ -1535,7 +1585,7 @@ ERP.conciliacao = (function () {
             '<td class="desc" title="' + U.esc(x.nome || '') + '">' + U.esc((x.nome || '—').slice(0, 26)) + '</td>' +
             '<td class="mono sub">' + U.esc(x.doc) + '</td>' +
             '<td class="sub">' + U.esc(x.centro) + (x.codigo ? ' · ' + U.esc(x.codigo) : '') + '</td>' +
-            '<td class="mono sub">' + (x.competencia ? U.fComp(x.competencia) : '—') + '</td>' +
+            '<td class="mono"><b>' + (x.competencia ? U.fComp(x.competencia) : '—') + '</b></td>' +
             '<td class="num">' + U.brl(x.valor) +
               (x.valorBruto && x.valorBruto !== x.valor ? '<div class="sub">bruto ' + U.brl(x.valorBruto) + '</div>' : '') + '</td>' +
             '<td class="num' + (Math.abs(x.dif) > 0.05 ? ' erro' : ' sub') + '">' +
@@ -1889,6 +1939,8 @@ ERP.conciliacao = (function () {
       filtroDe = ''; filtroAte = ''; sel.clear(); render();
     });
     if (U.el('cn-sit')) U.el('cn-sit').addEventListener('change', function () { filtroSit = this.value; render(); });
+    if (U.el('cn-proj')) U.el('cn-proj').addEventListener('change', function () { filtroProj = this.value; sel.clear(); render(); });
+    if (U.el('cn-comp')) U.el('cn-comp').addEventListener('change', function () { filtroComp = this.value; render(); });
     if (U.el('cn-busca')) {
       let t = null;
       U.el('cn-busca').addEventListener('input', function () {

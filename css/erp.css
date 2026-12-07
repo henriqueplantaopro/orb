@@ -1387,3 +1387,6 @@ tr.cn-separa td{background:transparent;padding-top:12px;font-size:12px;}
 .nat-plano td{padding:5px 8px;}
 .nat-plano tr.nat-grupo td{background:var(--bg,#f6f7f9);border-top:1px solid var(--line);}
 .nat-form{border:1px solid var(--line);border-radius:4px;padding:10px;margin:8px 0;}
+
+/* v266: competência do título na conciliação */
+.cn-comp{font-size:11.5px;color:var(--ink2);margin-bottom:2px;}
