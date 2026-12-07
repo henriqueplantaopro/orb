@@ -237,9 +237,7 @@ ERP.cadastros = (function () {
           '<button class="btn-sm btn-cancelar" id="em-cert-tirar" type="button">Remover</button></div></div>' +
         '<div class="ajuda">O arquivo e a senha vão direto para a função do servidor, que confere se o certificado é ' +
           'desta empresa e o guarda cifrado. Ninguém — nem o administrador — consegue baixá-lo de volta pelo sistema.</div>' +
-        '<label for="em-cert-funcao">Endereço da função no Supabase</label><input id="em-cert-funcao" value="' +
-          U.esc(S.st.parametros.funcao_nfse || (ERP.config && ERP.config.funcaoNfse) || 'nfse-nacional') + '">' +
-        '<div class="sub">O trecho depois de /functions/v1/ na coluna URL do painel do Supabase.</div>' : '') +
+        '' : '') +
       '</div>';
   }
 
@@ -306,12 +304,11 @@ ERP.cadastros = (function () {
     if (e && (e.nfse || {}).modo === 'nacional') atualizarCert(e);
   }
 
-  const funcaoNfse = () => (U.el('em-cert-funcao') && U.val('em-cert-funcao')) || S.st.parametros.funcao_nfse ||
-    (ERP.config && ERP.config.funcaoNfse) || 'nfse-nacional';
+  const chamarNfse = (corpo) => ERP.persistencia.chamarNfse(corpo);
   function atualizarCert(e) {
     const box = U.el('em-cert-status');
-    if (!box || !ERP.persistencia || !ERP.persistencia.chamarFuncao) { if (box) box.textContent = 'Sem conexão com o servidor.'; return; }
-    ERP.persistencia.chamarFuncao(funcaoNfse(), { acao: 'status' }).then(function (r) {
+    if (!box || !ERP.persistencia || !ERP.persistencia.chamarNfse) { if (box) box.textContent = 'Sem conexão com o servidor.'; return; }
+    chamarNfse({ acao: 'status' }).then(function (r) {
       if (!U.el('em-cert-status')) return;
       if (r.erro) { box.innerHTML = '<span class="erro">' + U.esc(r.erro) + '</span>'; return; }
       const c = (r.certificados || []).find(function (x) { return x.empresa === e.id; });
@@ -324,7 +321,7 @@ ERP.cadastros = (function () {
   }
   function ligarCert(e) {
     if (!U.el('em-cert-enviar')) return;
-    const chamar = (corpo) => ERP.persistencia.chamarFuncao(funcaoNfse(), corpo);
+    const chamar = chamarNfse;
     U.el('em-cert-enviar').addEventListener('click', function () {
       const arq = (U.el('em-cert-arq').files || [])[0];
       if (!arq) return ERP.app.aviso('Escolha o arquivo .pfx.', 'erro');
@@ -374,16 +371,6 @@ ERP.cadastros = (function () {
       if (serie === '70000') return { erro: ['em-nf-serie', 'A série 70000 é a do Emissor Nacional web — use outra (ex.: 1).'] };
       const ruim = perfis.find(function (p) { return !p.nome || p.ctrib_nac.length !== 6; });
       if (ruim) return { erro: ['em-pf-novo', 'Todo perfil precisa de nome e código de tributação nacional com 6 dígitos.'] };
-    }
-    if (U.el('em-cert-funcao')) {
-      const f = String(U.val('em-cert-funcao') || '').trim();
-      const antes = S.st.parametros.funcao_nfse || '';
-      if (f && f !== 'nfse-nacional') S.st.parametros.funcao_nfse = f;
-      else delete S.st.parametros.funcao_nfse;
-      if ((S.st.parametros.funcao_nfse || '') !== antes && ERP.persistencia && ERP.persistencia.gravarParametros) {
-        if (!S.st.parametros.funcao_nfse) S.st.parametros.funcao_nfse = '';
-        ERP.persistencia.gravarParametros();
-      }
     }
     return { ok: true, nfse: {
       modo: modo, ambiente: U.val('em-nf-amb') || 'restrita',

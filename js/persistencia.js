@@ -429,6 +429,35 @@ ERP.persistencia = (function () {
     }
   }
 
+  /* v252: a emissão de NFS-e nacional roda numa função do VERCEL
+     (/api/nfse-nacional), no mesmo endereço do sistema — a Sefin pede o
+     certificado por renegociação TLS, que as funções do Supabase não
+     fazem. Um nome sem "/" ainda chama função do Supabase. */
+  async function chamarNfse(corpo) {
+    const destino = (ERP.store && ERP.store.st.parametros.funcao_nfse) || '/api/nfse-nacional';
+    if (!/^(\/|https?:)/.test(destino)) return chamarFuncao(destino, corpo);
+    const c = cliente();
+    if (!c) return { erro: 'Sem conexão com o banco — a emissão pelo Emissor Nacional precisa do sistema on-line.' };
+    const { data: { session } } = await c.auth.getSession();
+    if (!session) return { erro: 'Sessão expirada. Entre de novo.' };
+    try {
+      const resp = await fetch(destino, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(corpo || {})
+      });
+      if (resp.status === 404) {
+        return { erro: 'A função de emissão (' + destino + ') não está no ar neste endereço. Ela sobe junto com o ' +
+          'sistema a partir da v252 — confira se a última versão foi publicada no Vercel.', nao_publicada: true };
+      }
+      const r = await resp.json().catch(function () { return {}; });
+      if (resp.ok) return r;
+      return Object.assign({}, r, { erro: r.erro || ('falha ' + resp.status) });
+    } catch (e) {
+      return { erro: 'Não consegui falar com a função de emissão: ' + (e.message || e) };
+    }
+  }
+
   /* Chamados abertos pelo QR das etiquetas. Leitura e fechamento
      exigem o módulo de Ativos — as políticas do banco garantem
      isso; aqui é só o caminho. */
@@ -2110,7 +2139,7 @@ ERP.persistencia = (function () {
            salvarPerfil: salvarPerfil, apagarPerfil: apagarPerfil,
            vincularLogin: vincularLogin,
            statusLogins: statusLogins, vincularPendentes: vincularPendentes,
-           criarLogin: criarLogin, chamarFuncao: chamarFuncao,
+           criarLogin: criarLogin, chamarFuncao: chamarFuncao, chamarNfse: chamarNfse,
            listarChamados: listarChamados, responderChamado: responderChamado,
            falhasGravacao: falhasGravacao, gravarMatriz: gravarMatriz,
            gravarParametros: gravarParametros,
