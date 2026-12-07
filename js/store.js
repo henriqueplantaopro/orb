@@ -19326,7 +19326,9 @@ ERP.store = (function () {
            título como PREVISTO, com o valor novo. */
         if (['previsto'].indexOf(r.status) > -1) {
           const bruto = novoValor;
-          const ret = Math.round((bruto * ((D.centro(d.centro) || {}).retencao_pct || 0) / 100) * 100) / 100;
+          const rc = retencaoDoCadastro(d.centro, bruto);
+          const ret = rc.total;
+          r.retencoes = rc.retencoes; r.retencao_origem = rc.origem;
           r.valor_bruto = bruto;
           r.valor_retido = ret;
           r.valor_liquido = Math.round((bruto - ret) * 100) / 100;
@@ -19379,8 +19381,14 @@ ERP.store = (function () {
        fazia o projeto aparecer com o dobro a receber. */
     if (existe && ['substituido', 'recebido', 'cancelado'].indexOf(existe.status) > -1) return null;
     const cli = D.clienteDoCentro(pv.centro);
-    const ret = (c.retencao_pct || 0) * pv.faturamento / 100;
+    /* v250: a previsão já nasce LÍQUIDA das retenções que o cliente
+       faz. Só o percentual do projeto contava; cliente com IR/CSRF/ISS
+       cadastrados ficava com líquido = bruto, e a conciliação comparava
+       o depósito (líquido) com o bruto. */
+    const rc = retencaoDoCadastro(pv.centro, pv.faturamento);
+    const ret = rc.total;
     const dados = {
+      retencoes: rc.retencoes, retencao_origem: rc.origem,
       /* QUEM VAI EMITIR, decidido já na previsão. O campo existe na
          tabela desde sempre e nunca era preenchido aqui: a previsão
          chegava ao a receber sem emitente, e a emissão caía na
@@ -20058,6 +20066,82 @@ ERP.store = (function () {
      telas perguntam a mesma coisa — o RPS, a revisão e a conferência
      do a receber — e perguntando cada uma do seu jeito elas
      responderiam diferente. */
+  /* v250: a retenção que o cadastro manda, num formato só: primeiro o
+     percentual do PROJETO (é por contrato), depois as alíquotas do
+     cliente (ou os impostos do projeto). Usada pela previsão e para
+     corrigir título que entrou sem retenção. */
+  function retencaoDoCadastro(centro, valor) {
+    const c = D.centro(centro) || {};
+    const v = Number(valor) || 0;
+    if (c.retencao_pct > 0) {
+      const t = Math.round(v * c.retencao_pct) / 100;
+      return { origem: 'projeto', total: t,
+        retencoes: [{ tributo: 'Retenção ' + U.num(c.retencao_pct) + '%', aliquota: c.retencao_pct, valor: t }] };
+    }
+    const itens = retencoesPrevistas(centro, v);
+    return { origem: itens.length ? 'cadastro' : 'manual', retencoes: itens,
+      total: Math.round(itens.reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100 };
+  }
+
+  /* Título que entrou sem retenção (nota cujo XML não destacava nada,
+     previsão criada antes da v250) passa a usar o cadastro. Só antes
+     de qualquer recebimento — depois disso, o que vale é o que caiu. */
+  function aplicarRetencaoDoCadastro(id) {
+    if (!pode('faturar')) return { erro: 'Seu perfil não altera o contas a receber.' };
+    const r = st.receber.find(function (x) { return x.id === id; });
+    if (!r) return { erro: 'Título não encontrado.' };
+    if ((r.valor_recebido || 0) > 0.004 || ['recebido', 'cancelado', 'substituido'].indexOf(r.status) > -1) {
+      return { erro: 'Título com recebimento ou encerrado — a retenção já é a que o banco mostrou.' };
+    }
+    const centroRef = r.grupo_faturamento ? (principalDoGrupo(r.grupo_faturamento) || r.centro) : r.centro;
+    const rc = retencaoDoCadastro(centroRef, r.valor_bruto);
+    const antes = r.valor_retido || 0;
+    if (Math.abs(rc.total - antes) < 0.01) return { erro: 'A retenção deste título já é a do cadastro.' };
+    /* v251: cadastro corrigido para MENOS (ex.: ISS que não era retido)
+       também vale — inclusive para zero. */
+    if (!(rc.total > 0)) rc.origem = 'cadastro';
+    r.retencoes = rc.retencoes; r.retencao_origem = rc.origem;
+    r.valor_retido = rc.total;
+    r.valor_liquido = Math.round((r.valor_bruto - rc.total - (r.glosa_prevista || 0)) * 100) / 100;
+    logar('conta_receber', r.id, 'aplicou retenção do cadastro',
+      (r.numero || '') + ' · retido ' + U.brl(antes) + ' → ' + U.brl(rc.total) + ' · líquido ' + U.brl(r.valor_liquido));
+    return { ok: true, receber: r, retido: rc.total };
+  }
+  /* O que o cadastro reteria, quando é DIFERENTE do que o título tem
+     — para a tela oferecer a correção. null = nada a corrigir.
+     v251: vale também para retenção a MAIS (alíquota corrigida no
+     cliente depois do título lançado), não só para título sem nada. */
+  function retencaoSugerida(r) {
+    if (!r || (r.valor_recebido || 0) > 0.004) return null;
+    if (['recebido', 'cancelado', 'substituido'].indexOf(r.status) > -1) return null;
+    if (['previsao', 'nota', 'fatura'].indexOf(r.origem) < 0) return null;
+    /* retenção digitada à mão é decisão de alguém — não se sugere por cima */
+    if (r.retencao_origem === 'manual' && (r.valor_retido || 0) > 0.004) return null;
+    const centroRef = r.grupo_faturamento ? (principalDoGrupo(r.grupo_faturamento) || r.centro) : r.centro;
+    const t = retencaoDoCadastro(centroRef, r.valor_bruto || 0).total;
+    return Math.abs(t - (r.valor_retido || 0)) >= 0.01 ? t : null;
+  }
+
+  /* Títulos em aberto de um cliente cuja retenção não bate mais com o
+     cadastro — é a lista que a tela oferece recalcular ao salvar. */
+  function titulosComRetencaoDivergente(clienteId) {
+    return st.receber.filter(function (r) {
+      const cc = D.clienteDoCentro(r.grupo_faturamento ? (principalDoGrupo(r.grupo_faturamento) || r.centro) : r.centro);
+      return cc && cc.id === clienteId && retencaoSugerida(r) !== null;
+    }).map(function (r) {
+      return { id: r.id, numero: r.numero, competencia: r.competencia, status: r.status,
+        projeto: (D.centro(r.centro) || {}).curto || '', bruto: r.valor_bruto,
+        retido_atual: r.valor_retido || 0, retido_novo: retencaoSugerida(r) };
+    });
+  }
+  function recalcularRetencoesDoCliente(clienteId) {
+    if (!pode('faturar')) return { erro: 'Seu perfil não altera o contas a receber.' };
+    const lista = titulosComRetencaoDivergente(clienteId);
+    let n = 0;
+    lista.forEach(function (x) { if (aplicarRetencaoDoCadastro(x.id).ok) n++; });
+    return { ok: true, n: n };
+  }
+
   function retencoesPrevistas(centro, valor) {
     const c = D.centro(centro) || {};
     const cli = D.clienteDoCentro(centro) || {};
@@ -20905,12 +20989,34 @@ ERP.store = (function () {
        eles entram na conferência, não só a do centro principal. */
     const centrosDoDoc = (d.rateio_centros && d.rateio_centros.length)
       ? d.rateio_centros.map(function (x) { return x.centro; }) : [d.centro];
-    const pendentes = ['nota', 'fatura'].indexOf(d.origem || 'nota') > -1
+    let pendentes = ['nota', 'fatura'].indexOf(d.origem || 'nota') > -1
       ? st.receber.filter(function (r) {
           return r.origem === 'previsao' && r.status === 'previsto' && !r.conferir &&
             centrosDoDoc.indexOf(r.centro) > -1 && r.competencia === d.competencia;
         })
       : [];
+    /* v250: sem previsão no MESMO projeto, procura no mesmo CLIENTE e
+       competência. Foi o caso do IBD Social: a previsão estava em
+       "IBD SOCIAL - SAMU" e a nota entrou em "SAMU" — projetos
+       diferentes do mesmo cliente — e a previsão ficou somando por fora
+       sem ninguém ser perguntado. Entre várias, sugere a de valor mais
+       próximo; a tela marca "projeto diferente" e deixa trocar. */
+    if (!pendentes.length && ['nota', 'fatura'].indexOf(d.origem || 'nota') > -1 && d.competencia &&
+        !(d.rateio_centros && d.rateio_centros.length > 1)) {
+      const cliNota = clienteDoDocumento(d);
+      if (cliNota) {
+        const doCliente = st.receber.filter(function (r) {
+          if (r.origem !== 'previsao' || r.status !== 'previsto' || r.conferir || r.competencia !== d.competencia) return false;
+          const cp = D.clienteDoCentro(r.centro);
+          return cp && cp.id === cliNota.id;
+        });
+        if (doCliente.length) {
+          const alvoV = Number(d.valor_bruto) || 0;
+          doCliente.sort(function (a, b) { return Math.abs(a.valor_bruto - alvoV) - Math.abs(b.valor_bruto - alvoV); });
+          pendentes = [doCliente[0]];
+        }
+      }
+    }
     const bruto = Math.round((d.valor_bruto || 0) * 100) / 100;
     const retido = Math.round((d.valor_retido || 0) * 100) / 100;
     const glosa = Math.round((d.glosa_prevista || 0) * 100) / 100;
@@ -20954,6 +21060,7 @@ ERP.store = (function () {
     /* Amarra as duas pontas: a previsão sabe qual nota a questiona, e a
        nota sabe o que está esperando conferência. */
     if (pendentes.length) {
+      st._perguntarVinculo = true;
       r.substitui = pendentes.map(function (p) { return p.id; });
       pendentes.forEach(function (p) {
         p.conferir = r.id;
@@ -21124,6 +21231,13 @@ ERP.store = (function () {
      Aqui estão as candidatas: previsões ABERTAS, sem vínculo já
      pendurado, do mesmo projeto (ou dos projetos do grupo, porque a
      nota do grupo cobre todos) e de competências vizinhas. */
+  /* Cliente do documento: pelo CNPJ do tomador; sem ele, o do projeto. */
+  function clienteDoDocumento(d) {
+    const doc = String(d.cliente_documento || d.cliente_doc || '').replace(/\D/g, '');
+    const porDoc = doc ? (D.clientes || []).find(function (c) { return String(c.documento || '').replace(/\D/g, '') === doc; }) : null;
+    return porDoc || (d.centro ? D.clienteDoCentro(d.centro) : null) || null;
+  }
+
   function previsoesParaVincular(notaId, meses) {
     const nota = st.receber.find(function (x) { return x.id === notaId; });
     if (!nota) return { erro: 'Nota não encontrada.' };
@@ -21131,6 +21245,16 @@ ERP.store = (function () {
     const centros = (nota.rateio_centros && nota.rateio_centros.length)
       ? nota.rateio_centros.map(function (x) { return x.centro; })
       : (g ? projetosDoGrupo(g) : [nota.centro]);
+    /* v250: e os outros projetos do MESMO cliente — a previsão pode ter
+       sido lançada num projeto irmão (IBD Social: "SAMU" × "IBD SOCIAL
+       - SAMU"). */
+    const cliN = clienteDoDocumento(nota);
+    if (cliN) {
+      (D.centros || []).forEach(function (c) {
+        const cc = D.clienteDoCentro(c.id);
+        if (cc && cc.id === cliN.id && centros.indexOf(c.id) < 0) centros.push(c.id);
+      });
+    }
     const volta = Math.abs(meses === undefined ? 3 : meses);
     const de = U.compDe(U.addMeses(nota.competencia + '-01', -volta));
     const ate = U.compDe(U.addMeses(nota.competencia + '-01', volta));
@@ -24599,6 +24723,7 @@ ERP.store = (function () {
     chaveDoGrupo, agruparRepasses, agruparPagamentos, nomeDoGrupo, aptasParaSolicitar, prontasParaRemessa, pendentesDeDados, solicitarLote, cancelarSolicitacao,
     marcarEnviados, liquidar, devolverParaRemessa, voltarPagamento, modoEmissaoNfse,
     perfisNfse, perfilNfseDoItem, empresaParaDps, pendenciasNacional, localDaPrestacao, registrarNfseNacional,
+    retencaoDoCadastro, aplicarRetencaoDoCadastro, retencaoSugerida, titulosComRetencaoDivergente, recalcularRetencoesDoCliente,
     proximoSeuNumero, registrarRemessa, cancelarRemessa, remessas,
     remessaPorSequencial, proximoSequencialRemessa, aplicarRetorno, todosPagamentos,
     grupoDe, projetosDoGrupo, baseDoGrupo, valoresPorSetor, ratearNoGrupo, faturarGrupo,

@@ -252,13 +252,40 @@ ERP.receber = (function () {
     });
   }
 
-  function ligarVinculos() {
-    const box = U.el('rc-saida');
+  /* v250: SEMPRE PERGUNTAR. Ao entrar uma nota (importação, RPS,
+     Emissor Nacional, informar à mão) que encontrou previsão do mesmo
+     projeto ou do mesmo cliente, a pergunta abre na hora — antes ela
+     só esperava no painel do contas a receber, e quem não abria o
+     módulo nunca via. */
+  function perguntarVinculos(depois) {
+    const painel = painelVinculos();
+    if (!painel) { if (depois) depois(); return false; }
+    ERP.app.modal({
+      titulo: 'Substituir a previsão pelo valor faturado?',
+      corpo: '<div id="rc-vinc-modal">' + painel + '</div>',
+      fecharTxt: 'Decidir depois',
+      acoes: [],
+      aoAbrir: function () {
+        const atualizar = function () {
+          try { render(); } catch (_e) { /* módulo fechado */ }
+          const resto = painelVinculos();
+          if (!resto || !U.el('rc-vinc-modal')) { ERP.app.fecharModal(); if (depois) depois(); return; }
+          U.el('rc-vinc-modal').innerHTML = resto;
+          ligarVinculos(U.el('rc-vinc-modal'), atualizar);
+        };
+        ligarVinculos(U.el('rc-vinc-modal'), atualizar);
+      }
+    });
+    return true;
+  }
+
+  function ligarVinculos(boxModal, depoisModal) {
+    const box = boxModal || U.el('rc-saida');
     const agir = (attr, fn, msg) => box.querySelectorAll('[' + attr + ']').forEach(function (b) {
       b.addEventListener('click', function () {
         const r = fn(this.getAttribute(attr));
         if (ERP.app.erroDoRetorno(r)) return;
-        render();
+        if (depoisModal) depoisModal(); else render();
         ERP.app.atualizarContadores();
         ERP.app.aviso(msg, 'ok');
       });
@@ -373,13 +400,26 @@ ERP.receber = (function () {
             (r.competencia_presumida ? '<div class="sub">presumida</div>' : '') + '</td>' +
           '<td class="num">' + U.brl(r.valor_bruto) + '</td>' +
           '<td class="num">' + U.brl(r.valor_retido) +
-            '<div class="sub">' + (r.retencao_origem === 'cadastro' ? 'do cadastro' : 'da nota') + '</div></td>' +
+            '<div class="sub">' + ({ cadastro: 'do cadastro', projeto: 'do projeto' }[r.retencao_origem] || 'da nota') + '</div>' +
+            /* v250: cliente com retenção cadastrada e título sem retenção —
+               a conciliação procurava o bruto e o banco paga o líquido. */
+            (function () {
+              const sug = S.pode('faturar') ? S.retencaoSugerida(r) : null;
+              return sug !== null ? '<button class="btn-sm" data-ret-cad="' + r.id + '" title="o cadastro do cliente manda reter ' +
+                U.brl(sug) + ' — recalcula o líquido">' + (r.valor_retido > 0.004 ? 'Recalcular: ' : 'Reter ') + U.brl(sug) + '</button>' : '';
+            })() + '</td>' +
           '<td class="rc-sit">' + rotulo(r) +
             (r.observacao ? '<div class="sub" title="' + U.esc(r.observacao) + '">' + U.esc(r.observacao) + '</div>' : '') + '</td>' +
           '<td class="acoes">' + (r.status === 'faturado' && S.pode('pagar')
             ? '<button class="btn-sm btn-pagar" data-baixar="' + r.id + '">Baixar</button>' : '') +
             (r.status !== 'recebido' && r.status !== 'cancelado' && r.status !== 'substituido' && S.pode('faturar')
               ? '<button class="btn-sm" data-editar-rec="' + r.id + '">Editar</button>' : '') +
+            /* v250: nota sem previsão amarrada pode escolher qual previsão
+               ela substitui — inclusive de outro projeto do cliente. */
+            (['nota', 'fatura'].indexOf(r.origem) > -1 && r.status === 'faturado' && (r.valor_recebido || 0) <= 0.004 &&
+              S.pode('faturar') && !S.contasReceber().some(function (x) { return x.conferir === r.id; }) &&
+              ((S.previsoesParaVincular(r.id).previsoes || []).length > 0)
+              ? '<button class="btn-sm" data-vinc-troca="' + r.id + '" title="escolher a previsão que esta nota substitui">Vincular previsão</button>' : '') +
             /* Cancelar NF/fatura emitida errada: não existia, e o único
                jeito era mudar a competência — a previsão substituída
                ficava presa e o mês continuava bloqueado pra nova
@@ -399,6 +439,14 @@ ERP.receber = (function () {
         '</tr>';
       }).join('') + '</tbody></table>';
 
+    U.el('rc-saida').querySelectorAll('[data-ret-cad]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const r2 = S.aplicarRetencaoDoCadastro(this.dataset.retCad);
+        if (ERP.app.erroDoRetorno(r2)) return;
+        render();
+        ERP.app.aviso('Retenção recalculada pelo cadastro: líquido agora ' + U.brl(r2.receber.valor_liquido) + '.', 'ok');
+      });
+    });
     U.el('rc-saida').querySelectorAll('[data-cancelar-rec]').forEach(function (b) {
       b.addEventListener('click', function () { cancelarDocumento(this.dataset.cancelarRec, render); });
     });
@@ -482,5 +530,6 @@ ERP.receber = (function () {
     render();
   }
 
-  return { montar: montar, render: render, abrirAba: abrirAba, cancelarDocumento: cancelarDocumento };
+  return { montar: montar, render: render, abrirAba: abrirAba, cancelarDocumento: cancelarDocumento,
+    perguntarVinculos: perguntarVinculos };
 })();
