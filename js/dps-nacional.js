@@ -99,6 +99,10 @@
     if (!so(d.serie) || so(d.serie).length > 5) e.push('Série da DPS inválida.');
     if (!(Number(d.numero) > 0) || so(d.numero).length > 15) e.push('Número da DPS inválido.');
     if (so(p.ctrib_nac).length !== 6) e.push('Código de tributação nacional (6 dígitos) não configurado no perfil.');
+    if ((/^99/.test(so(p.ctrib_nac)) || String(p.trib_issqn) === '4') &&
+        (it.retencoes || []).some(function (r) { return /ISS/i.test(r.tributo || '') && Number(r.valor) > 0; })) {
+      e.push('Serviço sem incidência de ISS (código 99 ou "não incidência") com ISS retido — tire a retenção de ISS do cliente/projeto ou troque o perfil.');
+    }
     if (!p.cst_piscofins) e.push('CST de PIS/COFINS não configurado no perfil.');
     if (!so(p.ind_op)) e.push('Indicador de operação (cIndOp) do IBS/CBS não configurado no perfil.');
     if (!so(p.cst_ibscbs) || !so(p.class_trib)) e.push('CST e classificação tributária do IBS/CBS não configurados no perfil.');
@@ -168,6 +172,9 @@
     const lei = d.leiaute || (d.empresa && d.empresa.leiaute) || 'auto';
     const nt009 = lei !== 'auto' ? lei === 'nt009' : d.ambiente !== 'producao';
     const desc = tag('xDescServ', limpo(descricaoComTexto(it.discriminacao, p), 2000));
+    /* Código 99.xx.xx = serviço sem incidência de ISSQN e ICMS: tributação
+       do ISS obrigatoriamente 4 (Sefin E0532), e não existe ISS a reter. */
+    const semIss = /^99/.test(so(p.ctrib_nac)) || String(p.trib_issqn) === '4';
     const grpCst = tag('CST', so(p.cst_ibscbs).padStart(3, '0')) + tag('cClassTrib', so(p.class_trib).padStart(6, '0'));
     const inf = '<infDPS Id="' + id + '">' +
       tag('tpAmb', d.ambiente === 'producao' ? '1' : '2') +
@@ -183,7 +190,7 @@
         '<cServ>' + tag('cTribNac', so(p.ctrib_nac)) + tag('cTribMun', so(p.ctrib_mun) ? String(p.ctrib_mun).trim() : '') +
         (nt009 ? tag('cNBS', so(p.nbs)) + desc : desc + tag('cNBS', so(p.nbs))) + '</cServ></serv>' +
       '<valores><vServPrest>' + tag('vServ', dec(vServ)) + '</vServPrest>' +
-        '<trib><tribMun>' + tag('tribISSQN', String(p.trib_issqn || '1')) + tag('tpRetISSQN', ret.issRetido ? '2' : '1') + '</tribMun>' +
+        '<trib><tribMun>' + tag('tribISSQN', semIss ? '4' : String(p.trib_issqn || '1')) + tag('tpRetISSQN', ret.issRetido && !semIss ? '2' : '1') + '</tribMun>' +
         tribFed + totTrib + '</trib></valores>' +
       '<IBSCBS>' + (nt009 ? '' : tag('finNFSe', '0')) + tag('indFinal', '0') + tag('cIndOp', so(p.ind_op)) + (nt009 ? '' : tag('indDest', '0')) +
         '<valores><trib>' + (nt009 ? grpCst : '<gIBSCBS>' + grpCst + '</gIBSCBS>') + '</trib></valores></IBSCBS>' +

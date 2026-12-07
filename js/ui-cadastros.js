@@ -450,8 +450,12 @@ ERP.cadastros = (function () {
     const prox = (U.val('em-nf-prox') || '').replace(/\D/g, '');
     const serie = (U.val('em-nf-serie') || '').replace(/\D/g, '');
     const perfis = perfisEdit.map(function (p, k) {
+      const cod = String(p.ctrib_nac || '').replace(/\D/g, '');
+      /* v258: código 99.xx.xx é "sem incidência de ISSQN e ICMS" — a Sefin
+         recusa (E0532) se a tributação do ISS não for 4. */
       return Object.assign({}, p, { id: p.id || S.proximoId('pf'),
-        ctrib_nac: String(p.ctrib_nac || '').replace(/\D/g, ''), nbs: String(p.nbs || '').replace(/\D/g, '') });
+        ctrib_nac: cod, nbs: String(p.nbs || '').replace(/\D/g, ''),
+        trib_issqn: /^99/.test(cod) ? '4' : (p.trib_issqn || '1') });
     });
     if (modo === 'nacional' || modo === 'portal_manual') {
       if (modo === 'nacional' && serie === '70000') return { erro: ['em-nf-serie', 'A série 70000 é a do Emissor Nacional web — use outra (ex.: 1).'] };
