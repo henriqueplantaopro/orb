@@ -12193,7 +12193,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v150 — e a contagem "A enviar" fica no topo, com os outros filtros',
     /data-es-enviar/.test(fatT) && /A enviar<b>/.test(fatT), '');
   verificar('v150 — o filtro chega na consulta, e nao so no estado da tela',
-    /S\.esteiraFaturamento\(\{ falta_enviar: true/.test(fatT), '');
+    /S\.esteiraFaturamento\(\{ falta_enviar: (true|fEst\.falta_enviar)/.test(fatT), '');
   /* O codigo interno da previsao ("PREV-037-202610") nao identifica
      nada para quem decide o vinculo. */
   verificar('v150 — o vinculo mostra os dois lados por projeto e competencia',

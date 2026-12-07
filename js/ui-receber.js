@@ -414,6 +414,11 @@ ERP.receber = (function () {
             ? '<button class="btn-sm btn-pagar" data-baixar="' + r.id + '">Baixar</button>' : '') +
             (r.status !== 'recebido' && r.status !== 'cancelado' && r.status !== 'substituido' && S.pode('faturar')
               ? '<button class="btn-sm" data-editar-rec="' + r.id + '">Editar</button>' : '') +
+            /* v264: ver a nota — o arquivo anexado ou, sem ele (nota
+               importada do TXT/XML da prefeitura), o espelho. */
+            (ERP.espelhoNfse && ERP.espelhoNfse.temNota(r)
+              ? '<button class="btn-sm" data-rc-nf="' + r.id + '" title="' + (r.arquivo && r.arquivo.path ? 'abrir a NF anexada'
+                : 'espelho da NF montado com os dados importados') + '">Ver NF</button>' : '') +
             /* v250: nota sem previsão amarrada pode escolher qual previsão
                ela substitui — inclusive de outro projeto do cliente. */
             (['nota', 'fatura'].indexOf(r.origem) > -1 && r.status === 'faturado' && (r.valor_recebido || 0) <= 0.004 &&
@@ -473,6 +478,9 @@ ERP.receber = (function () {
     });
     U.el('rc-saida').querySelectorAll('[data-baixar]').forEach(function (b) {
       b.addEventListener('click', function () { ERP.faturamento.baixar(this.dataset.baixar, render); });
+    });
+    U.el('rc-saida').querySelectorAll('[data-rc-nf]').forEach(function (b) {
+      b.addEventListener('click', function () { ERP.espelhoNfse.abrir(this.dataset.rcNf); });
     });
     U.el('rc-saida').querySelectorAll('[data-editar-rec]').forEach(function (b) {
       b.addEventListener('click', function () { abrirEditar(this.dataset.editarRec); });
