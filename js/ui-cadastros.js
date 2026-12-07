@@ -400,7 +400,6 @@ ERP.cadastros = (function () {
     const r = { meu: (e && e.rps) || {}, base: (D.empresa && D.empresa.rps) || {} };
     ERP.app.modal({
       titulo: e ? 'Empresa · ' + (e.apelido || e.nome) : 'Nova empresa',
-      largo: true,
       corpo:
         '<div class="row2">' +
           '<div><label for="em-apelido">Apelido <span class="sub">(como aparece nas telas)</span>' +
