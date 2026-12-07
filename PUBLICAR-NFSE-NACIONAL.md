@@ -4,7 +4,8 @@ Depois destes passos, a nota da Novaped sai de dentro do ERP
 (Faturamento › RPS › **Emitir no Emissor Nacional**). O contas a
 receber nasce na hora, já com o número e a chave da nota.
 
-O certificado A1 fica guardado no servidor do Supabase, cifrado. O
+O certificado A1 fica guardado no banco, cifrado; quem o usa é a função
+do sistema no Vercel. O
 navegador nunca recebe o certificado, e nem o administrador consegue
 baixá-lo de volta pelo sistema.
 
@@ -14,22 +15,34 @@ Cole o arquivo `supabase/79-ATUALIZAR-v248.sql` no **SQL Editor** do
 Supabase do sistema real e rode. A última linha precisa dizer
 `ok — emissão pelo Emissor Nacional pronta no banco`.
 
-## 2. Publicar a função (uma vez)
+## 2. Chaves da função no Vercel (uma vez, ANTES de subir a v252)
 
-No painel do Supabase: **Edge Functions** › **Deploy a new function**.
+A emissão roda numa função do próprio sistema no Vercel
+(`/api/nfse-nacional`), que sobe junto com cada versão. A Sefin pede
+o certificado de um jeito (renegociação TLS) que as funções do Supabase
+não conseguem atender — por isso ela saiu do Supabase.
 
-- Nome: **`nfse-nacional`**
-- Cole o conteúdo de `supabase/funcoes/nfse-nacional/index.ts`
-- Clique em **Deploy**
+A função precisa de três chaves, que ficam só no servidor do Vercel:
 
-Não precisa configurar nenhuma chave: a função usa as que o Supabase
-já tem.
+1. No Supabase: **Project Settings › API**. Deixe essa tela aberta.
+2. No Vercel: projeto **orb-sistema** › **Settings** › **Environment
+   Variables**. Crie as três (marque Production, Preview e Development):
 
-Depois do deploy, confira na lista de funções a coluna **URL**. O
-trecho depois de `/functions/v1/` tem de ser `nfse-nacional`. Às vezes
-o painel publica com um nome automático, como aconteceu com a
-`criar-login`. Se isso acontecer, copie esse trecho e cole em
-Cadastros › Empresas › Novaped › **Endereço da função no Supabase**.
+| Nome (Key) | Valor (Value) — copie do Supabase |
+|---|---|
+| `SUPABASE_URL` | Project URL (https://jsdyowuqehryfwqyklax.supabase.co) |
+| `SUPABASE_ANON_KEY` | a chave **anon / public** |
+| `SUPABASE_SERVICE_ROLE_KEY` | a chave **service_role** (clique em Reveal) |
+
+3. Salve. Depois disso, suba a v252 normalmente — o Vercel publica a
+   função com as chaves.
+
+A `service_role` vai SÓ no Vercel: não entra no repositório, no
+`config.js` nem no navegador.
+
+Se você publicou a função `nfse-nacional` no Supabase (v248), pode
+apagá-la: Edge Functions › nfse-nacional › ⋯ › Delete. Ela não é mais
+usada.
 
 ## 3. Certificado da Novaped em arquivo .pfx
 
@@ -93,8 +106,10 @@ troque o **Ambiente** da Novaped para **Produção**.
 
 ## Se der erro
 
-- **"Não encontrei a função"**: refaça o passo 2 e confira o
-  endereço.
+- **"faltam variáveis de ambiente no Vercel"**: refaça o passo 2 e,
+  no Vercel, Deployments › ⋯ › Redeploy.
+- **"A função de emissão não está no ar"**: a v252 ainda não foi
+  publicada no Vercel.
 - **"Testar conexão" falha**: mande a tela. A linha "via …" diz por
   qual caminho a conexão foi tentada, e é com ela que se ajusta a
   função.

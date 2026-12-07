@@ -1,0 +1,8 @@
+{
+  "name": "orb-erp",
+  "private": true,
+  "description": "ORB — o site é estático; só a função api/nfse-nacional.js usa estas dependências.",
+  "dependencies": {
+    "node-forge": "1.3.1"
+  }
+}

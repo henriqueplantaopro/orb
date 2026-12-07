@@ -1009,19 +1009,19 @@ ERP.faturamento = (function () {
   }
 
   async function processarEmissaoNacional(itens, progresso) {
-    const P = ERP.persistencia, nomeF = S.st.parametros.funcao_nfse || (ERP.config && ERP.config.funcaoNfse) || 'nfse-nacional';
+    const P = ERP.persistencia;
     const res = [];
     for (let k = 0; k < itens.length; k++) {
       const i = itens[k];
       const empId = S.empresaEmissora(i.centro, i.competencia);
       const e = S.empresaParaDps(empId);
       progresso('Emitindo ' + (k + 1) + ' de ' + itens.length + ' — ' + U.esc(i.tomador_nome) + '…');
-      const reserva = await P.chamarFuncao(nomeF, { acao: 'reservar', empresa: empId, ambiente: e.ambiente, serie: e.serie, minimo: e.prox });
+      const reserva = await P.chamarNfse({ acao: 'reservar', empresa: empId, ambiente: e.ambiente, serie: e.serie, minimo: e.prox });
       if (reserva.erro) { res.push({ item: i, erro: reserva.erro }); if (reserva.nao_publicada) break; continue; }
       const dps = ERP.dpsNacional.montar({ empresa: e, perfil: S.perfilNfseDoItem(i), ambiente: e.ambiente, serie: e.serie,
         numero: reserva.numero, item: Object.assign({}, i, { local_prestacao: S.localDaPrestacao(i) }) });
       if (dps.erros) { res.push({ item: i, erro: dps.erros.join(' · ') }); continue; }
-      const r = await P.chamarFuncao(nomeF, { acao: 'emitir', empresa: empId, ambiente: e.ambiente, dps_xml: dps.xml, referencia: refRps(i) + '|' + i.competencia });
+      const r = await P.chamarNfse({ acao: 'emitir', empresa: empId, ambiente: e.ambiente, dps_xml: dps.xml, referencia: refRps(i) + '|' + i.competencia });
       if (!r.ok) {
         res.push({ item: i, erro: r.erro || (r.erros || []).map(function (x) { return x.codigo + ' — ' + x.descricao + (x.complemento ? ' (' + x.complemento + ')' : ''); }).join(' · ') || ('Sefin respondeu ' + r.status), dps: dps.id });
         continue;
