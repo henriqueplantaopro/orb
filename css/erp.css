@@ -1390,3 +1390,15 @@ tr.cn-separa td{background:transparent;padding-top:12px;font-size:12px;}
 
 /* v266: competência do título na conciliação */
 .cn-comp{font-size:11.5px;color:var(--ink2);margin-bottom:2px;}
+
+/* v268: produtividade — totais do topo e confirmado x aguardando */
+.pr-totais { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.pr-totais > div { background: var(--surface, #fff); border: 1px solid var(--line, #e3e6ea); border-radius: 8px; padding: 8px 12px; }
+.pr-totais span { display: block; font-size: 12px; color: var(--muted, #667085); }
+.pr-totais b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.pr-totais em { display: block; font-style: normal; font-size: 12px; color: var(--red, #b42318); }
+@media (max-width: 700px) { .pr-totais { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+table.pr-lotes tr.pr-conf > td { background: var(--green-bg); }
+table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
+.btn-sm.btn-conf { background: var(--green-bg); border-color: #c3d5ca; color: var(--green); }
+.btn-sm.btn-naoconf { background: var(--amber-bg); border-color: #e3d7b8; color: var(--amber); }

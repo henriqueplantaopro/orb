@@ -1897,9 +1897,15 @@ ERP.cadastros = (function () {
         const nome = U.val('cd-nome');
         if (!nome) return ERP.app.aviso('Informe o nome.', 'erro');
         const doc = U.val('cd-doc').replace(/\D/g, '');
+        /* v268: médico e fornecedor com o mesmo documento é permitido
+           (a mesma pessoa nos dois papéis). Repetido só no mesmo papel. */
+        const papel = function (t) { return (t || 'medico') === 'medico' ? 'medico' : 'outro'; };
+        const tipoNovo = U.val('cd-tipo') || (c && c.tipo);
         const outro = D.credores.find(function (x) {
-          return x !== c && doc && String(x.documento || '').replace(/\D/g, '') === doc; });
-        if (outro) return ERP.app.aviso('Já existe cadastro com este documento: ' + outro.nome, 'erro');
+          return x !== c && doc && papel(x.tipo) === papel(tipoNovo) &&
+            String(x.documento || '').replace(/\D/g, '') === doc; });
+        if (outro) return ERP.app.aviso('Já existe cadastro de ' + (papel(tipoNovo) === 'medico' ? 'médico' : 'fornecedor') +
+          ' com este documento: ' + outro.nome, 'erro');
         const dados = {
           nome: nome, razao_social: U.val('cd-razao'), documento: doc,
           tipo: U.val('cd-tipo'), crm: U.val('cd-crm'),

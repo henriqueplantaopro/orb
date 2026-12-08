@@ -281,7 +281,12 @@ ERP.conciliacao = (function () {
           '<span class="v">' + (d.diferenca > 0
             ? '<button class="btn-sm btn-aprovar" data-cf-juros="' + d.linha.id + '" data-dif="' + d.diferenca +
               '" data-pago="' + d.pago + '">Lançar como juros/multa</button>'
-            : '<span class="sub">extrato menor: estorne e baixe pelo valor certo</span>') + '</span></div>';
+            : '<button class="btn-sm btn-aprovar" data-cf-acerto="' + d.linha.id + '|quitacao|' + d.diferenca + '">' +
+              'Confirmar diferença e quitar</button>') +
+            /* v268: nos dois sentidos, dá para o título passar a valer o
+               que saiu do banco. */
+            '<button class="btn-sm" data-cf-acerto="' + d.linha.id + '|valor|' + d.diferenca + '">' +
+              'Atualizar valor do título</button>' + '</span></div>';
       }).join('') +
       '</div>';
   }
@@ -494,7 +499,16 @@ ERP.conciliacao = (function () {
           '<td class="num sub">—</td>'
         : ladoSistema(i.alvo, vExtrato) + difCelula(vExtrato, i.alvo)) +
       '<td class="sub">' + U.esc((i.porAplicacao ? 'histórico do banco' : i.porRegra ? 'regra: ' + i.regra.chave : i.alvo.motivo || '').slice(0, 50)) + '</td>' +
-      '<td class="acoes"><button class="btn-sm" data-cn-buscar="' + l.id + '">Trocar</button></td></tr>';
+      '<td class="acoes"><button class="btn-sm" data-cn-buscar="' + l.id + '">Trocar</button>' + botaoLancarNovo(l) + '</td></tr>';
+  }
+  /* v268: o vínculo que o sistema sugeriu pode não ter título nenhum
+     de verdade por trás (coincidência de valor, regra velha). Dá para
+     lançar a linha do zero, classificando — sem precisar ignorar e
+     reabrir. */
+  function botaoLancarNovo(l) {
+    return l.saida > 0
+      ? '<button class="btn-sm" data-cn-lanc="' + l.id + '" title="Não há título para esta saída: lançar novo, classificando">Lançar novo</button>'
+      : '<button class="btn-sm" data-cn-rec="' + l.id + '" title="Não há título para esta entrada: lançar como receita">Lançar como receita</button>';
   }
   function telaConcretos(itensTodos) {
     const itens = porDirecao(itensTodos);
@@ -582,7 +596,7 @@ ERP.conciliacao = (function () {
       '<td class="sub' + (c.parcial === 'acima' || i.foraPadrao ? ' erro' : '') + '">' + U.esc((c.motivo || '').slice(0, 90)) +
         (i.foraPadrao ? '<div><b>fora do padrão de ' + i.foraPadrao + ' deste fechamento</b></div>' : '') + '</td>' +
       '<td class="acoes"><button class="btn-sm btn-aprovar" data-cn-ver="' + i.linha.id + '">' +
-        (abertaLinha === i.linha.id ? 'Fechar' : 'Escolher') + '</button></td></tr>' +
+        (abertaLinha === i.linha.id ? 'Fechar' : 'Escolher') + '</button>' + botaoLancarNovo(i.linha) + '</td></tr>' +
       (abertaLinha === i.linha.id ? painel(i.linha, i.cands) : '');
   }
   function telaPossiveis(itensTodos) {
@@ -931,7 +945,12 @@ ERP.conciliacao = (function () {
             '<th class="num">Total</th></tr></thead><tbody>' +
           grupos.map(function (f) {
             const aberto = prodAbertos.has(f.chave);
-            return '<tr data-prod-toggle="' + U.esc(f.chave) + '" style="cursor:pointer">' +
+            /* v268: confirmado em verde claro, aguardando em amarelo claro */
+            const lt = f.lote_id ? S.st.lotesProdutividade.find(function (x) { return x.id === f.lote_id; }) : null;
+            const cf = lt ? S.confirmacaoDoLote(lt) : null;
+            return '<tr data-prod-toggle="' + U.esc(f.chave) + '" style="cursor:pointer' +
+              (cf ? ';background:var(' + (cf.confirmado ? '--green-bg' : '--amber-bg') + ')' : '') + '"' +
+              (cf ? ' title="' + (cf.confirmado ? (cf.auto ? 'confirmado pela conciliação' : 'confirmado') : 'aguardando confirmação') + '"' : '') + '>' +
                 '<td><input type="checkbox" style="width:auto" data-prod-marca="' + U.esc(f.chave) + '"' +
                   (prodMarcadas.has(f.chave) ? ' checked' : '') + '></td>' +
                 '<td class="desc"><b>' + (aberto ? '▾ ' : '▸ ') + U.esc(f.titulo) + '</b>' +
@@ -2219,6 +2238,29 @@ ERP.conciliacao = (function () {
         if (ERP.app.erroDoRetorno(r)) return;
         aba = 'sem'; render();
         ERP.app.aviso('Linha liberada — agora vincule-a ao título certo (Buscar título).', 'ok');
+      });
+    });
+    box.querySelectorAll('[data-cf-acerto]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const x = this.dataset.cfAcerto.split('|');
+        const id = x[0], modo = x[1], dif = Number(x[2]);
+        ERP.app.modal({
+          titulo: modo === 'quitacao' ? 'Confirmar a diferença e quitar' : 'Atualizar o valor do título',
+          corpo: '<p>' + (modo === 'quitacao'
+              ? 'Saiu do banco ' + U.brl(-dif) + ' a menos que o título. O pagamento fica com o valor do extrato e ' +
+                'a diferença entra como <b>desconto</b> — o título fica quitado.'
+              : 'O título passa a valer o que saiu do banco (' + (dif > 0 ? 'mais ' : 'menos ') + U.brl(Math.abs(dif)) +
+                '), e o pagamento acompanha.') + '</p>' +
+            '<label for="cf-motivo">Motivo</label><input id="cf-motivo" value="' +
+              (Math.abs(dif) < 1 ? 'Diferença de centavos no PIX' : '') + '">',
+          acoes: [{ txt: 'Confirmar', cls: 'btn-aprovar', fn: function () {
+            const r = S.acertarDiferencaConciliacao(id, modo, U.val('cf-motivo'));
+            if (ERP.app.erroDoRetorno(r)) return;
+            ERP.app.fecharModal();
+            render();
+            ERP.app.aviso(modo === 'quitacao' ? 'Diferença confirmada — título quitado.' : 'Valor do título atualizado.', 'ok');
+          } }]
+        });
       });
     });
     box.querySelectorAll('[data-cf-juros]').forEach(function (b) {

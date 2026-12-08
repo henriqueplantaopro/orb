@@ -133,7 +133,8 @@ const permitido = {
   },
   'ui-produtividade.js': {
     lancar: 'A tela pede o módulo Produtividade PRIMEIRO e aceita quem lança como alternativa.',
-    financeiro: 'Não esconde botão de ninguém: o recado do detalhe vazio pergunta se quem olha VÊ o Financeiro (onde os títulos moram) para dizer qual das duas causas vale — títulos que não chegaram ao banco, ou só falta de acesso. Sem a pergunta, o recado listava as duas e deixava o diagnóstico para quem lê.'
+    financeiro: 'Não esconde botão de ninguém: o recado do detalhe vazio pergunta se quem olha VÊ o Financeiro (onde os títulos moram) para dizer qual das duas causas vale — títulos que não chegaram ao banco, ou só falta de acesso. Sem a pergunta, o recado listava as duas e deixava o diagnóstico para quem lê.',
+    pagar: 'v268: "Quitar saldo" é quitação sem caixa (retenção na NF, centavos, acordo) — decisão financeira; a produtividade vê o pendente e pede a quem paga. O store exige o mesmo pagar.'
   }
 };
 

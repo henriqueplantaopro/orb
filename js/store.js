@@ -3864,7 +3864,7 @@ ERP.store = (function () {
     }
     /* Confirmado o fechamento inteiro, ou SÓ ESTE MÉDICO (v177): a
        gestão pode liberar um médico sem confirmar os outros. */
-    if (!lote.confirmado_em && !par.confirmado_em) {
+    if (!lote.confirmado_em && !par.confirmado_em && !confirmacaoDoLote(lote).confirmado) {
       return { tipo: 'nao_confirmado', curto: 'aguardando confirmação da produtividade',
         texto: 'O fechamento de produtividade de ' + U.fComp(lote.competencia) +
           ' ainda não foi confirmado pela gestão. Enquanto não confirmarem, o valor não vai para pagamento.' };
@@ -4461,6 +4461,7 @@ ERP.store = (function () {
       vista_total: d.vista_total > 0 ? Math.round(d.vista_total * 100) / 100 : undefined,
       desconto_total: d.desconto_total > 0 ? Math.round(d.desconto_total * 100) / 100 : undefined,
       vista_identificada: Array.isArray(d.vista_identificada) && d.vista_identificada.length ? d.vista_identificada : undefined,
+      vista_quitados: Array.isArray(d.vista_quitados) && d.vista_quitados.length ? d.vista_quitados : undefined,
       criado_por: usuario().nome, criado_por_id: (usuario() || {}).id || null,
       criado_em: new Date(), cancelado: false
     };
@@ -9901,17 +9902,13 @@ ERP.store = (function () {
     if (d.id && !c) return { erro: 'Cadastro não encontrado.' };
     if (c && c.tipo !== 'medico') return { erro: 'Este cadastro não é de médico: use Cadastros › Fornecedores.' };
     if (doc) {
+      /* v268: médico e fornecedor podem ter o mesmo CPF/CNPJ — a mesma
+         pessoa recebe plantão (médico) e vende (fornecedor), em
+         cadastros separados. Repetido só entre médicos. */
       const outro = D.credores.find(function (x) {
-        return x.id !== (c && c.id) && String(x.documento || '').replace(/\D/g, '') === doc;
+        return x.id !== (c && c.id) && (x.tipo || 'medico') === 'medico' &&
+          String(x.documento || '').replace(/\D/g, '') === doc;
       });
-      if (outro && outro.tipo !== 'medico') {
-        /* v267: o CNPJ da empresa do médico já existia como fornecedor —
-           a busca do pagamento antecipado só mostra médicos, e o
-           "busque por ele" mandava procurar o que não aparece. */
-        return { erro: 'Este CPF/CNPJ já está cadastrado como ' + (outro.tipo || 'fornecedor') + ': ' + outro.nome +
-          '. Peça a quem cuida dos Cadastros (Cadastros › Fornecedores) para mudar o tipo dele para médico — ' +
-          'aí ele aparece na busca.', credor_existente: outro.id };
-      }
       if (outro) return { erro: 'Este CPF/CNPJ já está cadastrado para ' + outro.nome + (outro.ativo === false ? ' (inativo — reative em Cadastros › Médicos)' : '') + ' — busque por ele.', credor_existente: outro.id };
     }
     const novo = !c;
@@ -10498,12 +10495,105 @@ ERP.store = (function () {
   }
 
   /* Situação do fechamento para a lista de lançamentos. */
+  /* ── CONCILIADO É CONFIRMADO (v268) ─────────────────────
+     Produtividade que já teve médico pago pelo extrato está, na
+     prática, confirmada: o dinheiro saiu. A confirmação "de papel" da
+     diretoria pode não ter vindo — e a tela mostrava "aguardando
+     confirmação" num fechamento já pago. Derivado, não gravado: a
+     confirmação de verdade continua sendo da diretoria, e desfazê-la
+     não apaga o que o extrato mostra. */
+  function parcelasDoLoteVivas(l) {
+    const ids = l.titulo_ids || [];
+    return st.parcelas.filter(function (p) { return ids.indexOf(p.titulo_id) > -1 && p.status !== 'cancelado'; });
+  }
+  function pagoEmCaixa(pid) {
+    return pagamentosDe(pid).filter(function (pg) { return (pg.valor || 0) > 0.004; });
+  }
+  function confirmacaoDoLote(l) {
+    if (!l || l.cancelado) return { confirmado: false };
+    if (l.confirmado_em) return { confirmado: true, em: l.confirmado_em, por: l.confirmado_por || '', auto: false };
+    let primeira = null;
+    parcelasDoLoteVivas(l).forEach(function (p) {
+      pagoEmCaixa(p.id).forEach(function (pg) { if (!primeira || pg.data < primeira) primeira = pg.data; });
+    });
+    return primeira ? { confirmado: true, em: primeira, por: 'conciliação do extrato', auto: true } : { confirmado: false };
+  }
+
+  /* ── MÉDICO QUE RECEBEU TUDO ANTES (v268) ────────────────
+     Quem recebeu toda a produtividade à vista não gerava título e
+     sumia do fechamento: não aparecia na lista, no total nem no
+     relatório. Vem de dois lugares: o que a importação registrou
+     (`vista_quitados`) e, para os fechamentos de antes, o pagamento à
+     vista identificado no sistema de quem não tem título no lote. */
+  function quitadosAVistaDoLote(l) {
+    if (!l) return [];
+    const norm = function (x) { return String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim(); };
+    const comTitulo = {};
+    (l.titulo_ids || []).forEach(function (tid) {
+      const t = st.titulos.find(function (x) { return x.id === tid; });
+      const c = t && D.credor(t.credor);
+      if (c) comTitulo[norm(c.nome)] = true;
+    });
+    const out = [], vistos = {};
+    (l.vista_quitados || []).forEach(function (q) {
+      const k = norm(q.medico);
+      if (vistos[k] || comTitulo[k]) return;
+      vistos[k] = true;
+      out.push({ medico: q.medico, credor: q.credor || null, valor: Math.round((q.valor || 0) * 100) / 100,
+        pago: Math.round((q.vista || q.valor || 0) * 100) / 100 });
+    });
+    (l.vista_identificada || []).forEach(function (v) {
+      const k = norm(v.medico);
+      if (vistos[k] || comTitulo[k]) return;
+      vistos[k] = true;
+      const pago = Math.round((v.pagamentos || []).reduce(function (a, x) { return a + (x.valor || 0); }, 0) * 100) / 100;
+      const tit = (v.pagamentos || [])[0] && st.titulos.find(function (x) { return x.id === v.pagamentos[0].titulo_id; });
+      out.push({ medico: v.medico, credor: tit ? tit.credor : null, valor: Math.round((v.valor_planilha || pago) * 100) / 100, pago: pago });
+    });
+    return out;
+  }
+
+  /* Os números do fechamento que a tela de lançamentos mostra. */
+  function resumoDoLote(l) {
+    const ps = parcelasDoLoteVivas(l);
+    const q = quitadosAVistaDoLote(l);
+    let pagoTit = 0, saldo = 0, bloqueado = 0, pagos = 0, parciais = 0;
+    ps.forEach(function (p) {
+      const sd = Math.max(0, saldoDe(p));
+      pagoTit += (p.valor - sd);
+      saldo += sd;
+      if (sd > 0.004) {
+        const tr = travaDaProdutividade(p);
+        if (tr && tr.tipo === 'bloqueado') bloqueado += sd;
+        if (pagoEmCaixa(p.id).length) parciais++;
+      } else pagos++;
+    });
+    const vistaTotal = l.vista_total > 0 ? l.vista_total : q.reduce(function (a, x) { return a + x.pago; }, 0);
+    const r2 = function (v) { return Math.round(v * 100) / 100; };
+    return {
+      produtividade: r2(custoDoLote(l) + (l.valor_produtividade > 0 ? 0 : q.reduce(function (a, x) { return a + x.valor; }, 0))),
+      pago: r2(pagoTit + vistaTotal),
+      a_pagar: r2(saldo),
+      liberado: r2(saldo - bloqueado),
+      bloqueado: r2(bloqueado),
+      retido: r2(l.desconto_total || 0),
+      medicos: ps.length + q.length, titulos: ps.length, quitados: q,
+      pagos: pagos + q.length, parciais: parciais
+    };
+  }
+
   function situacaoLoteProdutividade(l) {
     const bloqueados = (l.bloqueios || []).filter(function (b) { return !b.liberado_em; });
     const individuais = l.confirmado_em ? 0 : (l.titulo_ids || []).filter(function (tid) {
       const ps = parcelasDoMedico(l, tid);
       return ps.length && ps.every(function (p) { return p.confirmado_em; });
     }).length;
+    const conf = confirmacaoDoLote(l);
+    if (!l.confirmado_em && conf.confirmado) {
+      return { confirmado: true, auto: true, confirmados_individuais: 0, bloqueados: bloqueados.length,
+        medicos_bloqueados: bloqueados.map(function (b) { return b.medico; }),
+        situacao: bloqueados.length ? 'confirmado pela conciliação, com bloqueio' : 'confirmado pela conciliação' };
+    }
     return {
       confirmado: !!l.confirmado_em,
       confirmados_individuais: individuais,
@@ -14750,6 +14840,92 @@ ERP.store = (function () {
     logar('conta_pagar', pg.parcela_id, 'lançou encargos pela conciliação',
       U.brl(j) + ' de juros e ' + U.brl(m) + ' de multa · extrato ' + U.brl(Math.abs(l.valor)));
     return { ok: true };
+  }
+
+  /* ── DIFERENÇA DE CENTAVOS NA CONCILIAÇÃO (v268) ────────
+     O PIX do médico saiu R$ 0,50 a mais ou a menos que o título. A
+     conferência só oferecia juros (quando saiu a mais) e mandava
+     estornar quando saiu a menos. Agora há dois acertos, os dois com
+     motivo e rastro:
+       · 'valor'    — o título passa a valer o que saiu do banco
+                      (para mais ou para menos). Serve aos dois lados.
+       · 'quitacao' — saiu A MENOS e a dívida está quitada mesmo assim:
+                      o pagamento fica com o valor do extrato e a
+                      diferença entra como desconto (não é caixa). */
+  function acertarDiferencaConciliacao(linhaId, modo, motivo) {
+    if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
+    motivo = String(motivo || '').trim();
+    if (motivo.length < 4) return { erro: 'Diga o motivo do acerto (fica na trilha).' };
+    const l = st.linhas.find(function (x) { return x.id === linhaId; });
+    if (!l || l.situacao !== 'conciliado') return { erro: 'Linha conciliada não encontrada.' };
+    const pg = st.pagamentos.find(function (x) { return linhaExplicaPagamento(l, x); });
+    if (!pg) return { erro: 'Não achei o pagamento desta linha.' };
+    const p = parcela(pg.parcela_id);
+    if (!p) return { erro: 'Parcela do pagamento não encontrada.' };
+    const total = Math.round((pg.valor + (pg.juros || 0) + (pg.multa || 0)) * 100) / 100;
+    const ext = Math.round(Math.abs(l.valor) * 100) / 100;
+    const dif = Math.round((ext - total) * 100) / 100;
+    if (Math.abs(dif) <= 0.004) return { erro: 'Extrato e pagamento já batem.' };
+    if (modo === 'quitacao') {
+      if (dif > 0) return { erro: 'O extrato saiu MAIOR que o pagamento — use juros/multa ou atualize o valor do título.' };
+      pg.valor = Math.round((pg.valor + dif) * 100) / 100;
+      pg.desconto = Math.round(((pg.desconto || 0) - dif) * 100) / 100;
+      pg.obs = ((pg.obs || '') + ' · quitado com diferença de ' + U.brl(-dif) + ': ' + motivo).replace(/^ · /, '');
+      mudouPagamentos();
+      recalcular(p.id);
+      logar('conta_pagar', p.id, 'quitou com diferença pela conciliação',
+        'extrato ' + U.brl(ext) + ', título ' + U.brl(total) + ' · desconto de ' + U.brl(-dif) + ' · ' + motivo);
+      return { ok: true };
+    }
+    if (modo === 'valor') {
+      const novoValor = Math.round((p.valor + dif) * 100) / 100;
+      if (!(novoValor > 0)) return { erro: 'O título ficaria sem valor — confira o vínculo.' };
+      const antes = p.valor;
+      p.valor = novoValor;
+      pg.valor = Math.round((pg.valor + dif) * 100) / 100;
+      pg.obs = ((pg.obs || '') + ' · valor do título ajustado ao extrato: ' + motivo).replace(/^ · /, '');
+      recalcularTotalTitulo(p.titulo_id);
+      mudouPagamentos();
+      recalcular(p.id);
+      logar('conta_pagar', p.id, 'atualizou o valor pelo extrato',
+        U.brl(antes) + ' → ' + U.brl(novoValor) + ' · ' + motivo);
+      return { ok: true };
+    }
+    return { erro: 'Escolha como acertar a diferença.' };
+  }
+
+  /* ── QUITAR O SALDO COM JUSTIFICATIVA (v268) ────────────
+     O médico PJ emite a nota com retenção e recebe o líquido; a
+     produtividade reconheceu o bruto, e o saldo (a retenção) ficava
+     "pendente" para sempre. Também serve ao arredondamento e ao
+     acordo com o médico. Não é caixa: entra como desconto, com o
+     motivo, e a parcela fecha. Desfaz-se estornando o pagamento. */
+  const MOTIVOS_QUITACAO = { retencao: 'Retenção de tributos na NF', arredondamento: 'Diferença de centavos',
+    acordo: 'Acordo com o médico', outro: 'Outro' };
+  function quitarSaldoComJustificativa(parcelaId, d) {
+    d = d || {};
+    if (!pode('pagar') && !pode('admin')) return { erro: 'Seu perfil não dá quitação. Peça a quem faz os pagamentos.' };
+    const p = parcela(parcelaId);
+    if (!p) return { erro: 'Parcela não encontrada.' };
+    if (p.status === 'cancelado') return { erro: 'Parcela cancelada.' };
+    if (emCursoDe(p.id).length) return { erro: 'Há pagamento em andamento nesta parcela — espere ele terminar.' };
+    const saldo = saldoDe(p);
+    if (!(saldo > 0.004)) return { erro: 'Não há saldo em aberto.' };
+    const tipo = MOTIVOS_QUITACAO[d.tipo] ? d.tipo : 'outro';
+    const just = String(d.justificativa || '').trim();
+    if (tipo === 'outro' && just.length < 10) return { erro: 'Escreva a justificativa (10 letras ou mais).' };
+    const texto = MOTIVOS_QUITACAO[tipo] + (just ? ': ' + just : '');
+    st.pagamentos.push({
+      id: novoId('pg'), parcela_id: p.id, data: U.hoje(), valor: 0, desconto: saldo,
+      juros: 0, multa: 0, banco: null, empresa: null, forma: 'Quitação',
+      obs: 'Quitado sem pagamento — ' + texto,
+      situacao: 'liquidado', estornado: false, usuario: (usuario() || {}).nome || '', usuario_id: (usuario() || {}).id || null,
+      criado_em: new Date(), quitacao: tipo
+    });
+    mudouPagamentos();
+    recalcular(p.id);
+    logar('conta_pagar', p.id, 'quitou saldo com justificativa', U.brl(saldo) + ' · ' + texto);
+    return { ok: true, valor: saldo };
   }
 
   function candidatos(l) {
@@ -24904,7 +25080,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
@@ -24932,6 +25108,7 @@ ERP.store = (function () {
     inativarCliente, excluirCliente, clientePreso, salvarArmazem,
     dispensarDocumentoFaturamento, marcarEnvioAoCliente, faltaEnviarAoCliente,
     clienteExigeBoleto, clienteSoFatura, nomeCurtoCliente, substituirNotaFaturamento, faltaBoleto, competenciaDeslocada, faltaDocumento,
+    acertarDiferencaConciliacao, quitarSaldoComJustificativa, MOTIVOS_QUITACAO,
     bancoDaParcela, bancoDoRecebimento, desconciliar, reabrirLinha, candidatosDevolucao, reapontarConciliacao,
     ajusteInventario, custoDeAquisicao, ratearDespesasNota, cadastrarMaterial,
     materiaisPadraoDe, salvarMaterialPadrao, estoquePorFamilia, proximoIdProduto,
