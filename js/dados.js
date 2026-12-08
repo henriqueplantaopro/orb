@@ -1449,6 +1449,9 @@ ERP.dados = (function () {
        entrega as horas convertidas — senão a conversão é feita duas
        vezes. */
     hora_noturna_reduzida: true,
+    /* v270: as horas noturnas lançadas já são noturnas (reduzidas).
+       Ligado, o sistema converte de horas de relógio (×60/52,5). */
+    noturno_em_horas_de_relogio: false,
     /* APROVAÇÃO DOS DADOS DE PAGAMENTO por quem tem alçada, antes de
        o funcionário entrar na folha.
 
