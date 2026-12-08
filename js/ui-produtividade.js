@@ -11,7 +11,7 @@ ERP.produtividade = (function () {
   let lote = null;   // resultado da leitura
   let loteAberto = null;
   let fLote = {};   // filtros da aba de lançamentos
-  let soFicaramParaTras = false;   // aba Pendentes: só quem ficou de fora de fechamento já pago   // id do lote (já lançado) aberto no detalhe
+  let soFicaramParaTras = true; /* v268: abre filtrado */   // aba Pendentes: só quem ficou de fora de fechamento já pago   // id do lote (já lançado) aberto no detalhe
 
   function montar() {
     U.el('pr-arquivo').addEventListener('change', abrir);
@@ -552,10 +552,24 @@ ERP.produtividade = (function () {
     if (l.cancelado) return { cls: 'sit-cancelado', txt: 'cancelado' };
     const ps = S.todasParcelas().filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1 && p.status !== 'cancelado'; });
     if (!ps.length) return { cls: 'sit-cancelado', txt: 'sem títulos' };
-    const pagos = ps.filter(function (p) { return S.saldoDe(p) <= 0.004; }).length;
-    const comAlgum = ps.filter(function (p) { return S.pagoDe(p.id) > 0.004; }).length;
-    if (pagos === ps.length) return { cls: 'sit-pago', txt: 'pago' };
-    if (comAlgum > 0) return { cls: 'sit-parcial', txt: 'pago parcialmente (' + pagos + '/' + ps.length + ')' };
+    /* v268: "algum pagamento" é dinheiro que SAIU pelo médico do
+       fechamento — não abatimento de pago a mais nem quitação sem
+       caixa. Com a conciliação corrigida (estornada e refeita na
+       competência certa), o fechamento voltava a 0 pagos e seguia
+       "pago parcialmente (0/22)". Quem recebeu tudo à vista conta
+       como pago. */
+    const q = (S.quitadosAVistaDoLote ? S.quitadosAVistaDoLote(l) : []).length;
+    const pagos = ps.filter(function (p) { return S.saldoDe(p) <= 0.004; }).length + q;
+    const total = ps.length + q;
+    const emCaixa = function (p) {
+      return S.pagamentosDe(p.id).some(function (pg) { return (pg.valor || 0) > 0.004; });
+    };
+    const comAlgum = ps.filter(function (p) { return S.saldoDe(p) > 0.004 && emCaixa(p); }).length;
+    if (pagos === total) return { cls: 'sit-pago', txt: 'pago' };
+    if (pagos > q || comAlgum > 0) {
+      return { cls: 'sit-parcial', txt: 'pago parcialmente (' + pagos + '/' + total + ' pagos' +
+        (comAlgum ? ' · ' + comAlgum + ' em parte' : '') + ')' };
+    }
     return { cls: 'sit-lancado', txt: 'sem pagamento' };
   }
   /* v233: filtro de situação com MAIS DE UMA escolha. "Sem pagamento"
@@ -573,7 +587,8 @@ ERP.produtividade = (function () {
     const linhas = [];
     lotes.forEach(function (l) {
       const ps = S.todasParcelas().filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1 && p.status !== 'cancelado'; });
-      const loteTevePagamento = ps.some(function (p) { return S.pagoDe(p.id) > 0.004; });
+      const loteTevePagamento = ps.some(function (p) {
+        return S.pagamentosDe(p.id).some(function (pg) { return (pg.valor || 0) > 0.004; }); });
       ps.forEach(function (p) {
         const saldo = S.saldoDe(p);
         if (saldo <= 0.004) return;
@@ -630,7 +645,31 @@ ERP.produtividade = (function () {
       (mostrar.length
         ? '<table><thead><tr><th>Médico</th><th>Regime</th><th>Projeto</th><th>Competência</th><th class="num">Valor</th>' +
           '<th class="num">Pago</th><th class="num">Falta</th><th>Situação</th><th>Trava</th><th></th></tr></thead><tbody>' +
-          mostrar.map(function (x) {
+          /* v268: AGRUPADO POR PROJETO — os médicos soltos, de todos os
+             projetos misturados, não se liam. Cada projeto abre com o
+             nome, quantos e quanto falta; a ordem de dentro é a de
+             sempre. */
+          (function () {
+            const grupos = {}, ordem = [];
+            mostrar.forEach(function (x) {
+              const c = D.centro(x.lote.centro) || {};
+              const k = c.curto || c.nome || '—';
+              if (!grupos[k]) { grupos[k] = []; ordem.push(k); }
+              grupos[k].push(x);
+            });
+            ordem.sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); });
+            return ordem.map(function (k) {
+              const g = grupos[k];
+              const tot = Math.round(g.reduce(function (a, x) { return a + x.saldo; }, 0) * 100) / 100;
+              return '<tr class="cn-grupo"><td colspan="6"><b>' + U.esc(k) + '</b> <span class="sub">· ' + g.length +
+                  ' médico(s)</span></td><td class="num"><b>' + U.brl(tot) + '</b></td><td colspan="3"></td></tr>' +
+                g.map(linhaPendente).join('');
+            }).join('');
+          })() + '</tbody></table>'
+        : '<div class="vazio"><strong>Ninguém pendente.</strong>' + (soFicaramParaTras
+            ? 'Ninguém ficou para trás em fechamento já pago. "Ver todos os pendentes" mostra o resto.'
+            : 'Toda produtividade lançada já foi paga.') + '</div>');
+    function linhaPendente(x) {
             const c = D.centro(x.lote.centro) || {};
             const s = situacaoParcela(x.p);
             const regime = S.regimeDoCredor(x.p.credor);
@@ -665,9 +704,12 @@ ERP.produtividade = (function () {
                   ? '<button class="btn-sm ' + (S.temNota(x.p) ? 'btn-nf-ok' : 'btn-nf-falta') +
                     '" data-lp-nf="' + x.p.id + '">' + (S.temNota(x.p) ? 'NF ok' : 'Falta NF') + '</button> '
                   : '<button class="btn-sm btn-nf-na" data-lp-nf="' + x.p.id + '">NF —</button> ') +
-                '<button class="btn-sm" data-lp-medico="' + x.p.id + '">' + rotuloComposicao(x.p) + '</button></td></tr>';
-          }).join('') + '</tbody></table>'
-        : '<div class="vazio"><strong>Ninguém pendente.</strong>Toda produtividade lançada já foi paga.</div>');
+                '<button class="btn-sm" data-lp-medico="' + x.p.id + '">' + rotuloComposicao(x.p) + '</button>' +
+                botaoQuitar(x.p) + '</td></tr>';
+    }
+    document.querySelectorAll('#pr-aba-pendentes [data-lp-quitar]').forEach(function (b) {
+      b.addEventListener('click', function () { quitarSaldo(this.dataset.lpQuitar, function () { renderPendentes(); }); });
+    });
     document.querySelectorAll('#pr-aba-pendentes [data-lp-medico]').forEach(function (b) {
       b.addEventListener('click', function () { detalheMedico(this.dataset.lpMedico); });
     });
@@ -722,7 +764,14 @@ ERP.produtividade = (function () {
       if (ocultar && morto(l)) { escondidos++; return false; }
       return true;
     });
-    const totalValor = Math.round(lotes.reduce(function (a, l) { return a + l.valor; }, 0) * 100) / 100;
+    /* v268: os quatro números que importam, por linha e no total. */
+    const resumos = {};
+    lotes.forEach(function (l) { resumos[l.id] = S.resumoDoLote(l); });
+    const somaR = function (k) {
+      return Math.round(lotes.filter(function (l) { return !l.cancelado; })
+        .reduce(function (a, l) { return a + resumos[l.id][k]; }, 0) * 100) / 100;
+    };
+    const totalValor = somaR('produtividade');
 
     U.el('pr-aba-lotes').innerHTML =
       '<div class="filtros">' +
@@ -745,19 +794,35 @@ ERP.produtividade = (function () {
           '<input type="checkbox" id="lp-f-ocultar" style="width:auto"' + (ocultar ? ' checked' : '') + '> ' +
           'Ocultar produtividades canceladas ou substituídas</label>' +
       '</div>' +
-      '<div class="ajuda">' + lotes.length + ' de ' + todos.length + ' lançamento(s) · ' + U.brl(totalValor) +
+      '<div class="ajuda">' + lotes.length + ' de ' + todos.length + ' lançamento(s)' +
         (escondidos ? ' · ' + escondidos + ' cancelado(s) ou substituído(s) oculto(s)' : '') + '</div>' +
-      (lotes.length ? '<table><thead><tr><th>Importado em</th><th>Projeto</th><th>Competência</th>' +
-        '<th class="num">Médicos</th><th class="num">Valor</th><th>Situação</th><th></th></tr></thead><tbody>' +
+      (lotes.length ? '<div class="pr-totais">' +
+          '<div><span>Produtividade total</span><b>' + U.brl(totalValor) + '</b></div>' +
+          '<div><span>Já pago</span><b>' + U.brl(somaR('pago')) + '</b></div>' +
+          '<div><span>Líquido a pagar</span><b>' + U.brl(somaR('a_pagar')) + '</b></div>' +
+          '<div><span>Liberado para pagamento</span><b>' + U.brl(somaR('liberado')) + '</b>' +
+            (somaR('bloqueado') > 0.004 ? '<em>' + U.brl(somaR('bloqueado')) + ' bloqueado</em>' : '') + '</div>' +
+        '</div>' : '') +
+      (lotes.length ? '<table class="pr-lotes"><thead><tr><th>Importado em</th><th>Projeto</th><th>Competência</th>' +
+        '<th class="num">Médicos</th><th class="num">Produtividade</th><th class="num">Pago</th>' +
+        '<th class="num">A pagar</th><th class="num">Liberado</th><th>Situação</th><th></th></tr></thead><tbody>' +
         lotes.map(function (l) {
           const c = D.centro(l.centro) || {};
           const s = situacaoLote(l);
-          return '<tr><td class="mono">' + U.fData(U.dataLocal(l.criado_em)) +
+          const r = resumos[l.id];
+          const conf = S.confirmacaoDoLote(l);
+          /* v268: confirmado em verde claro, aguardando em amarelo claro
+             — a linha inteira, para ler a lista de relance. */
+          return '<tr class="' + (l.cancelado ? '' : conf.confirmado ? 'pr-conf' : 'pr-naoconf') + '">' +
+            '<td class="mono">' + U.fData(U.dataLocal(l.criado_em)) +
             '<div class="sub">' + U.esc(l.criado_por) + '</div></td>' +
             '<td class="desc">' + U.esc(c.curto || c.nome || '—') + '</td>' +
             '<td class="mono">' + U.fComp(l.competencia) + '</td>' +
-            '<td class="num">' + l.medicos + '</td>' +
-            '<td class="num">' + U.brl(l.valor) + '</td>' +
+            '<td class="num">' + r.medicos + '</td>' +
+            '<td class="num">' + U.brl(r.produtividade) + '</td>' +
+            '<td class="num">' + U.brl(r.pago) + '</td>' +
+            '<td class="num">' + U.brl(r.a_pagar) + '</td>' +
+            '<td class="num">' + U.brl(r.liberado) + (r.bloqueado > 0.004 ? '<div class="sub erro">' + U.brl(r.bloqueado) + ' bloqueado</div>' : '') + '</td>' +
             /* A CONFIRMAÇÃO da produtividade é o que destrava o
                pagamento: enquanto não vem, o valor é número de
                trabalho e o financeiro não paga. A função existia no
@@ -766,18 +831,19 @@ ERP.produtividade = (function () {
             '<td><span class="badge ' + s.cls + '">' + s.txt +
               (l.cancelado_parcial && !l.cancelado ? ' · cancelado em parte' : '') + '</span>' +
               (!l.cancelado
-                ? (l.confirmado_em
-                    ? '<div class="sub" title="' + U.esc(l.confirmado_por || '') + '">✓ confirmada em ' +
-                      U.fData(U.dataLocal(l.confirmado_em)) + '</div>'
+                ? (conf.confirmado
+                    ? '<div class="sub" title="' + U.esc(conf.por || '') + '">✓ ' + (conf.auto ? 'confirmada pela conciliação em ' : 'confirmada em ') +
+                      U.fData(U.dataLocal(conf.em)) + '</div>'
                     : (function () {
                         const sl = S.situacaoLoteProdutividade(l);
                         return '<div class="sub" style="color:var(--amber,#8a6d00)" data-lp-sit="' + l.id + '">' +
                           U.esc(sl.situacao) + '</div>';
                       })())
                 : '') + '</td>' +
-            '<td class="acoes"><button class="btn-sm" data-lp-ver="' + l.id + '">' +
+            '<td class="acoes"><button class="btn-sm ' + (l.cancelado ? '' : conf.confirmado ? 'btn-conf' : 'btn-naoconf') +
+              '" data-lp-ver="' + l.id + '">' +
               (loteAberto === l.id ? 'Fechar' : 'Ver detalhe') + '</button>' +
-              (!l.cancelado && !l.confirmado_em && S.pode('confirmar_produtividade')
+              (!l.cancelado && !conf.confirmado && S.pode('confirmar_produtividade')
                 ? '<button class="btn-sm btn-aprovar" data-lp-confirmar="' + l.id + '">' +
                   'Confirmar fechamento</button>' : '') +
               (!l.cancelado && l.confirmado_em && S.pode('confirmar_produtividade')
@@ -857,6 +923,12 @@ ERP.produtividade = (function () {
             .filter(Boolean).join(' · ')
         };
       })
+      /* v268: quem recebeu tudo à vista também é produtividade do mês */
+      .concat(S.quitadosAVistaDoLote(l).map(function (q) {
+        const cred = (q.credor && D.credor(q.credor)) || {};
+        return { medico: q.medico, documento: cred.documento || '', sit: 'pago', situacao: 'Pago antecipado',
+          valor: q.valor, pago: q.pago, em_curso: 0, saldo: 0, ultimo: '', obs: 'recebeu à vista — sem título no fechamento' };
+      }))
       .filter(function (x) { return !sits.length || sits.indexOf(x.sit) > -1; })
       .sort(function (a, b) { return a.medico.localeCompare(b.medico, 'pt-BR', { sensitivity: 'base' }); });
   }
@@ -997,8 +1069,9 @@ ERP.produtividade = (function () {
       const nome = c.curto || c.nome || 'Projeto';
       const ls = linhasDoLote(l, sits);
       const conta = function (k) { return ls.filter(function (x) { return x.sit === k; }).length; };
-      const conf = l.confirmado_em ? 'confirmado em ' + U.fData(U.dataLocal(l.confirmado_em)) +
-        (l.confirmado_por ? ' por ' + l.confirmado_por : '') : 'NÃO confirmado (previsto)';
+      const cf = S.confirmacaoDoLote(l);
+      const conf = cf.confirmado ? (cf.auto ? 'confirmado pela conciliação em ' : 'confirmado em ') + U.fData(U.dataLocal(cf.em)) +
+        (!cf.auto && cf.por ? ' por ' + cf.por : '') : 'NÃO confirmado (previsto)';
       resumo.push({ projeto: nome, comp: U.fComp(l.competencia), arquivo: l.arquivo || '', fechamento: conf,
         medicos: ls.length, sem: conta('sem'), parcial: conta('parcial'), pagos: conta('pago'),
         valor: soma(ls, 'valor'), pago: soma(ls, 'pago'), em_curso: soma(ls, 'em_curso'), saldo: soma(ls, 'saldo') });
@@ -1115,7 +1188,7 @@ ERP.produtividade = (function () {
          não existem. Mostrar as duas hipóteses quando uma delas é
          verificável aqui é empurrar o diagnóstico para o usuário. */
       const veFin = S.veModulo('financeiro');
-      return '<tr><td colspan="7" style="background:#fafbfc;padding:10px 8px">' +
+      return '<tr><td colspan="10" style="background:#fafbfc;padding:10px 8px">' +
         '<div class="aviso" style="border-left-color:var(--red)">' +
         '<b>Este lançamento aponta para ' + ids.length + ' título(s), e nenhum deles está aqui.</b> ' +
         (veFin
@@ -1137,7 +1210,7 @@ ERP.produtividade = (function () {
     }
     const unidadesLote = parcelas.map(unidadeDa).filter(function (u, i, a) { return a.indexOf(u) === i; });
     const vocLote = VOC[unidadesLote.length === 1 ? unidadesLote[0] : 'plantao'];
-    return '<tr><td colspan="7" style="background:#fafbfc;padding:10px 8px">' +
+    return '<tr><td colspan="10" style="background:#fafbfc;padding:10px 8px">' +
       '<table style="margin:0"><thead><tr><th>Médico</th>' +
       '<th class="num">' + vocLote.Plur + '</th><th class="num">Horas</th><th class="num">Valor</th>' +
       '<th class="num">Pago</th><th>Situação</th><th>Como recebe</th><th></th></tr></thead><tbody>' +
@@ -1156,7 +1229,7 @@ ERP.produtividade = (function () {
             (s.motivo ? '<div class="sub">' + U.esc(s.motivo) + '</div>' : '') +
             /* De quem é a confirmação: do fechamento todo, só deste
                médico, ou de ninguém ainda (v177). */
-            (l.cancelado || l.confirmado_em ? ''
+            (l.cancelado || S.confirmacaoDoLote(l).confirmado ? ''
               : p.confirmado_em
                 ? '<div class="sub" data-lp-conf-ind="' + p.id + '">✓ confirmado só este médico</div>'
                 : '<div class="sub" style="color:var(--amber,#8a6d00)">aguardando confirmação</div>') + '</td>' +
@@ -1187,7 +1260,7 @@ ERP.produtividade = (function () {
                 'Incluir dados bancários</button>' : '') + '</td>';
           })() +
           '<td class="acoes"><button class="btn-sm" data-lp-medico="' + p.id + '">' + rotuloComposicao(p) + '</button>' +
-            (!l.cancelado && !l.confirmado_em && S.pode('confirmar_produtividade')
+            (!l.cancelado && !S.confirmacaoDoLote(l).confirmado && S.pode('confirmar_produtividade')
               ? (p.confirmado_em
                   ? (pago > 0.004 ? '' : ' <button class="btn-sm" data-lp-desconf-med="' + p.id + '" data-lote="' + l.id +
                       '">Desfazer confirmação</button>')
@@ -1208,8 +1281,53 @@ ERP.produtividade = (function () {
                       : ' <button class="btn-sm btn-cancelar" data-lp-bloquear="' + p.id + '" ' +
                         'data-lote="' + l.id + '">Bloquear</button>'))
               : '') +
+            botaoQuitar(p) +
           '</td></tr>';
+      }).join('') +
+      /* v268: quem recebeu tudo à vista — sem título, mas parte do
+         fechamento: produtividade, pago e saldo zero. */
+      S.quitadosAVistaDoLote(l).map(function (q) {
+        return '<tr><td class="desc">' + U.esc(q.medico) + '</td><td class="num">—</td><td class="num">—</td>' +
+          '<td class="num">' + U.brl(q.valor) + '</td><td class="num">' + U.brl(q.pago) + '</td>' +
+          '<td><span class="badge sit-pago">pago antecipado</span><div class="sub">recebeu tudo à vista — sem título neste fechamento</div></td>' +
+          '<td></td><td></td></tr>';
       }).join('') + '</tbody></table></td></tr>';
+  }
+
+  /* v268: saldo que não vai ser pago (retenção na NF do PJ, centavos,
+     acordo) se quita com justificativa — sem isso o médico ficava
+     "pendente" para sempre. */
+  function botaoQuitar(p) {
+    if (!(S.pode('pagar') || S.pode('admin')) || p.status === 'cancelado') return '';
+    const sd = S.saldoDe(p);
+    if (!(sd > 0.004) || S.emCursoDe(p.id).length) return '';
+    return ' <button class="btn-sm" data-lp-quitar="' + p.id + '" title="Dar quitação do saldo de ' + U.brl(sd) +
+      ' com justificativa (retenção na NF, centavos, acordo)">Quitar saldo</button>';
+  }
+  function quitarSaldo(pid, depois) {
+    const p = S.parcela(pid);
+    if (!p) return;
+    const sd = S.saldoDe(p);
+    const regime = S.regimeDoCredor(p.credor);
+    const M = S.MOTIVOS_QUITACAO;
+    ERP.app.modal({
+      titulo: 'Quitar o saldo de ' + (ERP.lancamento.nomeCredor(p.credor) || 'médico'),
+      corpo: '<p>Valor ' + U.brl(p.valor) + ', pago ' + U.brl(p.valor - sd) + ' — saldo de <b>' + U.brl(sd) + '</b>. ' +
+          'A quitação fecha o saldo sem dinheiro saindo do banco: entra como desconto, com o motivo, ' +
+          'e o médico deixa de constar como pendente.</p>' +
+        '<label for="qs-tipo">Motivo</label><select id="qs-tipo">' + Object.keys(M).map(function (k) {
+          return '<option value="' + k + '"' + ((S.regimeExigeNota(regime) ? k === 'retencao' : k === 'arredondamento' && sd < 1) ? ' selected' : '') +
+            '>' + U.esc(M[k]) + '</option>'; }).join('') + '</select>' +
+        '<label for="qs-just">Justificativa</label><input id="qs-just" placeholder="ex.: NF 123 com IR e ISS retidos">' +
+        '<div class="ajuda">Para desfazer: estorne o pagamento "Quitação" no contas a pagar.</div>',
+      acoes: [{ txt: 'Quitar ' + U.brl(sd), cls: 'btn-aprovar', fn: function () {
+        const r = S.quitarSaldoComJustificativa(pid, { tipo: U.val('qs-tipo'), justificativa: U.val('qs-just') });
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        ERP.app.aviso('Saldo de ' + U.brl(r.valor) + ' quitado.', 'ok');
+        if (depois) depois();
+      } }]
+    });
   }
 
   /* Drill-down do médico: o que ele fez naquele fechamento, por setor e
@@ -1257,6 +1375,9 @@ ERP.produtividade = (function () {
   }
 
   function ligarLotes() {
+    document.querySelectorAll('#pr-aba-lotes [data-lp-quitar]').forEach(function (b) {
+      b.addEventListener('click', function () { quitarSaldo(this.dataset.lpQuitar, function () { renderLotes(); }); });
+    });
     /* CONFIRMAR O FECHAMENTO: a mão da produtividade dizendo "este
        valor é o certo, pode pagar". Sem isso o financeiro não
        libera, e o médico espera. */
@@ -4252,6 +4373,11 @@ ERP.produtividade = (function () {
         titulo_ids: tituloIds, medicos: tituloIds.length, valor: valorLote,
         valor_produtividade: Math.round(brutoLote * 100) / 100,
         vista_total: L.vista_total || 0, desconto_total: L.desconto_total || 0,
+        /* v268: quem recebeu tudo à vista fica no fechamento (lista,
+           total e relatório), sem gerar título. */
+        vista_quitados: quitados.map(function (m) {
+          return { medico: m.medico, valor: m.valor_produtividade != null ? m.valor_produtividade : (m.vista || 0), vista: m.vista || 0 };
+        }),
         vista_identificada: achados.map(function (a) {
           return { medico: a.medico, valor_planilha: a.planilha, pagamentos: a.pagamentos };
         })
@@ -4512,8 +4638,13 @@ ERP.produtividade = (function () {
       pg = Object.assign({}, pg, { documento: '' });
       doc = '';
     }
+    /* v268: quem é médico e fornecedor tem os DOIS cadastros, com o
+       mesmo CPF/CNPJ. A produtividade só procura entre os médicos —
+       achar o fornecedor punha o pagamento do plantão no cadastro de
+       compras. */
+    const ehMed = function (x) { return (x.tipo || 'medico') === 'medico'; };
     let c = doc ? D.credores.find(function (x) {
-      return String(x.documento || '').replace(/\D/g, '') === doc; }) : null;
+      return ehMed(x) && String(x.documento || '').replace(/\D/g, '') === doc; }) : null;
     /* Só CPF: CNPJ pode ser da empresa do médico, com outro nome. */
     if (c && doc.length === 11 && !mesmaPessoa(c.nome, l.medico) && !mesmaPessoa(c.razao_social, l.medico)) {
       divergencias.push({ medico: l.medico, campo: 'CPF/CNPJ de outro médico',
@@ -4521,7 +4652,7 @@ ERP.produtividade = (function () {
       pg = Object.assign({}, pg, { documento: '' });
       c = null;
     }
-    if (!c) c = D.credores.find(function (x) { return chaveNome(x.nome) === chaveNome(l.medico); });
+    if (!c) c = D.credores.find(function (x) { return ehMed(x) && chaveNome(x.nome) === chaveNome(l.medico); });
 
     if (c) {
       const mudou = [];
