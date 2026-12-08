@@ -147,6 +147,7 @@ ERP.store = (function () {
     compras: [],      // requisições e pedidos
     lotesProdutividade: [],   // cada importação de fechamento, com os títulos que ela gerou
     folhas: [],                // cada fechamento de folha (Pessoal), com os títulos que ele gerou
+    folhaRascunhos: [],        // v271: o que foi digitado na folha ainda aberta, por funcionário — grava a cada lançamento
     decimos: [],               // cada fechamento de parcela de 13º, com os títulos que ele gerou
     retencoesRegistradas: [],  // cada retenção de imposto (ISS/IRRF/PIS/COFINS/CSLL/INSS) de uma NF, até virar guia
     guiasRetencao: [],         // cada fechamento de guia de retenção (por tributo+competência), com os títulos que gerou
@@ -8394,6 +8395,47 @@ ERP.store = (function () {
       d = U.addDias(d, 1);
     }
     return d;
+  }
+
+  /* ── RASCUNHO DA FOLHA (v271) ───────────────────────────
+     A folha se lança aos poucos: HE de um, noturno de outro, desconto
+     de um terceiro, ao longo de dias. O que se digitava vivia só na
+     memória da tela e sumia no F5 ou ao trocar de computador. Agora
+     cada lançamento grava na hora — uma linha por competência e
+     funcionário — e a folha reabre com tudo. Some quando a folha é
+     fechada. */
+  const idRascunho = (comp, fid) => 'fr-' + comp + '-' + fid;
+  function rascunhoFolha(comp) {
+    const out = {};
+    st.folhaRascunhos.forEach(function (r) {
+      if (r.competencia === comp && r.ajustes && Object.keys(r.ajustes).length) out[r.funcionario] = JSON.parse(JSON.stringify(r.ajustes));
+    });
+    return out;
+  }
+  function salvarRascunhoFolha(comp, fid, ajustes) {
+    if (!podeMover('dp')) return { erro: 'Seu perfil não lança a folha.' };
+    if (!/^\d{4}-\d{2}$/.test(String(comp)) || !fid) return { erro: 'Competência ou funcionário inválido.' };
+    const limpo = {};
+    Object.keys(ajustes || {}).forEach(function (k) {
+      const v = ajustes[k];
+      if (v === undefined || v === null || v === '' || (typeof v === 'number' && !(Math.abs(v) > 0)) ||
+          (Array.isArray(v) && !v.length)) return;
+      limpo[k] = v;
+    });
+    const id = idRascunho(comp, fid);
+    const i = st.folhaRascunhos.findIndex(function (r) { return r.id === id; });
+    if (!Object.keys(limpo).length) {
+      if (i > -1) st.folhaRascunhos.splice(i, 1);
+      return { ok: true };
+    }
+    const reg = { id: id, competencia: comp, funcionario: fid, ajustes: limpo,
+      atualizado_por: (usuario() || {}).nome || '', atualizado_em: new Date().toISOString() };
+    if (i > -1) st.folhaRascunhos[i] = reg; else st.folhaRascunhos.push(reg);
+    return { ok: true };
+  }
+  function limparRascunhoFolha(comp) {
+    st.folhaRascunhos = st.folhaRascunhos.filter(function (r) { return r.competencia !== comp; });
+    return { ok: true };
   }
 
   /* Dias úteis e de descanso da competência, para o DSR: domingos e
@@ -25271,7 +25313,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
