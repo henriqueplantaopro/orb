@@ -115,6 +115,11 @@ ERP.dados = (function () {
        lança — sem ganhar o "Cancelar parcela" do financeiro inteiro.
        Fechamento com médico já pago continua exigindo o administrador. */
     { id: 'cancelar_produtividade', nome: 'Cancelar fechamento de produtividade', grupo: 'Produtividade' },
+    /* v267: incluir e alterar CLIENTE e PROJETO sem ganhar o resto dos
+       Cadastros (fornecedor, banco, empresa, plano de contas). É o que
+       a diretoria de produtividade precisa para abrir o projeto novo
+       que ela mesma vai lançar. */
+    { id: 'cadastrar_clientes', nome: 'Incluir e alterar clientes e projetos', grupo: 'Cadastros' },
     { id: 'autorizar_faturamento', nome: 'Registrar a autorização do órgão para faturar', grupo: 'Faturamento' },
     { id: 'liberar_faturamento', nome: 'Liberar o faturamento (permite emitir NF/fatura)', grupo: 'Faturamento' },
     { id: 'ver_doc_socio', nome: 'Ver documento com dado pessoal de sócio (RG, CPF, residência)', grupo: 'Documentação' },
@@ -344,7 +349,8 @@ ERP.dados = (function () {
        valor fidedigno, bloqueia médico e confirma o faturamento. NÃO
        paga e NÃO aprova pagamento — é a outra mão do processo. */
     { id: 'produtividade_dir', nome: 'Diretoria de produtividade',
-      acoes: ['produtividade', 'lancar', 'faturar', 'autorizar_faturamento', 'ver_custo', 'receber', 'cancelar_produtividade'],
+      acoes: ['produtividade', 'lancar', 'faturar', 'autorizar_faturamento', 'ver_custo', 'receber', 'cancelar_produtividade',
+              'cadastrar_clientes'],
       modulos: ['produtividade', 'faturamento', 'contratos', 'cadastros'] },
     { id: 'produtividade_ger', nome: 'Gerência de produtividade',
       acoes: ['produtividade', 'lancar', 'faturar', 'autorizar_faturamento', 'ver_custo', 'receber'],

@@ -9904,7 +9904,15 @@ ERP.store = (function () {
       const outro = D.credores.find(function (x) {
         return x.id !== (c && c.id) && String(x.documento || '').replace(/\D/g, '') === doc;
       });
-      if (outro) return { erro: 'Este CPF/CNPJ já está cadastrado para ' + outro.nome + ' — busque por ele.', credor_existente: outro.id };
+      if (outro && outro.tipo !== 'medico') {
+        /* v267: o CNPJ da empresa do médico já existia como fornecedor —
+           a busca do pagamento antecipado só mostra médicos, e o
+           "busque por ele" mandava procurar o que não aparece. */
+        return { erro: 'Este CPF/CNPJ já está cadastrado como ' + (outro.tipo || 'fornecedor') + ': ' + outro.nome +
+          '. Peça a quem cuida dos Cadastros (Cadastros › Fornecedores) para mudar o tipo dele para médico — ' +
+          'aí ele aparece na busca.', credor_existente: outro.id };
+      }
+      if (outro) return { erro: 'Este CPF/CNPJ já está cadastrado para ' + outro.nome + (outro.ativo === false ? ' (inativo — reative em Cadastros › Médicos)' : '') + ' — busque por ele.', credor_existente: outro.id };
     }
     const novo = !c;
     if (novo) {
@@ -20671,9 +20679,18 @@ ERP.store = (function () {
      O conserto não é lembrar de chamar o log: é a alteração passar
      pelo store, como passa a do projeto, a do fornecedor e a do
      material. */
+  /* v267: cliente e projeto se incluem e alteram com os Cadastros em
+     M OU com a ação própria "Incluir e alterar clientes e projetos"
+     (a diretoria de produtividade tem). O banco confere a mesma regra
+     — SQL 81. */
+  function podeCadastrarClienteProjeto() {
+    return podeMover('cadastros') || pode('cadastrar_clientes') || pode('admin');
+  }
+
   function salvarCliente(id, dados) {
-    if (!podeMover('cadastros')) {
-      return { erro: 'Seu perfil vê os cadastros, mas não altera.' };
+    if (!podeCadastrarClienteProjeto()) {
+      return { erro: 'Seu perfil vê os cadastros, mas não altera clientes. Peça em Administração › Perfis ' +
+        'a ação "Incluir e alterar clientes e projetos" (ou Cadastros em M).' };
     }
     dados = dados || {};
     const nome = String(dados.nome || '').trim();
@@ -24911,7 +24928,7 @@ ERP.store = (function () {
     discriminacaoDoMesAnterior, trocarCompetenciaNoTexto,
     definirDiscriminacao, centroAncoraDoFaturamento, retencoesPrevistas,
     anexarAoFaturamento, removerAnexoDoFaturamento, pacoteDoFaturamento, nomeTipoAnexoFat,
-    dadosParaEmissaoManual, salvarCliente, salvarRetencoesCliente,
+    dadosParaEmissaoManual, salvarCliente, podeCadastrarClienteProjeto, salvarRetencoesCliente,
     inativarCliente, excluirCliente, clientePreso, salvarArmazem,
     dispensarDocumentoFaturamento, marcarEnvioAoCliente, faltaEnviarAoCliente,
     clienteExigeBoleto, clienteSoFatura, nomeCurtoCliente, substituirNotaFaturamento, faltaBoleto, competenciaDeslocada, faltaDocumento,

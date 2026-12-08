@@ -1733,7 +1733,16 @@ ERP.persistencia = (function () {
             ? m.novos.filter(function (x) {
                 return x && x.tipo === 'medico' && !criados.some(function (c) { return c.id === x.id; }); })
             : [];
-          m.novos = criados.concat(medicos);
+          /* v267: com a ação "Incluir e alterar clientes e projetos",
+             a alteração de cliente e de PROJETO vai — o banco aceita
+             (SQL 81). Matriz e filial continuam fora. */
+          const acaoCli = S2 && S2.pode && S2.pode('cadastrar_clientes');
+          const clienteProjeto = acaoCli && (m.nome === 'clientes' || m.nome === 'centros')
+            ? m.novos.filter(function (x) {
+                return x && (m.nome === 'clientes' || x.tipo === 'projeto') &&
+                  !criados.some(function (c) { return c.id === x.id; }); })
+            : [];
+          m.novos = criados.concat(medicos, clienteProjeto);
           if (!m.novos.length && !m.sumiram.length) continue;
         }
       }
