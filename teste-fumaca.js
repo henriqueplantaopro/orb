@@ -4008,9 +4008,10 @@ function liberarParaFaturar(centro, competencia) {
   verificar('existe diretoria de produtividade', !!D.perfil('produtividade_dir'), '');
   /* v208: a diretoria ganhou "cancelar fechamento de produtividade";
      no resto, a gerência tem o mesmo acesso. */
-  verificar('e gerência de produtividade com o mesmo acesso (salvo cancelar fechamento, que é da diretoria)',
+  /* v267: e "incluir e alterar clientes e projetos", também só dela. */
+  verificar('e gerência de produtividade com o mesmo acesso (salvo cancelar fechamento e cadastrar cliente/projeto, que são da diretoria)',
     JSON.stringify((D.perfil('produtividade_ger') || {}).acoes) ===
-    JSON.stringify(((D.perfil('produtividade_dir') || {}).acoes || []).filter(function (a) { return a !== 'cancelar_produtividade'; })), '');
+    JSON.stringify(((D.perfil('produtividade_dir') || {}).acoes || []).filter(function (a) { return a !== 'cancelar_produtividade' && a !== 'cadastrar_clientes'; })), '');
   verificar('produtividade não paga nem aprova',
     ['pagar', 'aprovar'].every(a => (D.perfil('produtividade_dir').acoes || []).indexOf(a) < 0), '');
   verificar('Bianca e Monique Almeida estão cadastradas',

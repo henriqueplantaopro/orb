@@ -107,7 +107,7 @@ ERP.faturamento = (function () {
      mexe em Cadastros; para quem não mexe, a lista e a quem pedir. */
   function verSemClassificacao() {
     const lista = projetosSemClass();
-    const pode = S.podeMover('cadastros');
+    const pode = S.podeCadastrarClienteProjeto();
     ERP.app.modal({
       titulo: lista.length + ' projeto(s) sem classificação',
       corpo:

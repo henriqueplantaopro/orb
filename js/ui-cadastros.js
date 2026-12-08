@@ -28,7 +28,7 @@ ERP.cadastros = (function () {
       /* Projetos é cadastro: quem tem Cadastros em M (a diretoria de
          produtividade, por exemplo) vê e altera, mesmo sem mexer no
          Financeiro. É a mesma regra que o banco aplica ao gravar. */
-      { id: 'projetos', nome: 'Projetos', req: 'lancar', reqModulo: 'cadastros', conta: function () {
+      { id: 'projetos', nome: 'Projetos', req: 'lancar', reqModulo: 'cadastros', reqAcao: 'cadastrar_clientes', conta: function () {
           return D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo; }).length; } },
       { id: 'armazens', nome: 'Armazéns', req: 'estoque', conta: function () {
           return D.armazens.filter(function (a) { return a.ativo; }).length; } },
@@ -38,7 +38,7 @@ ERP.cadastros = (function () {
           return D.plano.filter(function (p) { return p.nivel === 2; }).length; } }
     ] },
     { titulo: 'Receita', itens: [
-      { id: 'clientes', nome: 'Clientes', req: 'faturar', conta: function () { return D.clientes.length; } },
+      { id: 'clientes', nome: 'Clientes', req: 'faturar', reqAcao: 'cadastrar_clientes', conta: function () { return D.clientes.length; } },
       { id: 'atestados', nome: 'Atestados', req: 'faturar', conta: function () {
           return S.atestadosPendentes().length; } }
     ] },
@@ -49,7 +49,9 @@ ERP.cadastros = (function () {
           return D.credores.filter(function (c) { return c.tipo !== 'medico' && c.ativo !== false; }).length; } }
     ] },
     { titulo: 'Equipe médica', itens: [
-      { id: 'medicos', nome: 'Médicos', req: 'lancar', conta: function () {
+      /* v267: a produtividade cadastra o médico que vai pagar (o
+         banco já deixa: credor tipo médico com Produtividade em M). */
+      { id: 'medicos', nome: 'Médicos', req: 'lancar', reqModulo: 'produtividade', conta: function () {
           return D.credores.filter(function (c) { return c.tipo === 'medico' && c.ativo !== false; }).length; } }
     ] }
   ];
@@ -60,7 +62,8 @@ ERP.cadastros = (function () {
     // o menu mostra só o que o perfil pode abrir
     const visiveis = GRUPOS.map(function (g) {
       return { titulo: g.titulo, itens: g.itens.filter(function (i) {
-        return !i.req || S.pode(i.req) || S.pode('admin') || (i.reqModulo && S.podeMover(i.reqModulo)); }) };
+        return !i.req || S.pode(i.req) || S.pode('admin') || (i.reqModulo && S.podeMover(i.reqModulo)) ||
+          (i.reqAcao && S.pode(i.reqAcao)); }) };
     }).filter(function (g) { return g.itens.length; });
     const todas = [].concat.apply([], visiveis.map(function (g) { return g.itens; }));
     if (!todas.some(function (i) { return i.id === aba; })) aba = todas.length ? todas[0].id : 'estrutura';
@@ -905,7 +908,7 @@ ERP.cadastros = (function () {
             '<button class="btn-sm" id="cad-aplicar-empresa">Aplicar</button>' +
             /* v211: nota única feita à mão — marca os projetos do
                mesmo cliente e agrupa. */
-            (S.podeMover('cadastros')
+            (S.podeCadastrarClienteProjeto()
               ? '<button class="btn-sm" id="cad-agrupar">Nota única…</button>' +
                 (marcados.some(function (c) { return c.grupo_faturamento; })
                   ? '<button class="btn-sm" id="cad-desagrupar">Tirar da nota única</button>' : '')
@@ -1297,9 +1300,9 @@ ERP.cadastros = (function () {
         });
       },
       acoes: [{ txt: c ? 'Salvar' : 'Cadastrar', cls: 'btn-aprovar', fn: function () {
-        if (!S.podeMover('cadastros')) {
-          return ERP.app.aviso('Seu perfil vê os cadastros, mas não altera. Peça em Administração › Perfis ' +
-            'o nível M em Cadastros.', 'erro');
+        if (!S.podeCadastrarClienteProjeto()) {
+          return ERP.app.aviso('Seu perfil vê os cadastros, mas não altera projetos. Peça em Administração › Perfis ' +
+            'a ação "Incluir e alterar clientes e projetos" (ou Cadastros em M).', 'erro');
         }
         const nome = U.val('pj-nome');
         if (!nome) return ERP.app.aviso('Informe o nome do projeto.', 'erro');
@@ -1809,7 +1812,10 @@ ERP.cadastros = (function () {
           U.esc(c ? (c.razao_social || '') : '') + '"></div>' +
         '<div><label>CPF / CNPJ</label><input id="cd-doc" inputmode="numeric" value="' +
           U.esc(c ? (c.documento || '') : '') + '"></div></div>' +
-        '<div class="row3"><div><label>Tipo</label><select id="cd-tipo"' + trava + '>' +
+        /* Sem Cadastros em M (a produtividade), o cadastro aberto pela
+           aba Médicos é de médico e continua de médico. */
+        '<div class="row3"><div><label>Tipo</label><select id="cd-tipo"' +
+          (trava || (ehMedico && !S.podeMover('cadastros') ? ' disabled' : '')) + '>' +
           ['medico', 'fornecedor', 'orgao', 'socio', 'outro'].map(function (t) {
             return '<option value="' + t + '"' + ((c ? c.tipo : tipoPadrao) === t ? ' selected' : '') + '>' + t + '</option>';
           }).join('') + '</select></div>' +
