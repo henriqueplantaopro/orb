@@ -13,7 +13,91 @@ ERP.produtividade = (function () {
   let fLote = {};   // filtros da aba de lançamentos
   let soFicaramParaTras = true; /* v268: abre filtrado */   // aba Pendentes: só quem ficou de fora de fechamento já pago   // id do lote (já lançado) aberto no detalhe
 
+  /* ── HISTÓRICO (v269) ───────────────────────────────────
+     Só o administrador. Lê a aba "Lançar" da planilha de histórico
+     (Código · Projeto · Competência · Médico · CRM · Plantões · Horas ·
+     Valor · Origem), mostra o que vai entrar por projeto e mês e só
+     então grava. */
+  let histLinhas = null, histArquivo = '';
+  function desenharHistorico() {
+    const box = U.el('pr-historico');
+    if (!box) return;
+    if (!S.pode('admin')) { box.innerHTML = ''; return; }
+    const pv = histLinhas ? S.previaHistoricoProdutividade(histLinhas) : null;
+    const rot = { importar: '<span class="badge b-pago">vai entrar</span>', ja_existe: '<span class="badge">já existe — pula</span>',
+      sem_projeto: '<span class="badge b-reprovado">projeto não encontrado</span>',
+      competencia_fechada: '<span class="badge b-reprovado">competência fechada</span>',
+      competencia_invalida: '<span class="badge b-reprovado">competência inválida</span>' };
+    const entra = pv ? pv.filter(function (g) { return g.situacao === 'importar'; }) : [];
+    const soma = function (arr) { return Math.round(arr.reduce(function (a, g) { return a + g.valor; }, 0) * 100) / 100; };
+    box.innerHTML = '<details class="card" style="margin-top:18px;padding:10px 14px"' + (pv ? ' open' : '') + '>' +
+      '<summary><b>Importar histórico de produtividade</b> <span class="sub">— administrador · planilha "Histórico produtividade" (aba Lançar)</span></summary>' +
+      '<div class="ajuda">Cada projeto × competência vira um fechamento <b>histórico</b>, confirmado, com os títulos já ' +
+        'quitados como "pago fora do sistema": o custo entra no resultado da competência, mas nada vai para contas a pagar, ' +
+        'remessa, conciliação ou caixa. Projeto e competência que já têm fechamento ficam de fora. Para desfazer, cancele o fechamento histórico.</div>' +
+      '<input type="file" id="pr-hist-arq" accept=".xlsx" style="border:none;padding:0;width:auto">' +
+      (pv ? '<div class="ajuda" style="margin-top:8px">' + U.esc(histArquivo) + ': ' + pv.length + ' projeto(s) × competência · ' +
+          entra.length + ' vão entrar (' + U.brl(soma(entra)) + ') · ' + (pv.length - entra.length) + ' ficam de fora</div>' +
+        '<div class="tabela-rolagem" style="max-height:420px;overflow:auto"><table><thead><tr><th>Projeto</th><th>Competência</th>' +
+          '<th class="num">Médicos</th><th class="num">Sem detalhe</th><th class="num">Valor</th><th>Situação</th></tr></thead><tbody>' +
+          pv.map(function (g) {
+            return '<tr><td class="desc">' + U.esc(g.projeto || g.codigo) + '</td><td class="mono">' + U.fComp(g.competencia) + '</td>' +
+              '<td class="num">' + g.medicos + '</td><td class="num">' + (g.sem_detalhe ? U.brl(g.sem_detalhe) : '—') + '</td>' +
+              '<td class="num">' + U.brl(g.valor) + '</td><td>' + (rot[g.situacao] || g.situacao) + '</td></tr>';
+          }).join('') + '</tbody></table></div>' +
+        '<div class="ap-acoes" style="margin-top:8px"><button class="btn-linha" id="pr-hist-ok"' + (entra.length ? '' : ' disabled') +
+          '>Importar ' + entra.length + ' fechamento(s) históricos</button> <button class="btn-sm" id="pr-hist-limpar">Descartar</button></div>'
+        : '') +
+      '</details>';
+    U.el('pr-hist-arq').addEventListener('change', function (e) {
+      const arq = e.target.files && e.target.files[0];
+      if (!arq) return;
+      const leitor = new FileReader();
+      leitor.onload = function () {
+        try {
+          const wb = XLSX.read(new Uint8Array(leitor.result), { type: 'array' });
+          const aba = wb.Sheets['Lançar'] || wb.Sheets['Lancar'];
+          if (!aba) return ERP.app.aviso('A planilha não tem a aba "Lançar".', 'erro');
+          const rows = XLSX.utils.sheet_to_json(aba, { defval: '' });
+          const num = function (v) { return typeof v === 'number' ? v : U.parseValor(String(v || '')) || 0; };
+          const comp = function (v) {
+            const t = String(v || '').trim(); const m = t.match(/^(\d{2})\/(\d{4})$/);
+            return m ? m[2] + '-' + m[1] : t;
+          };
+          histLinhas = rows.map(function (r) {
+            return { codigo: String(r['Código'] || '').trim(), projeto: String(r['Projeto no sistema'] || r['Projeto'] || '').trim(),
+              competencia: comp(r['Competência']), medico: String(r['Médico'] || '').trim(), crm: String(r['CRM'] || '').trim(),
+              plantoes: num(r['Plantões']), horas: num(r['Horas']), valor: num(r['Valor (R$)'] || r['Valor']),
+              origem: String(r['Origem'] || '').trim() };
+          }).filter(function (l) { return l.competencia && l.valor > 0; });
+          histArquivo = arq.name;
+          desenharHistorico();
+        } catch (err) { ERP.app.aviso('Não consegui ler a planilha: ' + err.message, 'erro'); }
+      };
+      leitor.readAsArrayBuffer(arq);
+    });
+    if (U.el('pr-hist-limpar')) U.el('pr-hist-limpar').addEventListener('click', function () { histLinhas = null; desenharHistorico(); });
+    if (U.el('pr-hist-ok')) U.el('pr-hist-ok').addEventListener('click', function () {
+      ERP.app.modal({
+        titulo: 'Importar histórico de produtividade',
+        corpo: '<p>Vão entrar <b>' + entra.length + ' fechamento(s)</b>, ' + U.brl(soma(entra)) + ', já quitados como pago fora do sistema. ' +
+          'Médicos que não existem no cadastro são criados (só nome e CRM).</p>',
+        acoes: [{ txt: 'Importar', cls: 'btn-aprovar', fn: function () {
+          const r = S.importarHistoricoProdutividade(histLinhas, { arquivo: histArquivo });
+          if (ERP.app.erroDoRetorno(r)) return;
+          ERP.app.fecharModal();
+          histLinhas = null; desenharHistorico();
+          if (ERP.contas && ERP.contas.render) ERP.contas.render();
+          ERP.app.aviso(r.feitos.length + ' fechamento(s) históricos importados · ' + r.novos_medicos + ' médico(s) cadastrados. ' +
+            'São milhares de linhas: não feche a aba até o sistema terminar de gravar (cerca de 1 minuto)' +
+            (r.erros.length ? ' · ' + r.erros.length + ' erro(s): ' + r.erros.slice(0, 3).join(' | ') : ''), r.erros.length ? 'erro' : 'ok');
+        } }]
+      });
+    });
+  }
+
   function montar() {
+    desenharHistorico();
     U.el('pr-arquivo').addEventListener('change', abrir);
     if (U.el('pr-fechar')) U.el('pr-fechar').addEventListener('click', fecharArquivo);
     document.querySelectorAll('#pr-nav button').forEach(function (b) {
@@ -25,6 +109,7 @@ ERP.produtividade = (function () {
         U.el('pr-aba-lotes').style.display = b.dataset.praba === 'lotes' ? '' : 'none';
         U.el('pr-aba-cobertura').style.display = b.dataset.praba === 'cobertura' ? '' : 'none';
         U.el('pr-aba-pendentes').style.display = b.dataset.praba === 'pendentes' ? '' : 'none';
+        if (b.dataset.praba === 'importar') desenharHistorico();
         if (b.dataset.praba !== 'importar' && alvoImport) { alvoImport = null; desenharAlvo(); }
         if (b.dataset.praba === 'pendentes') renderPendentes();
         if (b.dataset.praba === 'lotes') { loteAberto = null; renderLotes(); }
@@ -4729,6 +4814,6 @@ ERP.produtividade = (function () {
     return aplicarDigitado(id);
   }
 
-  return { montar: montar, ler: ler, formularioBancario: function (o) { return formularioBancario(o); },
+  return { montar: montar, ler: ler, historico: desenharHistorico, formularioBancario: function (o) { return formularioBancario(o); },
     relatorioDe: relatorioDe };
 })();
