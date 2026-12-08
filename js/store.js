@@ -10495,6 +10495,134 @@ ERP.store = (function () {
   }
 
   /* Situação do fechamento para a lista de lançamentos. */
+  /* ── HISTÓRICO DE PRODUTIVIDADE (v269) ──────────────────
+     O ano anterior ao sistema entra de uma vez, para o resultado por
+     projeto ter custo nos meses em que a produtividade era controlada
+     na planilha. Cada projeto × competência vira um fechamento
+     marcado `historico`, confirmado, com um título por médico (ou um
+     só, sem detalhe, quando o valor veio da DRE manual). Os títulos
+     nascem QUITADOS SEM CAIXA ("pago fora do sistema"): o custo entra
+     na competência, mas nada aparece no contas a pagar, na remessa,
+     na conciliação nem no fluxo de caixa — o dinheiro daquela época
+     já saiu e não passou por aqui.
+
+     Não sobrescreve: projeto + competência que já tem fechamento vivo
+     fica de fora (é o que já foi importado pela tela normal). Desfaz-se
+     cancelando o fechamento histórico. */
+  const normHist = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const NOME_SEM_DETALHE = 'PRODUTIVIDADE HISTÓRICA (sem detalhe por médico)';
+  function projetoDoHistorico(codigo, nome) {
+    const ps = D.centros.filter(function (c) { return c.tipo === 'projeto'; });
+    const n = normHist(nome);
+    return (n && ps.find(function (c) { return normHist(c.curto) === n || normHist(c.nome) === n; })) ||
+      (codigo && ps.filter(function (c) { return String(c.codigo || '') === String(codigo); }).length === 1
+        ? ps.find(function (c) { return String(c.codigo || '') === String(codigo); }) : null) || null;
+  }
+  function previaHistoricoProdutividade(linhas) {
+    const grupos = {}, ordem = [];
+    (linhas || []).forEach(function (l) {
+      const v = Math.round((Number(l.valor) || 0) * 100) / 100;
+      if (!(v > 0)) return;
+      const k = (l.codigo || '') + '|' + (l.projeto || '') + '|' + l.competencia;
+      if (!grupos[k]) {
+        const c = projetoDoHistorico(l.codigo, l.projeto);
+        grupos[k] = { projeto: l.projeto, codigo: l.codigo || '', competencia: l.competencia, centro: c ? c.id : null,
+          linhas: [], valor: 0, medicos: 0, sem_detalhe: 0 };
+        ordem.push(k);
+      }
+      const g = grupos[k];
+      g.linhas.push(Object.assign({}, l, { valor: v }));
+      g.valor = Math.round((g.valor + v) * 100) / 100;
+      if (l.medico) g.medicos++; else g.sem_detalhe = Math.round((g.sem_detalhe + v) * 100) / 100;
+    });
+    const trava = st.parametros.travar_competencia_ate;
+    return ordem.map(function (k) {
+      const g = grupos[k];
+      g.situacao = !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(g.competencia)) ? 'competencia_invalida'
+        : !g.centro ? 'sem_projeto'
+        : fechamentosVivosDe(g.centro, g.competencia).length ? 'ja_existe'
+        : trava && g.competencia <= trava ? 'competencia_fechada'
+        : 'importar';
+      return g;
+    });
+  }
+  function importarHistoricoProdutividade(linhas, opcoes) {
+    opcoes = opcoes || {};
+    if (!pode('admin')) return { erro: 'Só o administrador importa o histórico de produtividade.' };
+    const conta = opcoes.conta || '3.01';
+    if (!(D.plano || []).some(function (c) { return c.cod === conta; })) {
+      return { erro: 'A natureza ' + conta + ' não existe no plano de contas.' };
+    }
+    const grupos = previaHistoricoProdutividade(linhas);
+    const medicos = {};
+    D.credores.forEach(function (c) { if ((c.tipo || 'medico') === 'medico') medicos[normHist(c.nome)] = c; });
+    let novosMedicos = 0;
+    const credorDe = function (nome, crm) {
+      const k = normHist(nome || NOME_SEM_DETALHE);
+      if (medicos[k]) return medicos[k].id;
+      const c = { id: novoId('cr'), nome: String(nome || NOME_SEM_DETALHE).trim(), tipo: 'medico', ativo: true,
+        conta_padrao: conta, crm: crm || '', origem_cadastro: 'histórico de produtividade' };
+      D.credores.push(c); medicos[k] = c; novosMedicos++;
+      logar('credor', c.id, 'cadastrou médico pelo histórico de produtividade', c.nome);
+      return c.id;
+    };
+    const ultimoDia = function (comp) {
+      const y = +comp.slice(0, 4), m = +comp.slice(5, 7);
+      return comp + '-' + String(new Date(y, m, 0).getDate()).padStart(2, '0');
+    };
+    const feitos = [], pulados = [], erros = [];
+    grupos.forEach(function (g) {
+      if (g.situacao !== 'importar') { pulados.push(g); return; }
+      const dia = ultimoDia(g.competencia);
+      const ids = [];
+      let valor = 0;
+      g.linhas.forEach(function (l, i) {
+        const credor = credorDe(l.medico, l.crm);
+        const semDet = !l.medico;
+        const r = criarTitulo({
+          _interno: true,
+          descricao: (semDet ? 'Produtividade histórica (sem detalhe) ' : 'Produtividade histórica ') + U.fComp(g.competencia) +
+            (l.plantoes ? ' — ' + l.plantoes + (l.plantoes > 1 ? ' plantões' : ' plantão') : '') +
+            (l.origem === 'complemento' ? ' · complemento da DRE manual' : ''),
+          documento: '', sem_nf: true, nf_dispensada: true, tipo_titulo: 'medicao', credor: credor,
+          conta: conta, centro: g.centro, emissao: dia,
+          origem: 'produtividade', origem_ref: 'HIST-' + g.centro + '-' + g.competencia + '-' + (i + 1),
+          itens: [{ setor: semDet ? 'Sem detalhe por médico' : 'Histórico PegaPlantão', tipo: l.origem || 'relatório',
+            qtd: l.plantoes || 0, minutos: Math.round((l.horas || 0) * 60), valor: l.valor, unidade: 'plantao' }],
+          obs: 'Histórico importado (' + (opcoes.arquivo || 'planilha') + ') — pago fora do sistema'
+        }, [{ num: 1, venc: dia, comp: g.competencia, valor: l.valor }]);
+        if (!r.ok) { erros.push((g.projeto || '') + ' ' + U.fComp(g.competencia) + ' · ' + (l.medico || 'sem detalhe') + ': ' + r.erro); return; }
+        r.titulo.historico = true;
+        ids.push(r.titulo.id);
+        valor += l.valor;
+        st.parcelas.filter(function (p) { return p.titulo_id === r.titulo.id; }).forEach(function (p) {
+          p.aprovacao = 'aprovado';
+          p.historico = true;
+          st.pagamentos.push({ id: novoId('pg'), parcela_id: p.id, data: dia, valor: 0, desconto: p.valor,
+            juros: 0, multa: 0, banco: null, empresa: null, forma: 'Histórico',
+            obs: 'Pago fora do sistema — histórico de produtividade', situacao: 'liquidado', estornado: false,
+            usuario: (usuario() || {}).nome || '', usuario_id: (usuario() || {}).id || null,
+            criado_em: new Date(), historico: true });
+          mudouPagamentos();
+          recalcular(p.id);
+        });
+      });
+      if (!ids.length) return;
+      const l = registrarLoteProdutividade({ centro: g.centro, competencia: g.competencia,
+        arquivo: 'Histórico · ' + (opcoes.arquivo || 'planilha'), periodo: g.periodo || '',
+        titulo_ids: ids, medicos: ids.length, valor: valor, valor_produtividade: valor });
+      if (l.erro) { erros.push(l.erro); return; }
+      l.historico = true;
+      l.confirmado = true; l.confirmado_em = new Date(); l.confirmado_por = 'histórico importado';
+      feitos.push({ projeto: g.projeto, competencia: g.competencia, titulos: ids.length, valor: Math.round(valor * 100) / 100 });
+    });
+    logar('produtividade', 'historico', 'importou histórico de produtividade',
+      feitos.length + ' fechamento(s) · ' + U.brl(feitos.reduce(function (a, f) { return a + f.valor; }, 0)) +
+      ' · ' + pulados.length + ' pulado(s)');
+    return { ok: true, feitos: feitos, pulados: pulados, erros: erros, novos_medicos: novosMedicos };
+  }
+
   /* ── CONCILIADO É CONFIRMADO (v268) ─────────────────────
      Produtividade que já teve médico pago pelo extrato está, na
      prática, confirmada: o dinheiro saiu. A confirmação "de papel" da
@@ -25080,7 +25208,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,

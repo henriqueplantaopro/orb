@@ -366,6 +366,7 @@ ERP.app = (function () {
       if (m !== null && m >= 2) ERP.dadosRemoto.recarregar(true);
     }
     if (id === 'ativos' && ERP.ativos) setTimeout(function () { ERP.ativos.render(); }, 0);
+    if (id === 'produtividade' && ERP.produtividade && ERP.produtividade.historico) ERP.produtividade.historico();
     /* Faturamento abre na Previsão: é o começo do fluxo (previsão →
        confirmado → autorizado → liberado → faturado). */
     /* Abrir o módulo cai no Status, que é a primeira aba e a tela onde

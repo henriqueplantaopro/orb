@@ -1826,8 +1826,25 @@ ERP.persistencia = (function () {
            conciliado (com `valor_retido`) derrubava o lote inteiro com
            "null value in column valor_retido", e a conciliação ia
            junto. Agora o campo que falta recebe o padrão da coluna. */
-        const { data, error } = await c.from(m.def.tabela)
-          .upsert(linhas, { onConflict: 'id', defaultToNull: false }).select('id');
+        /* v269: EM BLOCOS DE 400. A importação do histórico manda
+           milhares de títulos de uma vez; num pedido só, o corpo passa de
+           megabytes e a política de cada linha estoura o tempo do banco.
+           Em blocos, cada um é rápido — e o resto do código vê o mesmo
+           { data, error } de antes. */
+        const { data, error } = await (async function () {
+          const BLOCO = 400;
+          if (linhas.length <= BLOCO) {
+            return c.from(m.def.tabela).upsert(linhas, { onConflict: 'id', defaultToNull: false }).select('id');
+          }
+          let todos = [];
+          for (let i = 0; i < linhas.length; i += BLOCO) {
+            const r = await c.from(m.def.tabela)
+              .upsert(linhas.slice(i, i + BLOCO), { onConflict: 'id', defaultToNull: false }).select('id');
+            if (r.error) return { data: todos, error: r.error };
+            todos = todos.concat(r.data || []);
+          }
+          return { data: todos, error: null };
+        })();
         if (error && /duplicate key|23505/i.test(error.message || '')) {
           /* Idem: já está no banco. Com upsert isto é raro, mas
              acontece quando a tabela tem outra chave única. */
