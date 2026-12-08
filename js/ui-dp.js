@@ -15,6 +15,26 @@ ERP.dp = (function () {
   const U = ERP.util, D = ERP.dados, S = ERP.store;
   let abaAtual = 'funcionarios';
   let funcionarioEmEdicao = null;
+  /* v270: HORAS EM hh:mm. O campo era decimal — 35 minutos tinham de
+     ser digitados 0,583. Agora aceita 00:35, 0:35 ou 0,35 (tudo = 35
+     minutos); só dígitos são horas inteiras (96 = 96:00). Mostra sempre hh:mm. Guarda em horas decimais. */
+  function lerHoras(txt) {
+    const t = String(txt == null ? '' : txt).trim();
+    if (!t) return 0;
+    let h, m;
+    const sep = t.match(/^(\d{1,3})\s*[:,.hH]\s*(\d{1,2})$/);
+    if (sep) { h = +sep[1]; m = +sep[2]; }
+    /* Só dígitos = horas inteiras: 96 é 96:00, 108 é 108:00. */
+    else if (/^\d{1,4}$/.test(t)) { h = +t; m = 0; }
+    else return NaN;
+    if (m > 59) return NaN;
+    return h + m / 60;
+  }
+  function fHoras(dec) {
+    const min = Math.round((Number(dec) || 0) * 60);
+    return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
+  }
+  const CAMPOS_HORA = ['he50_horas', 'he100_horas', 'horas_noturnas'];
   let ajustesFolha = {};   // { funcionarioId: { he50_horas, he100_horas, faltas_dias, ... } } — só desta sessão
   let ajustesFolhaComp = null;
   let modoComplementar = false;   // prévia só de quem ficou fora de uma folha já fechada   // de qual competência são os ajustes acima — ver renderFolha
@@ -612,13 +632,12 @@ ERP.dp = (function () {
     box.innerHTML = avisoErro +
       '<table class="parcelas tab-cabe tab-folha"><thead><tr><th style="width:12%">Funcionário</th>' +
         '<th class="num cv">Sal. base</th>' +
-        '<th class="num ce">HE 50%</th><th class="num ce">HE 100%</th>' +
+        '<th class="num ce" title="hh:mm — 35 minutos = 00:35">HE 50%</th><th class="num ce" title="hh:mm">HE 100%</th>' +
         /* ADICIONAL NOTURNO NA GRADE. Existia só dentro de "Mais
            ajustes", um funcionário por vez: numa folha com vinte e
            um plantonistas, isso são vinte e uma janelas. Aqui ele é
            digitado na linha, como a hora extra. */
-        '<th class="num ce" title="horas de relógio trabalhadas entre 22h e 5h — ' +
-          'a conversão da hora noturna reduzida é do sistema">Not. (h)</th>' +
+        '<th class="num ce" title="horas noturnas em hh:mm (as da contabilidade: 12 plantões = 96:00)">Not. (hh:mm)</th>' +
         '<th class="num ce" title="faltas em dias">Faltas</th>' +
         '<th class="num cv" title="Insalubridade / periculosidade">Insal/Peric</th>' +
         '<th class="num cv" title="Salário-família">Sal.-fam.</th>' +
@@ -645,9 +664,9 @@ ERP.dp = (function () {
           return '<tr>' +
             '<td class="nome trunca" title="' + U.esc(x.f.nome) + '">' + U.esc(x.f.nome) + '</td>' +
             '<td class="num">' + U.brl(x.f.salario_base) + '</td>' +
-            '<td><input class="num" data-fn="' + x.f.id + '" data-c="he50_horas" inputmode="decimal" min="0" value="' + U.num(ajusteAtual.he50_horas || 0) + '"></td>' +
-            '<td><input class="num" data-fn="' + x.f.id + '" data-c="he100_horas" inputmode="decimal" min="0" value="' + U.num(ajusteAtual.he100_horas || 0) + '"></td>' +
-            '<td><input class="num" data-fn="' + x.f.id + '" data-c="horas_noturnas" inputmode="decimal" min="0" value="' + U.num(ajusteAtual.horas_noturnas || 0) + '"></td>' +
+            '<td><input class="num" data-fn="' + x.f.id + '" data-c="he50_horas" inputmode="numeric" placeholder="00:00" value="' + fHoras(ajusteAtual.he50_horas || 0) + '"></td>' +
+            '<td><input class="num" data-fn="' + x.f.id + '" data-c="he100_horas" inputmode="numeric" placeholder="00:00" value="' + fHoras(ajusteAtual.he100_horas || 0) + '"></td>' +
+            '<td><input class="num" data-fn="' + x.f.id + '" data-c="horas_noturnas" inputmode="numeric" placeholder="00:00" value="' + fHoras(ajusteAtual.horas_noturnas || 0) + '"></td>' +
             '<td><input class="num" data-fn="' + x.f.id + '" data-c="faltas_dias" inputmode="decimal" min="0" value="' + U.num(ajusteAtual.faltas_dias || 0) + '"></td>' +
             '<td class="num">' + U.brl(insalPericul) + '</td>' +
             '<td class="num">' + U.brl(x.h.salario_familia || 0) + '</td>' +
@@ -682,7 +701,11 @@ ERP.dp = (function () {
       inp.addEventListener('change', function () {
         const fid = this.dataset.fn, campo = this.dataset.c;
         ajustesFolha[fid] = ajustesFolha[fid] || {};
-        ajustesFolha[fid][campo] = U.parseValor(this.value);
+        if (CAMPOS_HORA.indexOf(campo) > -1) {
+          const h = lerHoras(this.value);
+          if (!isFinite(h)) { ERP.app.aviso('Hora inválida: "' + this.value + '". Use hh:mm — 35 minutos = 00:35.', 'erro'); this.value = fHoras(ajustesFolha[fid][campo] || 0); return; }
+          ajustesFolha[fid][campo] = h;
+        } else ajustesFolha[fid][campo] = U.parseValor(this.value);
         renderPreviaFolha(comp, ativos);
       });
     });
@@ -1315,9 +1338,9 @@ ERP.dp = (function () {
       '</div>' +
       '<div id="dp-rc-opcoes"></div>' +
       '<h3 style="font-size:12px;margin:10px 0 4px">Horas pendentes de pagar no saldo do mês (opcional)</h3>' +
-      '<div class="row3"><div><label>HE 50% (h)</label><input class="num" id="dp-rc-he50" inputmode="decimal" value="0"></div>' +
-        '<div><label>HE 100% (h)</label><input class="num" id="dp-rc-he100" inputmode="decimal" value="0"></div>' +
-        '<div><label>Noturnas (h)</label><input class="num" id="dp-rc-noturno" inputmode="decimal" value="0"></div></div>' +
+      '<div class="row3"><div><label>HE 50% (hh:mm)</label><input class="num" id="dp-rc-he50" inputmode="numeric" placeholder="00:00" value="00:00"></div>' +
+        '<div><label>HE 100% (hh:mm)</label><input class="num" id="dp-rc-he100" inputmode="numeric" placeholder="00:00" value="00:00"></div>' +
+        '<div><label>Noturnas (hh:mm)</label><input class="num" id="dp-rc-noturno" inputmode="numeric" placeholder="00:00" value="00:00"></div></div>' +
       '<div class="ajuda">Só preencha se houver hora extra ou adicional noturno ainda não pago do mês da saída — o DSR sobre elas entra sozinho no cálculo.</div>' +
       '<h3 style="font-size:12px;margin:10px 0 4px">Gratificação e VT/VR do mês (opcional)</h3>' +
       '<div class="row3"><div><label>Gratificação (valor)</label><input class="num" id="dp-rc-grat" inputmode="decimal" value="0"></div>' +
@@ -1435,9 +1458,9 @@ ERP.dp = (function () {
     if (tipo === 'sem_justa_causa' || tipo === 'acordo' || tipo === 'rescisao_indireta') opcoes.avisoIndenizado = U.el('dp-rc-aviso').checked;
     if (tipo === 'pedido_demissao') opcoes.avisoCumprido = U.el('dp-rc-aviso-cumprido').checked;
     if (tipo === 'termino_experiencia' && U.val('dp-rc-fim-previsto')) opcoes.dataFimPrevista = U.val('dp-rc-fim-previsto');
-    opcoes.he50_horas = U.parseValor(U.val('dp-rc-he50'));
-    opcoes.he100_horas = U.parseValor(U.val('dp-rc-he100'));
-    opcoes.horas_noturnas = U.parseValor(U.val('dp-rc-noturno'));
+    opcoes.he50_horas = lerHoras(U.val('dp-rc-he50')) || 0;
+    opcoes.he100_horas = lerHoras(U.val('dp-rc-he100')) || 0;
+    opcoes.horas_noturnas = lerHoras(U.val('dp-rc-noturno')) || 0;
     opcoes.gratificacao_valor = U.parseValor(U.val('dp-rc-grat'));
     if (U.val('dp-rc-vt') !== '') opcoes.vt_desconto_valor = U.parseValor(U.val('dp-rc-vt'));
     if (U.val('dp-rc-vr') !== '') opcoes.vr_desconto_valor = U.parseValor(U.val('dp-rc-vr'));
@@ -1887,10 +1910,10 @@ ERP.dp = (function () {
           '<input class="num" id="dp-not-pct" value="' + U.num(dp.adicional_noturno_pct || 20) + '"' +
           (podeEditar ? '' : ' disabled') + '></div>' +
         '<div><label class="marcar"><input type="checkbox" id="dp-not-reduzida"' +
-          (dp.hora_noturna_reduzida ? ' checked' : '') + (podeEditar ? '' : ' disabled') + '>' +
-          '<span>Hora noturna reduzida (52min30s)</span></label>' +
-          '<div class="ajuda">CLT art. 73 §1º: 7h de relógio entre 22h e 5h valem 8h noturnas. ' +
-            'Desligue só se o seu ponto já entregar as horas convertidas.</div></div>' +
+          (dp.noturno_em_horas_de_relogio ? ' checked' : '') + (podeEditar ? '' : ' disabled') + '>' +
+          '<span>Lanço as horas noturnas em horas de relógio</span></label>' +
+          '<div class="ajuda">Desligado (padrão, igual à contabilidade): o número lançado já são horas noturnas ' +
+            '(12 plantões = 96h). Ligado: o sistema converte de relógio para noturna (7h = 8h, CLT art. 73 §1º).</div></div>' +
         /* A TRAVA DOS DADOS DE PAGAMENTO, visível e reversível.
            Ela existe contra um risco real — quem cadastra sozinho
            pode cadastrar o próprio PIX — e está desligada a pedido.
@@ -1951,7 +1974,7 @@ ERP.dp = (function () {
           aliquota_rat_fap: U.parseValor(U.val('dp-rat-fap')),
           aliquota_terceiros: U.parseValor(U.val('dp-terceiros')),
           adicional_noturno_pct: U.parseValor(U.val('dp-not-pct')),
-          hora_noturna_reduzida: U.el('dp-not-reduzida').checked,
+          noturno_em_horas_de_relogio: U.el('dp-not-reduzida').checked,
           exigir_aprovacao_pagamento: U.el('dp-exigir-aprov').checked
         } });
         if (ERP.app.erroDoRetorno(r)) return;

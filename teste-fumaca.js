@@ -999,13 +999,17 @@ console.log('20/12/2026 é dia da semana (0=dom,6=sáb):', d.getUTCDay());
     JSON.stringify(mem.partes));
   /* Onde a conta antiga ("parcela a deduzir" 24,32 publicada, no lugar
      de 24,315) errava o centavo: R$ 1.800 = 121,575 + 16,11 = 137,685. */
-  verificar('INSS R$ 1.800,00 = 137,69 (a parcela a deduzir arredondada dava 137,68)',
-    S.calcularINSS(1800) === 137.69, S.calcularINSS(1800));
-  verificar('INSS salário mínimo (1.621,00) = 121,58', S.calcularINSS(1621) === 121.58, S.calcularINSS(1621));
+  /* v270: a folha REAL da contabilidade (Ana Letícia, 11/2026) mostrou a
+     regra dela: base × alíquota − parcela a deduzir publicada, TRUNCADO.
+     2.014,19 → 156,95. Com isso 1.800 → 137,68 e o mínimo → 121,57. */
+  verificar('INSS 2.014,19 = 156,95 (holerite real da contabilidade)', S.calcularINSS(2014.19) === 156.95, S.calcularINSS(2014.19));
+  verificar('INSS R$ 1.800,00 = 137,68 (parcela a deduzir publicada, truncado)',
+    S.calcularINSS(1800) === 137.68, S.calcularINSS(1800));
+  verificar('INSS salário mínimo (1.621,00) = 121,57', S.calcularINSS(1621) === 121.57, S.calcularINSS(1621));
   verificar('INSS no teto (8.475,55) = 988,09 — o teto oficial, arredondando só no fim',
     S.calcularINSS(8475.55) === 988.09, S.calcularINSS(8475.55));
   verificar('INSS acima do teto continua 988,09', S.calcularINSS(20000) === 988.09, S.calcularINSS(20000));
-  verificar('FGTS segue 8% fixo sobre a base, sem faixa', S.calcularFGTS(3190.95) === 255.28, S.calcularFGTS(3190.95));
+  verificar('FGTS segue 8% fixo sobre a base, sem faixa, truncado (como a contabilidade)', S.calcularFGTS(3190.95) === 255.27 && S.calcularFGTS(2014.19) === 161.13, S.calcularFGTS(3190.95));
 })();
 
 // ── IRRF: desconto simplificado SUBSTITUI INSS + dependentes + pensão (valores do relatório de QA da v73) ──
@@ -11775,19 +11779,21 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   D.parametrosDP.exigir_aprovacao_pagamento = false;
   D.funcionario(f.funcionario.id).pagamento_aprovado = true;
 
-  /* ADICIONAL NOTURNO com a hora reduzida do art. 73 §1º. */
+  /* ADICIONAL NOTURNO com a hora reduzida do art. 73 §1º — v270: só
+     quando o lançamento é em horas de relógio (parâmetro ligado). */
+  D.parametrosDP.noturno_em_horas_de_relogio = true;
   const comp = '2082-03';
   const fn = D.funcionario(f.funcionario.id);
   const h = S.calcularHolerite(fn.id, comp, S.extrasComDiasPadrao(fn, comp, { horas_noturnas: 7 }));
   const linha = (h.proventos || []).find(p => p.codigo === '103');
-  const valorHora = Math.round(3000 / 220 * 100) / 100;
+  const valorHora = 3000 / 220;
   verificar('v146 — 7h de relogio viram 8h noturnas (art. 73 §1º)',
     !!linha && Math.abs(linha.valor - Math.round(valorHora * 0.2 * 8 * 100) / 100) < 0.02,
     linha ? String(linha.valor) : '(sem linha)');
   verificar('v146 — e o holerite escreve a conversao',
     !!linha && /de rel.gio = 8,00h noturnas/.test(linha.descricao) && /art\. 73/.test(linha.descricao),
     linha ? linha.descricao : '');
-  D.parametrosDP.hora_noturna_reduzida = false;
+  D.parametrosDP.noturno_em_horas_de_relogio = false;
   const h2 = S.calcularHolerite(fn.id, comp, S.extrasComDiasPadrao(fn, comp, { horas_noturnas: 7 }));
   const l2 = (h2.proventos || []).find(p => p.codigo === '103');
   verificar('v146 — desligada a reducao, volta a hora de relogio',

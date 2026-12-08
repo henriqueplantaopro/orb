@@ -2285,7 +2285,7 @@ ERP.store = (function () {
     /* Parâmetros de LIGA/DESLIGA não têm faixa numérica — e sem esta
        lista eles caíam em "parâmetro desconhecido", que é o jeito
        mais silencioso de uma opção nova nunca chegar ao banco. */
-    const LIGA_DESLIGA_DP = ['hora_noturna_reduzida', 'exigir_aprovacao_pagamento'];
+    const LIGA_DESLIGA_DP = ['hora_noturna_reduzida', 'noturno_em_horas_de_relogio', 'exigir_aprovacao_pagamento'];
     const foraDaFaixa = Object.keys((nova.parametros || {})).map(function (k) {
       if (LIGA_DESLIGA_DP.indexOf(k) > -1) {
         return typeof nova.parametros[k] === 'boolean' ? null : k + ': informe ligado ou desligado';
@@ -5750,8 +5750,25 @@ ERP.store = (function () {
     if (base <= 0) return 0;
     const t = D.tabelaINSS;
     const ultima = t.faixas[t.faixas.length - 1];
-    if (base > ultima.ate) return t.teto_contribuicao;
-    return Math.round(inssPorFaixa(base).total * 100 + 1e-9) / 100;
+    if (base >= ultima.ate) return t.teto_contribuicao;
+    /* v270: COMO A FOLHA DA CONTABILIDADE. Base × alíquota da faixa
+       menos a parcela a deduzir oficial (arredondada no centavo, como a
+       Portaria publica: 24,32 · 111,40 · 198,49), TRUNCADO no centavo.
+       Confere com os dois holerites dela: 2.014,19 → 156,95 e
+       3.190,95 → 271,51. (Somando faixa a faixa e arredondando dava
+       156,96.) */
+    const faixas = t.faixas;
+    let piso = 0, deduzir = 0, prevAliq = 0;
+    for (let i = 0; i < faixas.length; i++) {
+      const aliq = Number(faixas[i].aliquota);
+      deduzir += piso * (aliq - prevAliq) / 100;
+      if (base <= Number(faixas[i].ate)) {
+        const ded = Math.round(deduzir * 100) / 100;
+        return Math.floor((base * aliq / 100 - ded) * 100 + 1e-6) / 100;
+      }
+      piso = Number(faixas[i].ate); prevAliq = aliq;
+    }
+    return t.teto_contribuicao;
   }
   /* A memória da conta, faixa a faixa — usada pelo cálculo e pela tela
      de parâmetros (conferência). Valores SEM arredondar por faixa. */
@@ -5823,7 +5840,9 @@ ERP.store = (function () {
     return Math.round(Math.max(0, irTabela - redutor) * 100) / 100;
   }
 
-  const calcularFGTS = base => Math.round((base || 0) * D.parametrosDP.aliquota_fgts / 100 * 100) / 100;
+  /* v270: truncado no centavo, como a contabilidade (2.014,19 × 8% =
+     161,1352 → 161,13). */
+  const calcularFGTS = base => Math.floor((base || 0) * D.parametrosDP.aliquota_fgts / 100 * 100 + 1e-6) / 100;
 
   /* Holerite de um funcionário numa competência. `extras` é tudo que
      varia mês a mês e ninguém cadastra fixo: horas extras, faltas,
@@ -6039,19 +6058,26 @@ ERP.store = (function () {
        da insalubridade e da periculosidade: adicional habitual
        integra a remuneracao (Sumula 264 do TST). Deixar de fora
        subestimaria a HE de todo gestor que faz hora extra. */
-    const valorHora = Math.round((salarioMes + valorAdicionalMes + gratificacaoMes) /
-      divisorHora * 100) / 100;
-    let variaveis = 0;
+    /* v270: a hora NÃO é arredondada antes da conta. R$ 1.800 / 220 =
+       8,181818…; arredondada para 8,18, o adicional de 96h saía
+       R$ 157,06 em vez dos R$ 157,09 da contabilidade. Arredonda-se
+       só o valor final de cada rubrica. */
+    const valorHora = (salarioMes + valorAdicionalMes + gratificacaoMes) / divisorHora;
+    let variaveis = 0, variaveisHE = 0;
+    /* Horas em hh:mm viram centesimal com 2 casas, como a
+       contabilidade faz: 00:35 = 0,58h. */
+    const horasCent = h => Math.round((h || 0) * 100) / 100;
+    const hhmm = h => { const m = Math.round((h || 0) * 60); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
 
     if (extras.he50_horas > 0) {
-      const v = Math.round(valorHora * 1.5 * extras.he50_horas * 100) / 100;
-      proventos.push({ codigo: '101', descricao: 'Horas extras 50% (' + extras.he50_horas + 'h)', valor: v, natureza: '4.01' });
-      variaveis += v;
+      const v = Math.round(valorHora * 1.5 * horasCent(extras.he50_horas) * 100) / 100;
+      proventos.push({ codigo: '101', descricao: 'Horas extras 50% (' + hhmm(extras.he50_horas) + ')', valor: v, natureza: '4.01' });
+      variaveis += v; variaveisHE += v;
     }
     if (extras.he100_horas > 0) {
-      const v = Math.round(valorHora * 2 * extras.he100_horas * 100) / 100;
-      proventos.push({ codigo: '102', descricao: 'Horas extras 100% (' + extras.he100_horas + 'h)', valor: v, natureza: '4.01' });
-      variaveis += v;
+      const v = Math.round(valorHora * 2 * horasCent(extras.he100_horas) * 100) / 100;
+      proventos.push({ codigo: '102', descricao: 'Horas extras 100% (' + hhmm(extras.he100_horas) + ')', valor: v, natureza: '4.01' });
+      variaveis += v; variaveisHE += v;
     }
     if (extras.horas_noturnas > 0) {
       /* HORA NOTURNA REDUZIDA — CLT art. 73 §1º.
@@ -6069,25 +6095,41 @@ ERP.store = (function () {
          Desligável em Parâmetros, para o caso de o controle de
          ponto já entregar as horas convertidas — aí converter de
          novo pagaria a mais. */
-      const fator = D.parametrosDP.hora_noturna_reduzida ? (60 / 52.5) : 1;
-      const horasNoturnas = Math.round(extras.horas_noturnas * fator * 100) / 100;
+      /* v270: as horas lançadas são HORAS NOTURNAS (já reduzidas), como
+         a contabilidade usa — 12 plantões de 7h de relógio entram como
+         96h. Converter de novo pagava 14% a mais. A conversão só vale
+         quando o parâmetro diz que o lançamento é em horas de relógio
+         (`noturno_em_horas_de_relogio`, desligado por padrão). */
+      const fator = D.parametrosDP.noturno_em_horas_de_relogio ? (60 / 52.5) : 1;
+      const horasNoturnas = Math.round(horasCent(extras.horas_noturnas) * fator * 100) / 100;
       const pct = D.parametrosDP.adicional_noturno_pct || 20;
       const v = Math.round(valorHora * (pct / 100) * horasNoturnas * 100) / 100;
       proventos.push({ codigo: '103',
-        descricao: 'Adicional noturno ' + U.num(pct) + '% (' + U.num(extras.horas_noturnas) + 'h' +
+        descricao: 'Adicional noturno ' + U.num(pct) + '% (' + hhmm(extras.horas_noturnas) +
           (fator > 1 ? ' de relógio = ' + U.num(horasNoturnas) + 'h noturnas, art. 73 §1º' : '') + ')',
         valor: v, natureza: '4.01' });
       variaveis += v;
     }
     if (variaveis > 0.004) {
-      /* DSR sobre variáveis: proporção de referência (5 dias de
-         descanso pra 25 dias úteis) — o cálculo exato depende do
-         calendário de domingos e feriados de cada mês. Ajustável por
-         `extras.razao_dsr` quando o calendário real pedir precisão
-         maior. */
-      const razao = extras.razao_dsr !== undefined ? extras.razao_dsr : (5 / 25);
-      proventos.push({ codigo: '104', descricao: 'DSR sobre variáveis',
-        valor: Math.round(variaveis * razao * 100) / 100, natureza: '4.01' });
+      /* v270: DSR PELO CALENDÁRIO DO MÊS. Era uma proporção fixa de
+         5/25, que em novembro/2026 (23 dias úteis e 7 de descanso:
+         5 domingos + Finados + Consciência Negra) pagava R$ 37,32 onde
+         a contabilidade paga R$ 49,98. Agora: variável ÷ dias úteis ×
+         domingos e feriados — separado em horas extras e demais
+         variáveis, como no holerite da contabilidade. `extras.razao_dsr`
+         continua mandando quando informado. */
+      const cal = diasDsr(competencia);
+      const razao = extras.razao_dsr !== undefined ? extras.razao_dsr : cal.descanso / cal.uteis;
+      const ref = extras.razao_dsr !== undefined ? '' : ' (' + cal.descanso + ' descanso / ' + cal.uteis + ' úteis)';
+      const outras = Math.round((variaveis - variaveisHE) * 100) / 100;
+      if (outras > 0.004) {
+        proventos.push({ codigo: '104', descricao: 'DSR rendimentos variáveis' + ref,
+          valor: Math.round(outras * razao * 100) / 100, natureza: '4.01' });
+      }
+      if (variaveisHE > 0.004) {
+        proventos.push({ codigo: '104', descricao: 'DSR horas extras' + ref,
+          valor: Math.round(variaveisHE * razao * 100) / 100, natureza: '4.01' });
+      }
     }
     if (extras.gratificacao_valor > 0) {
       proventos.push({ codigo: '107', descricao: extras.gratificacao_descricao || 'Gratificação',
@@ -8354,6 +8396,20 @@ ERP.store = (function () {
     return d;
   }
 
+  /* Dias úteis e de descanso da competência, para o DSR: domingos e
+     feriados (nacionais + os de parametros.feriados_extras) são
+     descanso; o resto, sábado inclusive, é dia útil. */
+  function diasDsr(competencia) {
+    const y = +competencia.slice(0, 4), m = +competencia.slice(5, 7);
+    const n = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    let descanso = 0;
+    for (let d = 1; d <= n; d++) {
+      const iso = competencia + '-' + String(d).padStart(2, '0');
+      if (new Date(iso + 'T12:00:00Z').getUTCDay() === 0 || ehFeriado(iso, false)) descanso++;
+    }
+    return { uteis: n - descanso, descanso: descanso };
+  }
+
   /* Páscoa (algoritmo de Meeus/Jones/Butcher) — base dos feriados
      móveis: carnaval (-48/-47), Sexta-feira Santa (-2). */
   function pascoa(ano) {
@@ -9252,14 +9308,21 @@ ERP.store = (function () {
        rescisão, com o DSR sobre elas — mesma fórmula da folha mensal
        (ver calcularHolerite). Opcional: só entra se informado. */
     const divisorHora = f.jornada_semanal_horas === 44 ? dp.divisor_hora_padrao : Math.round(f.jornada_semanal_horas * 5);
-    const valorHora = Math.round(salarioMes / divisorHora * 100) / 100;
+    /* v270: mesma conta da folha — hora sem arredondar, horas em
+       centesimal de 2 casas, adicional do parâmetro, DSR pelo
+       calendário do mês da saída. */
+    const valorHora = salarioMes / divisorHora;
+    const hc = h => Math.round((h || 0) * 100) / 100;
     let variaveisRescisao = 0;
-    const he50Valor = opcoes.he50_horas > 0 ? Math.round(valorHora * 1.5 * opcoes.he50_horas * 100) / 100 : 0;
-    const he100Valor = opcoes.he100_horas > 0 ? Math.round(valorHora * 2 * opcoes.he100_horas * 100) / 100 : 0;
-    const noturnoValor = opcoes.horas_noturnas > 0 ? Math.round(valorHora * 0.2 * opcoes.horas_noturnas * 100) / 100 : 0;
+    const he50Valor = opcoes.he50_horas > 0 ? Math.round(valorHora * 1.5 * hc(opcoes.he50_horas) * 100) / 100 : 0;
+    const he100Valor = opcoes.he100_horas > 0 ? Math.round(valorHora * 2 * hc(opcoes.he100_horas) * 100) / 100 : 0;
+    const fatorNot = dp.noturno_em_horas_de_relogio ? (60 / 52.5) : 1;
+    const noturnoValor = opcoes.horas_noturnas > 0 ? Math.round(valorHora * ((dp.adicional_noturno_pct || 20) / 100) *
+      Math.round(hc(opcoes.horas_noturnas) * fatorNot * 100) / 100 * 100) / 100 : 0;
     variaveisRescisao = Math.round((he50Valor + he100Valor + noturnoValor) * 100) / 100;
+    const calR = diasDsr(String(dataDesligamento).slice(0, 7));
     const dsrRescisao = variaveisRescisao > 0.004
-      ? Math.round(variaveisRescisao * (opcoes.razao_dsr !== undefined ? opcoes.razao_dsr : (5 / 25)) * 100) / 100 : 0;
+      ? Math.round(variaveisRescisao * (opcoes.razao_dsr !== undefined ? opcoes.razao_dsr : calR.descanso / calR.uteis) * 100) / 100 : 0;
     saldoSalario = Math.round((saldoSalario + variaveisRescisao + dsrRescisao) * 100) / 100;
 
     /* Gratificação, VT e VR do mês da rescisão — mesma lógica da folha
