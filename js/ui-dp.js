@@ -17,15 +17,20 @@ ERP.dp = (function () {
   let funcionarioEmEdicao = null;
   /* v270: HORAS EM hh:mm. O campo era decimal — 35 minutos tinham de
      ser digitados 0,583. Agora aceita 00:35, 0:35 ou 0,35 (tudo = 35
-     minutos); só dígitos são horas inteiras (96 = 96:00). Mostra sempre hh:mm. Guarda em horas decimais. */
+     minutos); só dígitos: até 2 são horas (96 = 96:00), 3 ou mais têm os
+     minutos nos dois últimos (0035 = 00:35, 11020 = 110:20). Mostra sempre hh:mm. Guarda em horas decimais. */
   function lerHoras(txt) {
     const t = String(txt == null ? '' : txt).trim();
     if (!t) return 0;
     let h, m;
     const sep = t.match(/^(\d{1,3})\s*[:,.hH]\s*(\d{1,2})$/);
     if (sep) { h = +sep[1]; m = +sep[2]; }
-    /* Só dígitos = horas inteiras: 96 é 96:00, 108 é 108:00. */
-    else if (/^\d{1,4}$/.test(t)) { h = +t; m = 0; }
+    /* Só dígitos: até 2 = horas inteiras (96 é 96:00); 3 ou mais = os
+       dois últimos são os minutos (0035 é 00:35, 135 é 01:35, 11020 é
+       110:20 — para 108 horas, 10800). */
+    else if (/^\d{1,6}$/.test(t)) {
+      if (t.length <= 2) { h = +t; m = 0; } else { h = +t.slice(0, -2); m = +t.slice(-2); }
+    }
     else return NaN;
     if (m > 59) return NaN;
     return h + m / 60;
@@ -35,6 +40,12 @@ ERP.dp = (function () {
     return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
   }
   const CAMPOS_HORA = ['he50_horas', 'he100_horas', 'horas_noturnas'];
+  /* v271: cada lançamento da folha grava na hora. */
+  function gravarAjuste(fid) {
+    if (!ajustesFolhaComp) return;
+    const r = S.salvarRascunhoFolha(ajustesFolhaComp, fid, ajustesFolha[fid] || {});
+    if (r && r.erro) ERP.app.aviso(r.erro, 'erro');
+  }
   let ajustesFolha = {};   // { funcionarioId: { he50_horas, he100_horas, faltas_dias, ... } } — só desta sessão
   let ajustesFolhaComp = null;
   let modoComplementar = false;   // prévia só de quem ficou fora de uma folha já fechada   // de qual competência são os ajustes acima — ver renderFolha
@@ -547,7 +558,9 @@ ERP.dp = (function () {
        setembro continuava lá se alguém trocasse pra outubro sem
        fechar setembro antes, e entraria na folha errada se a pessoa
        nem percebesse a troca. */
-    if (ajustesFolhaComp !== comp) { ajustesFolha = {}; ajustesFolhaComp = comp; }
+    /* v271: o que já foi lançado nesta competência vem do banco —
+       grava a cada lançamento (ver gravarAjuste). */
+    ajustesFolha = S.rascunhoFolha(comp); ajustesFolhaComp = comp;
     let ativos = [], erroLista = '';
     try { ativos = S.funcionariosDaFolha(comp); }
     catch (e) { console.error('Folha: lista de funcionários', e); erroLista = (e && e.message) || String(e); }
@@ -706,6 +719,7 @@ ERP.dp = (function () {
           if (!isFinite(h)) { ERP.app.aviso('Hora inválida: "' + this.value + '". Use hh:mm — 35 minutos = 00:35.', 'erro'); this.value = fHoras(ajustesFolha[fid][campo] || 0); return; }
           ajustesFolha[fid][campo] = h;
         } else ajustesFolha[fid][campo] = U.parseValor(this.value);
+        gravarAjuste(fid);
         renderPreviaFolha(comp, ativos);
       });
     });
@@ -747,6 +761,7 @@ ERP.dp = (function () {
             if (ERP.app.erroDoRetorno(r)) return;
             ERP.app.fecharModal();
             ajustesFolha = {};
+            S.limparRascunhoFolha(comp);
             ERP.app.aviso('Folha de ' + U.fComp(comp) + ' fechada' +
               (r.erros && r.erros.length ? ' — ' + r.erros.length + ' pendência(s): ' + r.erros.join('; ') : '') + '.',
               r.erros && r.erros.length ? 'erro' : 'ok');
@@ -811,6 +826,7 @@ ERP.dp = (function () {
         }
         ajustesFolha[fid] = ajustesFolha[fid] || {};
         ajustesFolha[fid].outros_descontos = validos;
+        gravarAjuste(fid);
         ERP.app.fecharModal();
         renderPreviaFolha(comp, ativos);
       } }]
@@ -875,6 +891,7 @@ ERP.dp = (function () {
         } else {
           delete ajustesFolha[fid].credito_trabalhador_valor;
         }
+        gravarAjuste(fid);
         ERP.app.fecharModal();
         renderPreviaFolha(comp, ativos);
       } }]

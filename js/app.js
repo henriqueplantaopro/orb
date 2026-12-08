@@ -295,7 +295,7 @@ ERP.app = (function () {
     procedimentos: ['procedimentos', 'fechamentosProcedimentos'],
     produtividade: ['lotesProdutividade'],
     ativos: ['ativos', 'ativoMov', 'ordensServico'],
-    dp: ['folhas', 'decimos']
+    dp: ['folhas', 'decimos', 'folhaRascunhos']
   };
   function moduloDegradado(id) {
     if (!ERP.persistencia || !ERP.persistencia.degradadas) return false;

@@ -151,7 +151,8 @@ ERP.persistencia = (function () {
     lotesProdutividade: { tabela: 'lotes_produtividade', colunas: ['id', 'centro', 'competencia', 'arquivo', 'titulo_ids', 'medicos', 'valor', 'confirmado', 'confirmado_por', 'confirmado_em', 'cancelado', 'cancelado_parcial', 'criado_por', 'criado_em', 'motivo_cancelamento', 'cancelado_em', 'cancelado_por'] },
     lotesRPS: { tabela: 'lotes_rps', colunas: ['id', 'remessa', 'competencia', 'rps', 'status', 'protocolo', 'cancelado', 'criado_em'] },
     folhas: { tabela: 'folhas', colunas: ['id', 'competencia', 'complementar', 'holerites', 'total_proventos', 'total_descontos', 'total_liquido', 'guias', 'cancelada', 'fechada_por', 'fechada_em', 'motivo_cancelamento', 'cancelado_em', 'cancelado_por'] },
-    decimos: { tabela: 'decimos', colunas: ['id', 'funcionario', 'ano', 'parcela', 'valor', 'pago_em', 'cancelado'] }
+    decimos: { tabela: 'decimos', colunas: ['id', 'funcionario', 'ano', 'parcela', 'valor', 'pago_em', 'cancelado'] },
+    folhaRascunhos: { tabela: 'folha_rascunhos', colunas: ['id', 'competencia', 'funcionario', 'ajustes', 'atualizado_por', 'atualizado_em'] }
   };
 
   /* `usuarios` não entra no MAPA acima de propósito: ele é cadastro,
