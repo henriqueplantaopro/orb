@@ -5603,6 +5603,7 @@ ERP.store = (function () {
   function coberturaFaturamento(competencia) {
     const projetos = D.centros.filter(function (c) {
       if (!c.ativo || c.tipo !== 'projeto') return false;
+      if (!projetoVisivelFaturamento(c.id)) return false;   // v283
       /* "Não tem faturamento" fica fora — salvo se houver nota no mês. */
       if (D.temFaturamento(c)) return true;
       return st.receber.some(function (r) {
@@ -18214,13 +18215,19 @@ ERP.store = (function () {
   function pendenciasHome() {
     const hoje = U.hoje();
     const lista = [];
-    const add = function (a) { if (a.n > 0) lista.push(a); };
+    /* v283: alerta só do que o perfil alcança — o cartão leva a um
+       módulo; se o perfil não abre aquele módulo, o alerta é ruído
+       (e mostra número de coisa que ele não vê). */
+    const add = function (a) { if (a.n > 0 && (!a.modulo || veModulo(a.modulo))) lista.push(a); };
+    const restritoProj = !!projetosDoPerfil();
+    const restritoFin = restritoFinanceiro();
 
     if (veModulo('faturamento')) {
       /* 1. Faturamento autorizado pela produtividade e ainda sem NF —
          está liberado pra faturar e ninguém faturou. */
       const semNF = st.receber.filter(function (r) {
         if (r.origem !== 'previsao' || r.status !== 'previsto' || !r.valor_confirmado_produtividade) return false;
+        if (!projetoVisivelFaturamento(r.centro)) return false;
         /* Já tem NF ou fatura naquele projeto/competência (mesmo
            aguardando conferência do vínculo)? Então não falta faturar —
            antes o alerta continuava aceso depois da nota lançada. */
@@ -18233,14 +18240,14 @@ ERP.store = (function () {
         titulo: 'Faturamento autorizado esperando NF',
         texto: semNF.length + ' projeto(s) com valor confirmado no fechamento da produtividade e nota ainda não emitida · ' +
           U.brl(Math.round(semNF.reduce(function (a2, r) { return a2 + r.valor_bruto; }, 0) * 100) / 100),
-        modulo: 'faturamento', destino: 'cobertura_faturamento' });
+        modulo: 'faturamento', destino: restritoProj ? 'esteira' : 'cobertura_faturamento' });
 
       // 3. faturamento da competência anterior sem NF depois do dia 10
       const fp = faturamentoPendente();
       add({ id: 'faturamento_atrasado', nivel: 'erro', n: (fp.faltando || []).length,
         titulo: 'Faturamento atrasado de ' + (fp.competencia ? U.fComp(fp.competencia) : ''),
         texto: (fp.faltando || []).length + ' projeto(s) sem NF/fatura da competência anterior — já passou do dia 10',
-        modulo: 'faturamento', destino: 'cobertura_faturamento' });
+        modulo: 'faturamento', destino: restritoProj ? 'esteira' : 'cobertura_faturamento' });
     }
 
     // 2. produtividade da competência anterior não lançada depois do dia 10
@@ -18249,7 +18256,7 @@ ERP.store = (function () {
       add({ id: 'produtividade_atrasada', nivel: 'erro', n: (pp.faltando || []).length,
         titulo: 'Produtividade atrasada de ' + (pp.competencia ? U.fComp(pp.competencia) : ''),
         texto: (pp.faltando || []).length + ' projeto(s) sem fechamento lançado — já passou do dia 10',
-        modulo: 'produtividade', destino: 'cobertura_produtividade' });
+        modulo: 'produtividade', destino: restritoProj ? undefined : 'cobertura_produtividade' });
     }
 
     if (veModulo('financeiro')) {
@@ -18257,7 +18264,8 @@ ERP.store = (function () {
          passou de atraso normal e virou cobrança — some o valor e diz
          qual é o mais antigo, que é por onde se começa. */
         const limite = U.addDias(hoje, -30);
-        const atrasados = st.receber.filter(function (r) {
+        const atrasados = restritoFin ? [] : st.receber.filter(function (r) {
+          if (!projetoVisivelFaturamento(r.centro)) return false;
           return receberVencido(r, hoje) && r.vencimento < limite;
         }).sort(function (a2, b2) { return (a2.vencimento || '').localeCompare(b2.vencimento || ''); });
         const maisAntigo = atrasados[0];
@@ -18285,7 +18293,9 @@ ERP.store = (function () {
       /* Atestado de capacidade técnica por cliente: a cada 6 meses (ou
          o prazo do cliente) vale pedir um novo, com o que foi prestado
          desde o último. Atestado velho é o que derruba habilitação. */
-        const ates = atestadosPendentes();
+        /* atestado é da gestão comercial: quem só lança (ou só vê
+           alguns projetos) não pede atestado ao cliente */
+        const ates = (restritoFin || restritoProj || !(pode('faturar') || pode('lancar'))) ? [] : atestadosPendentes();
         add({ id: 'atestado', nivel: 'alerta', n: ates.length,
           titulo: 'Atestados de capacidade técnica a atualizar',
           texto: ates.slice(0, 3).map(function (a2) {
@@ -18295,7 +18305,7 @@ ERP.store = (function () {
           modulo: 'cadastros', destino: 'atestados' });
 
       // 4. pagamentos já feitos sem NF
-      const pagosSemNota = semAnexo();
+      const pagosSemNota = semAnexo().filter(function (p) { return !restritoFin || tituloEhMeu(p.titulo_id); });
       add({ id: 'pago_sem_nf', nivel: 'erro', n: pagosSemNota.length,
         titulo: 'Pagamentos sem nota fiscal',
         texto: pagosSemNota.length + ' título(s) pagos e marcados "sem NF" · ' +
@@ -18306,7 +18316,9 @@ ERP.store = (function () {
 
     // v239: pago a mais de produtividade esperando tratamento
     if (pode('pagar') || podeMover('produtividade')) {
-      const pam = pagosAMais({ abertos: true });
+      const pam = pagosAMais({ abertos: true }).filter(function (x) {
+        return projetoVisivelProdutividade((centroDaParcela(x.parcela) || {}).id);
+      });
       const semDecisao = pam.filter(function (x) { return x.status === 'pendente'; });
       add({ id: 'pago_a_mais', nivel: semDecisao.length ? 'erro' : 'alerta', n: pam.length,
         titulo: 'Médicos pagos a mais',
@@ -18375,7 +18387,8 @@ ERP.store = (function () {
 
     // 7 e 8. contratos a vencer e com reajuste nos próximos 30 dias
     if (veModulo('contratos')) {
-      const alertas = alertasContrato();
+      const meus = contratos().map(function (c) { return c.id; });
+      const alertas = alertasContrato().filter(function (a2) { return meus.indexOf(a2.contrato.id) > -1; });
       const vencendo = alertas.filter(function (a2) {
         return (a2.tipo === 'vencendo' && a2.dias <= 30) || a2.tipo === 'vencido';
       });

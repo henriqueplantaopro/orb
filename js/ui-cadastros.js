@@ -58,10 +58,16 @@ ERP.cadastros = (function () {
 
   function montar() { /* o menu é desenhado no render */ }
 
+  const GESTAO = ['empresas', 'estrutura', 'projetos', 'naturezas', 'clientes', 'atestados'];
   function menu() {
+    const recortado = !S.pode('admin') && (S.restritoFinanceiro() || !!S.projetosDoPerfil());
     // o menu mostra só o que o perfil pode abrir
     const visiveis = GRUPOS.map(function (g) {
       return { titulo: g.titulo, itens: g.itens.filter(function (i) {
+        /* v283: perfil que só lança o que é dele (ou só vê alguns
+           projetos) não mexe na estrutura da empresa: empresas,
+           filiais, projetos, naturezas, clientes, atestados. */
+        if (recortado && GESTAO.indexOf(i.id) > -1) return false;
         return !i.req || S.pode(i.req) || S.pode('admin') || (i.reqModulo && S.podeMover(i.reqModulo)) ||
           (i.reqAcao && S.pode(i.reqAcao)); }) };
     }).filter(function (g) { return g.itens.length; });

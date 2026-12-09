@@ -178,6 +178,8 @@ ERP.auth = (function () {
     try {
       if (ERP.app && ERP.app.iniciar) ERP.app.iniciar();
       ERP.store.setUsuario(s.usuario.id);
+      /* v283: agora que se sabe quem entrou, refaz botões e pendências */
+      if (ERP.app && ERP.app.redesenhar) ERP.app.redesenhar();
 
       const cx = document.querySelector('.sessao');
       if (cx) {
