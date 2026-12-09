@@ -29,4 +29,4 @@
    mentir sobre o que está no ar. */
 window.ERP = window.ERP || {};
 ERP.config = ERP.config || {};
-ERP.config.versao = 'v284 · 09/12/2026';
+ERP.config.versao = 'v285 · 09/12/2026';

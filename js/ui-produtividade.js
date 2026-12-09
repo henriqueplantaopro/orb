@@ -1355,6 +1355,12 @@ ERP.produtividade = (function () {
                 'Incluir dados bancários</button>' : '') + '</td>';
           })() +
           '<td class="acoes"><button class="btn-sm" data-lp-medico="' + p.id + '">' + rotuloComposicao(p) + '</button>' +
+            /* v285: a NF do médico PJ entra já no lançamento, por quem
+               lança a produtividade — vai junto para o contas a pagar. */
+            (S.regimeExigeNota(S.regimeDoCredor(p.credor)) && (S.podeMover('produtividade') || S.pode('lancar'))
+              ? ' <button class="btn-sm ' + (S.temNota(p) ? 'btn-nf-ok' : 'btn-nf-falta') + '" data-lt-nf="' + p.id + '">' +
+                (S.temNota(p) ? 'NF ok' : 'Incluir NF') + '</button>'
+              : '') +
             (!l.cancelado && !S.confirmacaoDoLote(l).confirmado && S.pode('confirmar_produtividade')
               ? (p.confirmado_em
                   ? (pago > 0.004 ? '' : ' <button class="btn-sm" data-lp-desconf-med="' + p.id + '" data-lote="' + l.id +
@@ -1648,6 +1654,12 @@ ERP.produtividade = (function () {
             renderLotes();
           } }]
         });
+      });
+    });
+
+    document.querySelectorAll('[data-lt-nf]').forEach(function (b2) {
+      b2.addEventListener('click', function () {
+        ERP.contas.abrirNF(this.dataset.ltNf, function () { renderLotes(); }, { incluir: true });
       });
     });
 
