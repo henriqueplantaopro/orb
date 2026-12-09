@@ -5210,7 +5210,7 @@ ERP.store = (function () {
   function faturamentoPorCompetencia(comp, centro) {
     const linhas = [];
     D.centros.filter(function (c) {
-      return c.tipo === 'projeto' && (!centro || c.id === centro);
+      return c.tipo === 'projeto' && (!centro || c.id === centro) && projetoVisivelFaturamento(c.id);
     }).forEach(function (c) {
       const pv = previsaoDe(c.id, comp);
       const previsto = pv ? (pv.faturamento || 0) : 0;
@@ -5387,7 +5387,7 @@ ERP.store = (function () {
 
     const dados = function (comp) {
       const m = {};
-      D.centros.filter(function (c) { return c.tipo === 'projeto'; }).forEach(function (c) {
+      D.centros.filter(function (c) { return c.tipo === 'projeto' && projetoVisivelFaturamento(c.id); }).forEach(function (c) {
         let fat = 0;
         st.receber.forEach(function (r) {
           if (r.centro !== c.id || r.competencia !== comp) return;
@@ -5488,6 +5488,7 @@ ERP.store = (function () {
 
     const projetos = D.centros.filter(function (c) {
       if (c.tipo !== 'projeto') return false;
+      if (!projetoVisivelFaturamento(c.id)) return false;   // v284
       if (f.centro && c.id !== f.centro) return false;
       if (f.unidade && c.unidade !== f.unidade) return false;
       /* FILTRO POR CLIENTE. O de unidade continua atendido acima
@@ -20483,6 +20484,7 @@ ERP.store = (function () {
     if (!pode('faturar') && !pode('lancar')) return { erro: 'Seu perfil não altera previsões.' };
     const c = D.centro(d.centro);
     if (!c) return { erro: 'Projeto não encontrado.' };
+    if (!projetoVisivelFaturamento(c.id)) return { erro: 'Este projeto não está entre os seus.' };
     if (!d.competencia) return { erro: 'Informe a competência.' };
     /* v135: a data gravada na previsao passa pela mesma regra que a
        tela mostra. Antes saia daqui com `prazoDe(centro, null)`, que
@@ -22822,7 +22824,7 @@ ERP.store = (function () {
     const ate = opcoes.ate ||
       U.compDe(U.addMeses(de + '-01', (opcoes.meses || MESES_PREVISAO_RECEBER) - 1));
     const projetos = D.centros.filter(function (c) {
-      return c.ativo && c.tipo === 'projeto';
+      return c.ativo && c.tipo === 'projeto' && projetoVisivelFaturamento(c.id);   // v284
     });
     const fora = [];
     for (let comp = de; comp <= ate; comp = U.compDe(U.addMeses(comp + '-01', 1))) {

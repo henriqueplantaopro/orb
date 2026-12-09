@@ -419,10 +419,10 @@ ERP.app = (function () {
      lança no dia a dia, não planeja: Previsões e Cobertura são a
      visão da empresa inteira e ficam de fora. Se a aba aberta sumiu,
      cai na primeira que sobrou. */
-  const ABAS_DE_GESTAO = {
-    faturamento: ['#fa-nav [data-faaba="previsoes"]', '#fa-nav [data-faaba="cobertura"]'],
-    produtividade: ['#pr-nav [data-praba="cobertura"]']
-  };
+  /* v284: Previsões e Cobertura VOLTAM para o perfil recortado — o
+     previsto é o que ele mais precisa; o que não podia era ver os
+     projetos dos outros, e isso agora é filtrado dentro das abas. */
+  const ABAS_DE_GESTAO = {};
   function esconderAbasForaDoAlcance(id) {
     const sels = ABAS_DE_GESTAO[id];
     if (!sels) return;
