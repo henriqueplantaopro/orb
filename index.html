@@ -531,6 +531,25 @@
             <div id="l-nf-info"></div>
           </div>
         </div>
+        <!-- v272: outros documentos do título — boleto, NF em PDF, contrato, recibo -->
+        <div class="c2">
+          <div class="importar">
+            <div class="tit">Outros documentos</div>
+            <div class="row2" style="align-items:end">
+              <div><label for="l-doc-tipo">Tipo</label>
+                <select id="l-doc-tipo">
+                  <option value="boleto">Boleto</option>
+                  <option value="nf">Nota fiscal (PDF)</option>
+                  <option value="recibo">Recibo</option>
+                  <option value="contrato">Contrato / pedido</option>
+                  <option value="outro">Outro</option>
+                </select></div>
+              <div><input type="file" id="l-doc-arq" multiple accept=".pdf,.jpg,.jpeg,.png,.xml,.doc,.docx,.xls,.xlsx" aria-label="Outros documentos"></div>
+            </div>
+            <div class="ajuda">Escolha o tipo e o arquivo; dá para juntar quantos precisar. Sobem junto com o lançamento.</div>
+            <div id="l-docs-lista"></div>
+          </div>
+        </div>
         <div class="c2" id="l-parcelas-box">
           <label>Parcelas geradas</label>
           <div class="parcelas" id="l-parcelas"></div>

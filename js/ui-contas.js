@@ -922,7 +922,21 @@ ERP.contas = (function () {
               'guardava só o nome do arquivo. Anexe o arquivo de novo abaixo.</div>'
             : '<div class="ajuda">Nenhum arquivo anexado.</div>') +
         '<input type="file" id="nf-arq" accept=".pdf,.xml,.jpg,.jpeg,.png" style="border:none;padding:0;margin-top:6px">' +
-        '<div id="nf-ret-box"></div>',
+        '<div id="nf-ret-box"></div>' +
+        /* v272: os outros documentos do título — boleto, recibo… */
+        '<label style="margin-top:12px">Outros documentos</label>' +
+        ((S.documentosDoTitulo(p.titulo_id) || []).length
+          ? S.documentosDoTitulo(p.titulo_id).map(function (d) {
+              return '<div class="resumo-linha"><span>' + U.esc(({ boleto: 'Boleto', nf: 'Nota fiscal', recibo: 'Recibo',
+                  contrato: 'Contrato / pedido', outro: 'Outro' })[d.tipo] || d.tipo || 'Documento') + ' · ' + U.esc(d.nome) + '</span>' +
+                '<span class="v"><button class="btn-sm" data-doc-ver="' + U.esc(d.id) + '">Abrir</button></span></div>';
+            }).join('')
+          : '<div class="ajuda">Nenhum outro documento.</div>') +
+        '<div class="row2" style="align-items:end;margin-top:6px"><div><select id="nf-doc-tipo">' +
+          '<option value="boleto">Boleto</option><option value="nf">Nota fiscal (PDF)</option><option value="recibo">Recibo</option>' +
+          '<option value="contrato">Contrato / pedido</option><option value="outro">Outro</option></select></div>' +
+          '<div><input type="file" id="nf-doc-arq" multiple style="border:none;padding:0"></div></div>' +
+        '<div class="ajuda">O documento escolhido aqui é anexado na hora, sem precisar salvar.</div>',
       acoes: [{ txt: 'Salvar', cls: 'btn-aprovar', fn: function () {
         const salvar = function () {
           const r = S.informarNF(id, {
@@ -958,6 +972,29 @@ ERP.contas = (function () {
         });
       } }],
       aoAbrir: function () {
+        document.querySelectorAll('[data-doc-ver]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            const d = S.documentosDoTitulo(p.titulo_id).find(function (x) { return x.id === b.dataset.docVer; });
+            if (!d) return;
+            if (d.path) return ERP.app.verDocumento({ bucket: ERP.notasPagar.BALDE, path: d.path, nome: d.nome, titulo: d.nome });
+            ERP.notasPagar.conteudo(d).then(function (r) {
+              if (r.erro) { ERP.app.aviso(r.erro, 'erro'); return; }
+              window.open(URL.createObjectURL(r.blob), '_blank');
+            });
+          });
+        });
+        if (U.el('nf-doc-arq')) U.el('nf-doc-arq').addEventListener('change', async function () {
+          const tipo = U.val('nf-doc-tipo') || 'outro';
+          const fs = Array.prototype.slice.call(this.files || []);
+          for (let i = 0; i < fs.length; i++) {
+            const g = await ERP.notasPagar.guardar(fs[i]);
+            if (g.erro) return ERP.app.aviso(g.erro, 'erro');
+            const r = S.anexarDocumentoTitulo(p.titulo_id, Object.assign({ tipo: tipo }, g.anexo));
+            if (ERP.app.erroDoRetorno(r)) return;
+          }
+          ERP.app.fecharModal(); abrirNF(id, aoSalvar);
+          ERP.app.aviso(fs.length + ' documento(s) anexado(s).', 'ok');
+        });
         if (U.el('nf-abrir')) U.el('nf-abrir').addEventListener('click', function () { verNota(p); });
         if (U.el('nf-baixar')) U.el('nf-baixar').addEventListener('click', function () { ERP.notasPagar.baixarOriginal(p); });
         if (U.el('nf-remover')) U.el('nf-remover').addEventListener('click', function () {

@@ -106,6 +106,7 @@ const permitido = {
     faturar: 'O procedimento vira item de faturamento.'
   },
   'ui-contas.js': { faturar: 'Conciliação entre pagar e receber.' },
+  'ui-lancamento.js': { cadastros: 'v272: fornecedor cadastrado no lançamento por quem NÃO é dos Cadastros nasce com dados de pagamento a aprovar — a pergunta só decide esse campo, não esconde botão.' },
   'ui-conciliacao.js': { lancar: 'A conciliação baixa títulos lançados.' },
   'ui-aprovacoes.js': {
     comprar: 'A fila de aprovação mistura pagamento e compra, por desenho.',

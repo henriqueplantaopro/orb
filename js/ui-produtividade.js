@@ -82,7 +82,15 @@ ERP.produtividade = (function () {
         titulo: 'Importar histórico de produtividade',
         corpo: '<p>Vão entrar <b>' + entra.length + ' fechamento(s)</b>, ' + U.brl(soma(entra)) + ', já quitados como pago fora do sistema. ' +
           'Médicos que não existem no cadastro são criados (só nome e CRM).</p>',
-        acoes: [{ txt: 'Importar', cls: 'btn-aprovar', fn: function () {
+        acoes: [{ txt: 'Importar', cls: 'btn-aprovar', fn: async function () {
+          /* v272: reserva no banco os números que a importação vai
+             usar ANTES de criar os registros — milhares de ids de uma
+             vez passariam do bloco da sessão e colidiriam com o de
+             outra pessoa. */
+          if (ERP.persistencia && ERP.persistencia.reservarIds) {
+            const ok = await ERP.persistencia.reservarIds(Math.min(100000, histLinhas.length * 12 + 500));
+            if (!ok) return ERP.app.aviso('Não consegui reservar a numeração no banco. Rode o 83-ATUALIZAR-v272.sql e tente de novo.', 'erro');
+          }
           const r = S.importarHistoricoProdutividade(histLinhas, { arquivo: histArquivo });
           if (ERP.app.erroDoRetorno(r)) return;
           ERP.app.fecharModal();

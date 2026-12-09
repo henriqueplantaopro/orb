@@ -119,7 +119,7 @@ ERP.persistencia = (function () {
        fornecedor e a natureza da despesa entre eles, que são o que
        o contas a pagar precisa para nascer. Viraram colunas na
        etapa 41. */
-    contratos: { tabela: 'contratos', colunas: ['id', 'parte', 'numero', 'tipo', 'cliente', 'fornecedor', 'conta', 'objeto', 'processo', 'vigencia_ini', 'vigencia_fim', 'renovacao', 'indice', 'reajuste_mes', 'itens', 'aditivos', 'valor_mensal', 'encerrado', 'atualizado_em', 'dia_vencimento', 'prazo_dias', 'dia_entrega_nf', 'multa_atraso_pct', 'juros_mes_pct', 'correcao_atraso', 'regra_reajuste', 'regra_renovacao', 'aviso_rescisao_dias', 'garantia', 'contato_cobranca', 'observacao', 'exemplo', 'pagamentos_variaveis', 'parcelas_previstas', 'total_previsto', 'previsoes_geradas_em', 'parcelas_quitadas_fora', 'forma_pagamento', 'anexos'] },
+    contratos: { tabela: 'contratos', colunas: ['id', 'parte', 'numero', 'tipo', 'cliente', 'fornecedor', 'conta', 'objeto', 'processo', 'vigencia_ini', 'vigencia_fim', 'renovacao', 'indice', 'reajuste_mes', 'itens', 'aditivos', 'valor_mensal', 'encerrado', 'atualizado_em', 'dia_vencimento', 'prazo_dias', 'dia_entrega_nf', 'multa_atraso_pct', 'juros_mes_pct', 'correcao_atraso', 'regra_reajuste', 'regra_renovacao', 'aviso_rescisao_dias', 'garantia', 'contato_cobranca', 'observacao', 'exemplo', 'pagamentos_variaveis', 'parcelas_previstas', 'total_previsto', 'previsoes_geradas_em', 'parcelas_quitadas_fora', 'forma_pagamento', 'anexos', 'criado_por_id'] },
     retencoesRegistradas: { tabela: 'retencoes_registradas', colunas: ['id', 'titulo_id', 'tributo', 'valor', 'competencia', 'conta', 'municipio', 'guia_id', 'cancelada'] },
     guiasRetencao: { tabela: 'guias_retencao', colunas: ['id', 'tributo', 'competencia', 'municipio', 'conta', 'por_conta', 'titulo_id', 'total', 'criado_em'] },
     transferenciasBanco: { tabela: 'transferencias_banco', colunas: ['id', 'origem', 'destino', 'data', 'valor', 'obs', 'mutuo', 'cancelada', 'motivo_cancelamento', 'criado_em'] },
@@ -227,7 +227,9 @@ ERP.persistencia = (function () {
     if (!p || !p.id) return { erro: 'Perfil sem identificador.' };
 
     const linha = { id: p.id, nome: p.nome, sistema: !!p.sistema,
-      acoes: Array.isArray(p.acoes) ? p.acoes : [] };
+      acoes: Array.isArray(p.acoes) ? p.acoes : [],
+      /* v272: projetos que o perfil vê no faturamento (vazio = todos) */
+      projetos: Array.isArray(p.projetos) ? p.projetos : [] };
     const r1 = await c.from('perfis').upsert([linha], { onConflict: 'id' });
     if (r1.error) return { erro: r1.error.message };
 
@@ -1347,6 +1349,55 @@ ERP.persistencia = (function () {
      store é síncrono, o sistema mantém um pequeno lote de números
      reservados à frente. */
   const TAMANHO_BLOCO = 200;
+  /* v272: ONDE O BLOCO RESERVADO TERMINA.
+
+     Até aqui o bloco era reservado uma vez, na carga, e o store
+     seguia contando depois do fim dele sem avisar ninguém. Quem
+     criasse mais de 200 registros numa sessão (a importação do
+     histórico cria milhares) passava a usar números que o banco
+     ainda ia entregar a OUTRA pessoa — e o registro dela batia no
+     id já gravado. Agora a gravação confere o fim do bloco antes de
+     cada envio e pede outro quando está perto do fim. */
+  let fimBloco = 0;
+  async function garantirSequencia() {
+    const c = cliente();
+    const st = ERP.store.st;
+    if (!c || !fimBloco) return;
+    if (st.seq > fimBloco) {
+      /* Já passou do bloco (uso grande entre duas gravações): os
+         números entre o fim do bloco e o atual foram usados sem
+         reserva. Avança a sequência do banco até eles, para que
+         ninguém mais os receba. */
+      const r = await c.rpc('avancar_sequencia', { ate: st.seq });
+      if (r && r.error) console.warn('avancar_sequencia:', r.error.message);
+    }
+    if (st.seq > fimBloco - 20) {
+      const { data, error } = await c.rpc('reservar_ids', { qtd: TAMANHO_BLOCO });
+      const n = Number(data);
+      if (!error && isFinite(n) && n > 0) {
+        /* Nunca volta para trás: se o banco devolveu número menor
+           que o atual (sequência antiga sem o reparo), segue do
+           maior e avança o banco junto. */
+        if (n >= st.seq) { st.seq = n; fimBloco = n + TAMANHO_BLOCO; }
+        else { fimBloco = st.seq; await c.rpc('avancar_sequencia', { ate: st.seq + TAMANHO_BLOCO }); fimBloco = st.seq + TAMANHO_BLOCO; }
+      }
+    }
+  }
+  /* Reserva um bloco grande ANTES de uma operação que cria muitos
+     registros de uma vez (importação). Devolve false se não deu —
+     quem chama decide se segue. */
+  async function reservarIds(qtd) {
+    const c = cliente();
+    if (!c || !ligado) return true;   // sem banco: sequência local basta
+    await garantirSequencia();
+    const { data, error } = await c.rpc('reservar_ids', { qtd: qtd });
+    const n = Number(data);
+    if (error || !isFinite(n) || n <= 0) return false;
+    const st = ERP.store.st;
+    if (n >= st.seq) { st.seq = n; fimBloco = n + qtd; }
+    else { await c.rpc('avancar_sequencia', { ate: st.seq + qtd }); fimBloco = st.seq + qtd; }
+    return true;
+  }
   async function alinharSequencia() {
     const c = cliente();
     if (!c) return;
@@ -1365,6 +1416,7 @@ ERP.persistencia = (function () {
        lixo. */
     if (!error && isFinite(n) && n > 0) {
       ERP.store.st.seq = n;
+      fimBloco = n + TAMANHO_BLOCO;
       return;
     }
     if (!error && data !== null && data !== undefined && !isFinite(n)) {
@@ -1637,6 +1689,7 @@ ERP.persistencia = (function () {
     if (!mudou.length && !funcionariosPendentes() && !eventosPendentes()) return;
 
     salvando = true;
+    try { await garantirSequencia(); } catch (e) { console.warn('sequência:', e && e.message); }
     const falhas = [];
 
     /* ESTOQUE: camadas, movimentos e saldo vão juntos, numa chamada
@@ -2176,7 +2229,7 @@ ERP.persistencia = (function () {
     if (sombra[nome]) delete sombra[nome][id];
   }
 
-  return { iniciar: iniciar, sincronizar: sincronizar, carregar: carregar, preBuscar: preBuscar,
+  return { iniciar: iniciar, reservarIds: reservarIds, sincronizar: sincronizar, carregar: carregar, preBuscar: preBuscar,
            limparMovimentoLocal: limparMovimentoLocal,
            aindaNaoGravados: aindaNaoGravados, refotografar: refotografar,
            esquecerDaFoto: esquecerDaFoto, gravando: () => salvando,

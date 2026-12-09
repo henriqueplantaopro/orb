@@ -717,6 +717,21 @@ ERP.administracao = (function () {
                 (tem ? ' checked' : '') + '> ' + U.esc(a2.nome) + '</label>';
             }).join('') + '</div>';
         }).join('') +
+        /* v272: projetos que o perfil vê no faturamento */
+        '<h2 style="font-size:12px;margin:14px 0 6px">Faturamento: projetos que este perfil vê</h2>' +
+        '<div class="ajuda" style="margin:0 0 6px">Nenhum marcado = todos os projetos. Marcando, o perfil só vê ' +
+          'o faturamento, as notas e o contas a receber destes projetos (o banco confere).</div>' +
+        '<input id="pf-proj-busca" placeholder="filtrar projetos…" style="margin-bottom:6px">' +
+        '<div class="row3" id="pf-proj-lista" style="max-height:200px;overflow:auto">' +
+          D.centros.filter(function (c) { return c.tipo === 'projeto'; })
+            .sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); })
+            .map(function (c) {
+              const tem = p && Array.isArray(p.projetos) && p.projetos.indexOf(c.id) > -1;
+              return '<label style="display:flex;gap:6px;align-items:center;font-weight:400" data-pf-proj-nome="' +
+                U.esc(String(c.curto || c.nome).toLowerCase()) + '">' +
+                '<input type="checkbox" data-pf-proj="' + c.id + '" style="width:auto"' + (tem ? ' checked' : '') + '> ' +
+                U.esc(c.curto || c.nome) + (c.ativo === false ? ' <span class="sub">inativo</span>' : '') + '</label>';
+            }).join('') + '</div>' +
         '<div class="ajuda" style="margin-top:10px">Quem movimenta estoque sem "ver valores e custos" ' +
         'lança entrada e saída sem enxergar dinheiro nenhum. Aprovar requisição de compra é separado de ' +
         'aprovar pagamento: dá para ter quem libera material sem liberar caixa.</div>',
@@ -726,7 +741,9 @@ ERP.administracao = (function () {
           if (e.checked) acoes.push(e.dataset.pfAc); });
         document.querySelectorAll('[data-pf-mod]').forEach(function (e) {
           if (e.checked) modulos.push(e.dataset.pfMod); });
-        const r = S.salvarPerfil({ id: id, nome: U.val('pf-nome'), acoes: acoes, modulos: modulos });
+        const projetos = [];
+        document.querySelectorAll('[data-pf-proj]').forEach(function (e) { if (e.checked) projetos.push(e.dataset.pfProj); });
+        const r = S.salvarPerfil({ id: id, nome: U.val('pf-nome'), acoes: acoes, modulos: modulos, projetos: projetos });
         if (ERP.app.erroDoRetorno(r)) return;
 
         /* PERFIL É CADASTRO: vai ao banco na hora, como usuário e
@@ -760,6 +777,13 @@ ERP.administracao = (function () {
           render();
         });
       } }]
+    });
+    const busca = U.el('pf-proj-busca');
+    if (busca) busca.addEventListener('input', function () {
+      const q = this.value.trim().toLowerCase();
+      document.querySelectorAll('[data-pf-proj-nome]').forEach(function (l) {
+        l.style.display = !q || l.dataset.pfProjNome.indexOf(q) > -1 ? '' : 'none';
+      });
     });
   }
 
