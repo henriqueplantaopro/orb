@@ -10437,7 +10437,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v118 — e o store aceita gravá-la',
     /'forma_pagamento'\]\.forEach\(function \(k\)/.test(sto), '');
   verificar('v118 — e a persistência leva as duas colunas novas',
-    /'forma_pagamento', 'anexos'\] \}/.test(per), '');
+    /'forma_pagamento', 'anexos'(, 'criado_por_id')?\] \}/.test(per), '');
   verificar('v118 — anexar e remover passam pelo store, com trilha',
     /function anexarAoContrato\(id, anexo\)/.test(sto) &&
     /function removerAnexoDoContrato\(id, anexoId\)/.test(sto) &&
@@ -11262,7 +11262,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   /* A trava contra contar duas vezes: quem soma caixa le de
      `contasReceber`, que tem de continuar so com linha de verdade. */
   verificar('v133 — contasReceber continua so com linha de verdade',
-    /const contasReceber = \(\) => st\.receber\.slice\(\)/.test(sto), '');
+    /const contasReceber = \(\) => st\.receber\.(slice\(\)|filter\(function \(r\) \{ return projetoVisivelFaturamento\(r\.centro\); \}\))/.test(sto), '');
   verificar('v133 — um gerador so de previsao por projeto',
     /function previsoesDeProjeto/.test(sto) &&
     /S\.previsoesDeProjeto\(/.test(rel) && /S\.previsoesDeProjeto\(/.test(exf) &&

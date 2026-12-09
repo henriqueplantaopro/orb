@@ -14,6 +14,20 @@ ERP.lancamento = (function () {
      jogado fora, e o título ficava "com anexo" sem anexo nenhum. Agora
      ele sobe para o balde no momento de lançar. */
   let arquivoEscolhido = null;   // File
+  /* v272: outros documentos (boleto, PDF da NF, recibo, contrato) */
+  let docsExtras = [];           // [{ tipo, file, anexo? }]
+  const NOME_DOC = { boleto: 'Boleto', nf: 'Nota fiscal', recibo: 'Recibo', contrato: 'Contrato / pedido', outro: 'Outro' };
+  function desenharDocsExtras() {
+    const box = U.el('l-docs-lista');
+    if (!box) return;
+    box.innerHTML = docsExtras.length ? docsExtras.map(function (d, i) {
+      return '<div class="nf-lida">' + U.esc(NOME_DOC[d.tipo] || d.tipo) + ': <b>' + U.esc(d.file.name) + '</b> ' +
+        '<button class="btn-sm" type="button" data-l-doc-tirar="' + i + '">tirar</button></div>';
+    }).join('') : '';
+    box.querySelectorAll('[data-l-doc-tirar]').forEach(function (b) {
+      b.addEventListener('click', function () { docsExtras.splice(+this.dataset.lDocTirar, 1); desenharDocsExtras(); });
+    });
+  }
   let anexoGuardado = null;      // { nome, path } depois de subir (reaproveitado se o lançamento recomeçar)
 
   const nomeCredor = v => (D.credor(v) || {}).nome || v || '';
@@ -141,6 +155,12 @@ ERP.lancamento = (function () {
       regerar();
     });
     U.el('l-nf').addEventListener('change', importarArquivo);
+    U.el('l-doc-arq').addEventListener('change', function () {
+      const tipo = U.val('l-doc-tipo') || 'outro';
+      Array.prototype.forEach.call(this.files || [], function (f) { docsExtras.push({ tipo: tipo, file: f }); });
+      this.value = '';
+      desenharDocsExtras();
+    });
     U.el('l-novo-credor').addEventListener('click', function () {
       abrirCadastroRapido(U.val('l-credor'), function (id, nome) { U.setVal('l-credor', nome); });
     });
@@ -206,6 +226,7 @@ ERP.lancamento = (function () {
     U.setVal('l-qtd', 1);
     nfAtual = null;
     arquivoEscolhido = null; anexoGuardado = null;
+    docsExtras = []; desenharDocsExtras();
     barrasLido = null;
     U.setVal('l-barras', '');
     U.el('l-barras-info').innerHTML = '';
@@ -645,7 +666,9 @@ ERP.lancamento = (function () {
         '<div class="row2"><div><label>CPF / CNPJ</label><input id="cr-doc" inputmode="numeric" value="' +
           U.esc(doXml ? doXml.documento : '') + '"></div>' +
         '<div><label>Tipo</label><select id="cr-tipo">' +
-          ['fornecedor', 'medico', 'orgao', 'socio', 'outro'].map(function (t) {
+          /* v272: o perfil restrito cadastra fornecedor, órgão ou outro
+             — médico e sócio têm dado pessoal e cadastro próprio. */
+          (S.restritoFinanceiro() ? ['fornecedor', 'orgao', 'outro'] : ['fornecedor', 'medico', 'orgao', 'socio', 'outro']).map(function (t) {
             const rot = { fornecedor: 'Fornecedor', medico: 'Médico', orgao: 'Órgão público',
               socio: 'Sócio', outro: 'Outro' }[t];
             return '<option value="' + t + '"' + (t === tipoSugerido ? ' selected' : '') + '>' + rot + '</option>';
@@ -676,8 +699,12 @@ ERP.lancamento = (function () {
         /* Já existe com esse documento? Não recusa: usa o que está lá.
            O caso comum é o fornecedor ter sido cadastrado em Cadastros e
            o nome digitado aqui estar um pouco diferente. */
+        /* v272: no MESMO papel — o CPF de um médico não serve de
+           fornecedor (v268: são dois cadastros). */
+        const papel = function (t) { return (t || 'medico') === 'medico' ? 'medico' : 'outro'; };
+        const tipoNovo = U.val('cr-tipo');
         const repetido = D.credores.find(function (x) {
-          return doc && String(x.documento || '').replace(/\D/g, '') === doc; });
+          return doc && papel(x.tipo) === papel(tipoNovo) && String(x.documento || '').replace(/\D/g, '') === doc; });
         if (repetido) {
           atualizarCredores();
           ERP.app.fecharModal();
@@ -702,7 +729,11 @@ ERP.lancamento = (function () {
             : chaveNumerica.length === 14 ? 'CNPJ'
             : chaveNumerica.length === 11 ? (pareceCPF(chaveNumerica) ? 'CPF' : 'Telefone')
             : 'Telefone',
-          conta_padrao: U.val('cr-conta')
+          conta_padrao: U.val('cr-conta'),
+          /* Cadastro feito no lançamento nasce com os dados de pagamento
+             a conferir — é o que o banco aceita de quem não é dos
+             Cadastros, e quem é dos Cadastros aprova depois. */
+          dados_aprovados: S.podeMover('cadastros') ? undefined : false
         });
         atualizarCredores();
         ERP.app.fecharModal();
@@ -741,6 +772,16 @@ ERP.lancamento = (function () {
     /* O arquivo sobe ANTES de o título nascer: título apontando para
        um arquivo que não chegou ao servidor é anexo fantasma. Se não
        subir, nada é lançado e o recado diz por quê. */
+    /* v272: os outros documentos sobem antes também, um a um */
+    const faltaSubir = docsExtras.find(function (d) { return !d.anexo; });
+    if (faltaSubir) {
+      ERP.notasPagar.guardar(faltaSubir.file).then(function (g) {
+        if (g.erro) return ERP.app.aviso(g.erro + ' Nada foi lançado — tente de novo.', 'erro');
+        faltaSubir.anexo = g.anexo;
+        salvar();
+      });
+      return;
+    }
     if (nfAtual && arquivoEscolhido && arquivoEscolhido.name === nfAtual.arquivo && !anexoGuardado) {
       ERP.notasPagar.guardar(arquivoEscolhido).then(function (g) {
         if (g.erro) return ERP.app.aviso(g.erro + ' Nada foi lançado — tente de novo.', 'erro');
@@ -800,6 +841,8 @@ ERP.lancamento = (function () {
       codigo_barras: barrasLido ? barrasLido.codigoBarras : null,
       linha_digitavel: barrasLido ? (barrasLido.linhaDigitavel || '') : null,
       arquivo: anexoGuardado || (nfAtual ? nfAtual.arquivo : null),
+      documentos: docsExtras.map(function (d) {
+        return Object.assign({ tipo: d.tipo }, d.anexo); }),
       obs: U.val('l-obs')
     };
     const r = S.criarTitulo(dadosTitulo, linhas);

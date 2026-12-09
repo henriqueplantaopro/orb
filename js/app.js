@@ -423,12 +423,18 @@ ERP.app = (function () {
   const AREA_UNICA = { pago: 'pago', receber: 'receber', recebido: 'recebido',
     conciliacao: 'conciliacao', saldo: 'saldo', relatorios: 'relatorios' };
 
+  /* v272: perfil restrito no financeiro só tem "A pagar › Contas a
+     pagar" — as outras áreas e abas nem aparecem. */
+  const restrito = () => S.restritoFinanceiro && S.restritoFinanceiro();
   function mostrarArea(area) {
+    if (restrito()) area = 'pagar';
     document.querySelectorAll('#area-fin button').forEach(function (b) {
       b.setAttribute('aria-pressed', b.dataset.area === area);
+      b.style.display = restrito() && b.dataset.area !== 'pagar' ? 'none' : '';
     });
     document.querySelectorAll('#sub-abas button').forEach(function (b) {
-      b.style.display = (b.dataset.area === area && !AREA_UNICA[area]) ? '' : 'none';
+      b.style.display = (b.dataset.area === area && !AREA_UNICA[area] &&
+        (!restrito() || b.dataset.aba === 'contas')) ? '' : 'none';
     });
     U.el('sub-abas').style.display = AREA_UNICA[area] ? 'none' : '';
   }
@@ -444,6 +450,7 @@ ERP.app = (function () {
   }
 
   function abrirAba(nome) {
+    if (restrito() && nome !== 'contas') nome = 'contas';
     const botao = U.el('sub-abas').querySelector('[data-aba="' + nome + '"]');
     if (botao) mostrarArea(botao.dataset.area);
     document.querySelectorAll('#sub-abas button').forEach(function (b) {
@@ -634,7 +641,7 @@ ERP.app = (function () {
       el.style.display = par[1] ? '' : 'none';
     });
     // a aba existe para quem aprova e para quem solicitou (pode desfazer)
-    U.el('aba-aprovacoes').style.display = (S.pode('aprovar') || S.pode('pagar')) ? '' : 'none';
+    U.el('aba-aprovacoes').style.display = (S.pode('aprovar') || S.pode('pagar')) && !restrito() ? '' : 'none';
   }
 
   let iniciado = false;

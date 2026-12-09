@@ -54,6 +54,29 @@ function chamarSefin(url, metodo, corpo, cert) {
   });
 }
 
+/* v272: o DANFSe oficial vem em PDF (binário) do ADN. Mesmo TLS mútuo
+   da Sefin; devolve o corpo como Buffer. */
+function chamarAdn(url, cert) {
+  const u = new URL(url);
+  return new Promise(function (ok, falha) {
+    const req = https.request({
+      hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, method: 'GET',
+      headers: { 'Accept': 'application/pdf, application/json' },
+      key: cert.chavePem, cert: cert.certPem + (cert.cadeiaPem || ''),
+      ca: cert.caExtra || undefined, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', agent: false
+    }, function (res) {
+      const partes = [];
+      res.on('data', function (c) { partes.push(c); });
+      res.on('end', function () {
+        ok({ status: res.statusCode || 0, tipo: String(res.headers['content-type'] || ''), corpo: Buffer.concat(partes) });
+      });
+    });
+    req.on('error', function (e) { falha(new Error('conexão com o ADN falhou: ' + e.message)); });
+    req.setTimeout(45000, function () { req.destroy(new Error('o ADN não respondeu em 45 s')); });
+    req.end();
+  });
+}
+
 /* PostgREST/Auth do Supabase por fetch — sem biblioteca. */
 function supa(env) {
   const base = env.url.replace(/\/$/, '');
@@ -224,6 +247,21 @@ async function tratar(corpo, token, env, deps) {
     }
     return [200, { ok: true, chave: json.chaveAcesso, numero: numero, id_dps: json.idDps || conf.id,
       nfse_xml: nfseXml, alertas: json.alertas || [], via: r.via, ambiente: ambiente }];
+  }
+
+  /* v272: DANFSe OFICIAL (o PDF que o portal nacional gera), para
+     anexar à nota no lugar do espelho montado pelo sistema. */
+  if (acao === 'danfse') {
+    const chave = so(corpo.chave);
+    if (chave.length !== 50) return [400, { erro: 'chave de acesso tem 50 dígitos' }];
+    const adn = (deps && deps.chamarAdn) || chamarAdn;
+    const r = await adn(N.URLS_ADN[ambiente] + '/danfse/' + chave, cert);
+    const ehPdf = r.corpo && r.corpo.slice(0, 4).toString('latin1') === '%PDF';
+    if (r.status === 200 && ehPdf) return [200, { ok: true, pdf_b64: r.corpo.toString('base64'), tamanho: r.corpo.length }];
+    return [200, { ok: false, status: r.status,
+      erro: r.status === 404 ? 'o portal nacional ainda não tem o DANFSe desta nota (tente de novo em alguns minutos)'
+        : 'o portal nacional não devolveu o PDF (HTTP ' + r.status + ') — ele costuma ficar fora do ar; tente mais tarde',
+      resposta: String(r.corpo ? r.corpo.slice(0, 400).toString('utf8') : '') }];
   }
 
   if (acao === 'consultar') {

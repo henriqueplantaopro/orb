@@ -302,7 +302,18 @@ ERP.ativos = (function () {
               : '') +
             (a.baixa
               ? '<div class="ajuda erro">Baixado em ' + U.fData(a.baixa.data) + ' · ' + U.esc(a.baixa.motivo) +
-                (a.baixa.valor_venda ? ' · venda por ' + brlSeguro(a.baixa.valor_venda) : '') + '</div>'
+                (a.baixa.valor_venda ? ' · venda por ' + brlSeguro(a.baixa.valor_venda) : '') + '</div>' +
+                /* v272: documentos e termo da baixa */
+                '<div class="ap-acoes" style="margin:6px 0">' +
+                  '<button class="btn-sm ' + (a.baixa.termo ? '' : 'btn-aprovar') + '" data-av-termo="' + a.id + '">' +
+                    (a.baixa.termo ? 'Termo de baixa ' + U.esc(a.baixa.termo.numero || '') : 'Preencher termo de baixa') + '</button>' +
+                  (a.baixa.termo ? ' <button class="btn-sm" data-av-termo-pdf="' + a.id + '">PDF do termo</button>' : '') +
+                  ' <button class="btn-sm" data-av-bx-anexar="' + a.id + '">Anexar documento</button>' +
+                '</div>' +
+                ((a.baixa.anexos || []).length
+                  ? '<div class="sub">Documentos: ' + a.baixa.anexos.map(function (x) {
+                      return '<a href="#" data-av-bx-doc="' + a.id + '|' + U.esc(x.id || x.path) + '">' + U.esc(x.nome) + '</a>'; }).join(' · ') + '</div>'
+                  : '<div class="sub">Nenhum documento anexado à baixa.</div>')
               : '');
         })() +
         '<h3 style="font-size:12px;margin:14px 0 4px">Histórico de movimentação</h3>' +
@@ -337,6 +348,19 @@ ERP.ativos = (function () {
             }).join('') + '</tbody></table>'
           : '<div class="ajuda">Nenhuma OS para este equipamento.</div>'),
       aoAbrir: function () {
+        /* v272: termo e documentos da baixa */
+        document.querySelectorAll('[data-av-termo]').forEach(function (b) {
+          b.addEventListener('click', function () { const i = this.dataset.avTermo; ERP.app.fecharModal(); termoBaixa(i); });
+        });
+        document.querySelectorAll('[data-av-termo-pdf]').forEach(function (b) {
+          b.addEventListener('click', function () { const i = this.dataset.avTermoPdf; ERP.app.fecharModal(); pdfTermo(i); });
+        });
+        document.querySelectorAll('[data-av-bx-anexar]').forEach(function (b) {
+          b.addEventListener('click', function () { const i = this.dataset.avBxAnexar; ERP.app.fecharModal(); anexarNaBaixa(i); });
+        });
+        document.querySelectorAll('[data-av-bx-doc]').forEach(function (b) {
+          b.addEventListener('click', function (e) { e.preventDefault(); const x = this.dataset.avBxDoc.split('|'); verDocBaixa(x[0], x.slice(1).join('|')); });
+        });
         document.querySelectorAll('[data-av-estorno]').forEach(function (b) {
           b.addEventListener('click', function () {
             const movId = this.dataset.avEstorno;
@@ -974,21 +998,167 @@ ERP.ativos = (function () {
           '<div><label>Documento</label><input id="bx-doc" placeholder="NF de venda, termo de baixa"></div>' +
         '</div>' +
         '<label>Observação</label><input id="bx-obs">' +
+        /* v272: documento da baixa (NF de venda, laudo, B.O., foto) */
+        '<label>Anexar documentos <span class="sub">(NF de venda, laudo, boletim de ocorrência, foto — opcional)</span></label>' +
+        '<input type="file" id="bx-arq" multiple accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xml" style="border:none;padding:0">' +
         '<div class="ajuda">A venda entra no contas a receber na conta de <b>alienação de imobilizado</b> ' +
           '(receita não operacional, tributada sobre o ganho de capital — não infla a receita de serviço). ' +
           'O ganho ou a perda é apurado contra o valor residual, e a locação, se houver, é encerrada na ' +
           'data da baixa. Indenização de seguro entra como recebível próprio, contra a seguradora.</div>',
-      acoes: [{ txt: 'Baixar equipamento', cls: 'btn-cancelar', fn: function () {
+      acoes: [{ txt: 'Baixar equipamento', cls: 'btn-cancelar', fn: async function () {
+        /* Os arquivos sobem ANTES da baixa: baixa apontando para arquivo
+           que não chegou ao servidor é anexo fantasma. */
+        const arqs = Array.prototype.slice.call((U.el('bx-arq') || {}).files || []);
+        const anexos = [];
+        for (let i = 0; i < arqs.length; i++) {
+          const g = await subirArquivoAtivo(arqs[i], 'baixas/' + id);
+          if (g.erro) return ERP.app.aviso(g.erro + ' Nada foi baixado — tente de novo.', 'erro');
+          anexos.push(g.anexo);
+        }
         const r = S.baixarAtivo(id, { motivo: U.val('bx-motivo'), data: U.val('bx-data'),
           valor_venda: U.parseValor(U.val('bx-valor')) || null, observacao: U.val('bx-obs'),
-          comprador: U.val('bx-comprador'), documento: U.val('bx-doc') });
+          comprador: U.val('bx-comprador'), documento: U.val('bx-doc'), anexos: anexos });
         if (ERP.app.erroDoRetorno(r)) return;
         ERP.app.fecharModal(); render();
         ERP.app.aviso('Equipamento baixado. ' +
           (r.resultado >= 0 ? 'Ganho de ' : 'Perda de ') + brlSeguro(Math.abs(r.resultado)) +
-          ' contra o valor residual' + (r.receber ? ', e a venda entrou no contas a receber.' : '.'), 'ok');
+          ' contra o valor residual' + (r.receber ? ', e a venda entrou no contas a receber.' : '.') +
+          ' Preencha agora o termo de baixa.', 'ok');
+        /* v272: o termo de baixa abre logo em seguida */
+        setTimeout(function () { termoBaixa(id); }, 50);
       } }]
     });
+  }
+
+  /* ── v272: arquivos da baixa e TERMO DE BAIXA ─────────────── */
+  async function subirArquivoAtivo(file, pasta) {
+    const cli = (ERP.auth && ERP.auth.cliente && ERP.auth.cliente()) || null;
+    if (!cli) {
+      /* sem servidor (demonstração): guarda o conteúdo no registro */
+      return new Promise(function (ok) {
+        const fr = new FileReader();
+        fr.onload = function () { ok({ anexo: { nome: file.name, dados: fr.result, tamanho: file.size } }); };
+        fr.onerror = function () { ok({ erro: 'Não consegui ler ' + file.name + '.' }); };
+        fr.readAsDataURL(file);
+      });
+    }
+    const limpo = String(file.name || 'arquivo').replace(/[^\w.\-]+/g, '_').slice(-80);
+    const caminho = pasta + '/' + Date.now() + '-' + Math.random().toString(36).slice(2, 6) + '-' + limpo;
+    const sub = await cli.storage.from('ativos').upload(caminho, file, { contentType: file.type || 'application/octet-stream' });
+    if (sub.error) return { erro: 'O arquivo ' + file.name + ' não foi para o servidor: ' + sub.error.message };
+    return { anexo: { nome: file.name, path: caminho, tamanho: file.size } };
+  }
+  function verDocBaixa(id, anexoId) {
+    const a = S.ativo(id);
+    const an = (((a || {}).baixa || {}).anexos || []).find(function (x) { return (x.id || x.path) === anexoId; });
+    if (!an) return ERP.app.aviso('Documento não encontrado.', 'erro');
+    if (an.dados) { const w = window.open(); if (w) w.document.write('<iframe src="' + an.dados + '" style="border:0;width:100%;height:100%"></iframe>'); return; }
+    ERP.app.verDocumento({ bucket: 'ativos', path: an.path, nome: an.nome, titulo: 'Baixa · ' + a.tag });
+  }
+  function anexarNaBaixa(id) {
+    ERP.app.modal({
+      titulo: 'Anexar documento à baixa',
+      corpo: '<input type="file" id="bxa-arq" multiple accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xml" style="border:none;padding:0">',
+      acoes: [{ txt: 'Anexar', cls: 'btn-aprovar', fn: async function () {
+        const arqs = Array.prototype.slice.call((U.el('bxa-arq') || {}).files || []);
+        if (!arqs.length) return ERP.app.aviso('Escolha o arquivo.', 'erro');
+        for (let i = 0; i < arqs.length; i++) {
+          const g = await subirArquivoAtivo(arqs[i], 'baixas/' + id);
+          if (g.erro) return ERP.app.aviso(g.erro, 'erro');
+          const r = S.anexarDocumentoBaixa(id, g.anexo);
+          if (ERP.app.erroDoRetorno(r)) return;
+        }
+        ERP.app.fecharModal(); render();
+        ERP.app.aviso(arqs.length + ' documento(s) anexado(s) à baixa.', 'ok');
+      } }]
+    });
+  }
+  function termoBaixa(id) {
+    const a = S.ativo(id);
+    if (!a || !a.baixa) return;
+    const t = a.baixa.termo || {};
+    const v = function (k, pad) { return U.esc(t[k] != null && t[k] !== '' ? t[k] : (pad || '')); };
+    const motivoTxt = { venda: 'Alienação (venda)', sucata: 'Sucateamento', perda: 'Perda',
+      'roubo ou extravio': 'Roubo ou extravio', 'devolução ao fornecedor': 'Devolução ao fornecedor' }[a.baixa.motivo] || a.baixa.motivo;
+    ERP.app.modal({
+      titulo: 'Termo de baixa · ' + a.tag,
+      largo: true,
+      corpo:
+        '<div class="resumo-linha"><span>Equipamento</span><span class="v">' + U.esc(a.tag + ' — ' + (a.descricao || '')) + '</span></div>' +
+        '<div class="resumo-linha"><span>Baixa</span><span class="v">' + U.esc(motivoTxt) + ' em ' + U.fData(a.baixa.data) + '</span></div>' +
+        '<div class="row3"><div><label>Nº do termo</label><input id="tb-numero" value="' + v('numero', 'TB-' + a.tag + '-' + String(a.baixa.data || '').slice(0, 4)) + '"></div>' +
+          '<div><label>Data do termo</label><input type="date" id="tb-data" value="' + v('data', a.baixa.data) + '"></div>' +
+          '<div><label>Local</label><input id="tb-local" value="' + v('local', (a.local || '')) + '"></div></div>' +
+        '<div class="row2"><div><label>Responsável pela baixa *</label><input id="tb-responsavel" value="' + v('responsavel') + '"></div>' +
+          '<div><label>Cargo</label><input id="tb-cargo" value="' + v('cargo') + '"></div></div>' +
+        '<label>Estado de conservação do bem</label><input id="tb-estado" value="' + v('estado', a.condicao || '') + '" placeholder="ex.: inservível, sem conserto economicamente viável">' +
+        '<label>Justificativa da baixa *</label><textarea id="tb-justificativa" rows="3">' + v('justificativa') + '</textarea>' +
+        '<label>Destino final</label><input id="tb-destino" value="' + v('destino') + '" placeholder="ex.: descarte por empresa licenciada, vendido a…, devolvido a…">' +
+        '<div class="row2"><div><label>Testemunha 1</label><input id="tb-testemunha1" value="' + v('testemunha1') + '"></div>' +
+          '<div><label>Testemunha 2</label><input id="tb-testemunha2" value="' + v('testemunha2') + '"></div></div>' +
+        '<label>Observação</label><input id="tb-observacao" value="' + v('observacao') + '">' +
+        '<div class="ajuda">Salvo no sistema; o botão "Gerar PDF" monta o termo para imprimir e assinar.</div>',
+      acoes: [
+        { txt: 'Gerar PDF', cls: '', fn: function () { if (salvarTermo(id, true)) pdfTermo(id); } },
+        { txt: 'Salvar termo', cls: 'btn-aprovar', fn: function () { if (salvarTermo(id)) { ERP.app.fecharModal(); render(); ERP.app.aviso('Termo de baixa salvo.', 'ok'); } } }
+      ]
+    });
+  }
+  function salvarTermo(id, silencioso) {
+    const d = {};
+    ['numero', 'data', 'local', 'responsavel', 'cargo', 'estado', 'justificativa', 'destino', 'testemunha1', 'testemunha2', 'observacao']
+      .forEach(function (k) { d[k] = U.val('tb-' + k); });
+    const r = S.salvarTermoBaixa(id, d);
+    if (ERP.app.erroDoRetorno(r)) return false;
+    return true;
+  }
+  function pdfTermo(id) {
+    const a = S.ativo(id), b = a.baixa, t = b.termo || {};
+    const p = ERP.pdf.doc({ orientacao: 'retrato' });
+    const x0 = p.margem, x1 = p.largura - p.margem, L = x1 - x0;
+    let y = p.margem + 10;
+    p.marca(x0, y - 10);
+    p.texto(x1, y, 'TERMO DE BAIXA DE BEM PATRIMONIAL', { tam: 12, negrito: true, alinhar: 'direita' });
+    y += 14; p.texto(x1, y, 'Nº ' + (t.numero || '') + '   ·   ' + U.fData(t.data || b.data), { tam: 9, alinhar: 'direita' });
+    y += 24;
+    const campo = function (rot, val) {
+      p.texto(x0, y, rot, { tam: 8, cinza: 0.45, largura: 150 });
+      y = p.paragrafo(x0 + 155, y, String(val || '—'), { tam: 9.5, largura: L - 155 }); y += 4;
+    };
+    campo('Patrimônio', a.tag);
+    campo('Descrição', a.descricao);
+    campo('Categoria', a.categoria);
+    campo('Nº de série / NF de aquisição', [a.serie, a.nf].filter(Boolean).join(' · '));
+    campo('Data de aquisição', U.fData(a.aquisicao));
+    campo('Valor de aquisição', U.brl(a.valor || 0));
+    campo('Valor residual na baixa', U.brl(b.residual || 0));
+    campo('Motivo da baixa', b.motivo + (b.valor_venda ? ' — venda por ' + U.brl(b.valor_venda) : ''));
+    campo('Data da baixa', U.fData(b.data));
+    campo('Local', t.local);
+    campo('Estado de conservação', t.estado);
+    campo('Justificativa', t.justificativa);
+    campo('Destino final', t.destino);
+    if (t.observacao) campo('Observação', t.observacao);
+    if ((b.anexos || []).length) campo('Documentos anexados', b.anexos.map(function (x) { return x.nome; }).join(', '));
+    y += 40;
+    const ass = function (xx, nome, papel) {
+      p.linha(xx, y, xx + L / 2 - 20, y, { cinza: 0.3 });
+      p.texto(xx, y + 11, nome || '', { tam: 9 });
+      p.texto(xx, y + 21, papel, { tam: 8, cinza: 0.45 });
+    };
+    ass(x0, t.responsavel + (t.cargo ? ' — ' + t.cargo : ''), 'Responsável pela baixa');
+    ass(x0 + L / 2 + 10, '', 'Aprovação');
+    y += 60;
+    ass(x0, t.testemunha1, 'Testemunha');
+    ass(x0 + L / 2 + 10, t.testemunha2, 'Testemunha');
+    p.texto(x0, p.altura - p.margem, 'Termo preenchido no sistema por ' + (t.preenchido_por || '') + ' em ' +
+      U.fData(U.dataLocal(t.preenchido_em || new Date().toISOString())) + '.', { tam: 7, cinza: 0.5 });
+    const url = URL.createObjectURL(p.blob());
+    const nome = 'termo-baixa-' + a.tag + '.pdf';
+    ERP.app.modal({ titulo: 'Termo de baixa · ' + a.tag, largo: true, fecharTxt: 'Fechar',
+      corpo: '<div class="visor"><div class="visor-barra"><span class="nome mono">' + U.esc(nome) + '</span>' +
+        '<a class="btn-sm" href="' + url + '" download="' + U.esc(nome) + '">Baixar</a></div>' +
+        '<iframe src="' + url + '" title="' + U.esc(nome) + '"></iframe></div>' });
   }
 
   /* Vínculo com o contrato de locação que remunera o equipamento. */

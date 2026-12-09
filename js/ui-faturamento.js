@@ -1050,6 +1050,17 @@ ERP.faturamento = (function () {
       const nota = (lida.notas || [])[0] || { chave: r.chave, numero: r.numero, emissao: U.hoje() };
       const reg = S.registrarNfseNacional(i, nota, { ambiente: e.ambiente });
       res.push({ item: i, ok: true, nota: nota, ambiente: e.ambiente, xml: r.nfse_xml, aviso: reg.erro || null, alertas: r.alertas || [] });
+      /* v272: o DANFSe oficial vira o arquivo da nota. O ADN demora um
+         pouco a publicar: tenta agora e de novo em 1 minuto. Sem ele,
+         o "Ver NF" busca na hora. */
+      if (reg.receber && ERP.espelhoNfse && ERP.espelhoNfse.buscarOficial) {
+        const rid = reg.receber.id;
+        setTimeout(function () {
+          ERP.espelhoNfse.buscarOficial(rid).then(function (b) {
+            if (b && b.erro) setTimeout(function () { ERP.espelhoNfse.buscarOficial(rid); }, 60000);
+          });
+        }, 5000);
+      }
     }
     ERP.app.atualizarContadores();
     if (res.some(function (x) { return x.ok; }) && ERP.persistencia.sincronizar) {
@@ -1193,6 +1204,12 @@ ERP.faturamento = (function () {
      acende. */
   const ORDEM_ETAPAS = ['previsao', 'confirmado', 'autorizado', 'liberado', 'faturado'];
 
+  /* v272: só indicativo — quem confirma é a baixa no contas a
+     receber (marcar como recebido) ou a conciliação do extrato. */
+  function seloRecebimento(r) {
+    const m = { pago: ['b-pago', 'pago'], parcial: ['b-aguardando', 'pago parcialmente'], aberto: ['b-aberto', 'em aberto'] }[r];
+    return m ? '<span class="badge ' + m[0] + '" title="situação do recebimento — confirmada pela baixa ou pela conciliação">' + m[1] + '</span>' : '';
+  }
   function renderEsteira() {
     if (!fEst.competencia) fEst.competencia = S.competenciaDeslocada(1);
     const todas = S.esteiraFaturamento({}).filter(noSub);
@@ -1230,8 +1247,10 @@ ERP.faturamento = (function () {
     ORDEM_ETAPAS.concat(['sem_faturamento']).forEach(function (e) {
       conta[e] = base.filter(function (l) { return l.etapa === e; }).length;
     });
-    const lista = fEst.etapa
-      ? base.filter(function (l) { return l.etapa === fEst.etapa; }) : base;
+    const lista = (fEst.etapa
+      ? base.filter(function (l) { return l.etapa === fEst.etapa; }) : base)
+      /* v272: situação do recebimento (pago / parcial / em aberto) */
+      .filter(function (l) { return !fEst.receb || l.recebimento === fEst.receb; });
     /* v264: o que os botões "marcar todas" vão alcançar — exatamente o
        que está na tela (competência, busca, etapa e filtros). */
     loteEsteira.semDoc = lista.filter(function (l) { return l.sem_documento; });
@@ -1260,7 +1279,8 @@ ERP.faturamento = (function () {
       return '<td class="et' + (feito ? ' et-ok' : '') + '">' +
         (feito ? '✓' : '·') +
         (feito && quando ? '<div class="sub">' + U.fData(quando) + '</div>' : '') +
-        (feito && quem ? '<div class="sub">' + U.esc(String(quem).split(' ')[0]) + '</div>' : '') + '</td>';
+        (feito && quem ? '<div class="sub">' + U.esc(String(quem).split(' ')[0]) + '</div>' : '') +
+        (etapa === 'faturado' && l.recebimento ? '<div>' + seloRecebimento(l.recebimento) + '</div>' : '') + '</td>';
     };
 
     U.el('fa-aba-esteira').innerHTML =
@@ -1277,6 +1297,12 @@ ERP.faturamento = (function () {
               return '<option value="' + c + '"' + (fEst.competencia === c ? ' selected' : '') + '>' +
                 U.fComp(c) + '</option>';
             }).join('') + '</select></div>' +
+        '<div class="f"><label for="es-receb">Recebimento</label><select id="es-receb">' +
+          [['', 'todos'], ['aberto', 'em aberto'], ['parcial', 'pago parcialmente'], ['pago', 'pago']].map(function (o) {
+            const n = o[0] ? base.filter(function (l) { return l.recebimento === o[0]; }).length : null;
+            return '<option value="' + o[0] + '"' + ((fEst.receb || '') === o[0] ? ' selected' : '') + '>' + o[1] +
+              (n !== null ? ' (' + n + ')' : '') + '</option>';
+          }).join('') + '</select></div>' +
         '<div class="f f-busca"><label for="es-busca">Buscar projeto</label>' +
           '<input id="es-busca" type="search" autocomplete="off" ' +
           'placeholder="nome do projeto, do cliente ou CNPJ" value="' + U.esc(fEst.busca) + '"></div>' +
@@ -3582,6 +3608,7 @@ ERP.faturamento = (function () {
       b.addEventListener('click', function () { confirmarEAutorizar(this.dataset.estConf); });
     });
     U.el('es-comp').addEventListener('change', function () { fEst.competencia = this.value; renderEsteira(); });
+    if (U.el('es-receb')) U.el('es-receb').addEventListener('change', function () { fEst.receb = this.value; renderEsteira(); });
     /* A tela é redesenhada inteira; sem devolver o foco, cada letra
        digitada tiraria o cursor da caixa. */
     const busca = U.el('es-busca');

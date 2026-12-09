@@ -114,14 +114,58 @@ ERP.espelhoNfse = (function () {
     return p;
   }
 
+  /* ── v272: DANFSe OFICIAL DO PORTAL NACIONAL ──────────────
+     Nota nacional (chave de 50 dígitos) sem PDF: o sistema pede ao
+     ADN o DANFSe oficial com o certificado da empresa emitente, guarda
+     no balde do faturamento e anexa à nota. O espelho fica só como
+     reserva, quando o portal não responde. */
+  const ehNacional = r => String(r && (r.nf_chave || r.chave) || '').replace(/\D/g, '').length === 50;
+  function empresaDaChave(chave) {
+    const cnpj = String(chave).replace(/\D/g, '').slice(8, 22);
+    return (D.empresas || []).find(function (e) { return String(e.cnpj || '').replace(/\D/g, '') === cnpj; }) || null;
+  }
+  async function buscarOficial(receberId) {
+    const r = S.st.receber.find(function (x) { return x.id === receberId; });
+    if (!r) return { erro: 'Nota não encontrada.' };
+    if (!ehNacional(r)) return { erro: 'Só nota do padrão nacional (chave de 50 dígitos) tem DANFSe no portal.' };
+    const chave = String(r.nf_chave || r.chave).replace(/\D/g, '');
+    const emp = empresaDaChave(chave) || (D.empresaPor && D.empresaPor(r.empresa));
+    if (!emp) return { erro: 'Não achei a empresa emitente (CNPJ da chave) no cadastro.' };
+    if (!(ERP.persistencia && ERP.persistencia.chamarNfse)) return { erro: 'Sem conexão com o servidor.' };
+    const resp = await ERP.persistencia.chamarNfse({ acao: 'danfse', empresa: emp.id, chave: chave,
+      ambiente: r.ambiente === 'restrita' ? 'restrita' : 'producao' });
+    if (!resp || !resp.ok || !resp.pdf_b64) return { erro: (resp && resp.erro) || 'O portal nacional não devolveu o PDF.' };
+    const bin = atob(resp.pdf_b64); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const nome = 'DANFSe-' + (r.numero || chave) + '.pdf';
+    const cli = (ERP.auth && ERP.auth.cliente && ERP.auth.cliente()) || null;
+    if (!cli) return { erro: 'Sem conexão com o banco para guardar o PDF.' };
+    const caminho = 'danfse/' + (r.competencia || 'sem-comp') + '/' + chave + '.pdf';
+    const sub = await cli.storage.from('faturamento').upload(caminho, new Blob([bytes], { type: 'application/pdf' }),
+      { contentType: 'application/pdf', upsert: true });
+    if (sub.error) return { erro: 'O PDF veio do portal, mas não foi guardado: ' + sub.error.message };
+    const g = S.anexarDanfseOficial(r.id, { nome: nome, path: caminho, tamanho: bytes.length, tipo_arquivo: 'application/pdf' });
+    if (g.erro) return g;
+    if (ERP.persistencia.sincronizar) { try { await ERP.persistencia.sincronizar(); } catch (_e) { /* tenta de novo depois */ } }
+    return { ok: true };
+  }
+
   /* Abre no visor de documentos. Com arquivo anexado, é o arquivo
-     que abre; sem, o espelho. */
-  function abrir(receberId) {
+     que abre; nota nacional sem arquivo busca o DANFSe oficial; sem
+     nada disso, o espelho. */
+  async function abrir(receberId) {
     const r = S.contasReceber().find(function (x) { return x.id === receberId; });
     if (!r) return ERP.app.aviso('Nota não encontrada no contas a receber.', 'erro');
     if (r.arquivo && r.arquivo.path) {
       return ERP.app.verDocumento({ bucket: r.arquivo.bucket || 'faturamento', path: r.arquivo.path,
         nome: r.arquivo.nome, titulo: 'NF ' + (r.numero || '') });
+    }
+    let motivo = '';
+    if (ehNacional(r) && (S.podeMover('faturamento') || S.pode('faturar'))) {
+      ERP.app.aviso('Buscando o DANFSe oficial no portal nacional…', 'ok');
+      const b = await buscarOficial(r.id);
+      if (b.ok) return abrir(receberId);
+      motivo = b.erro;
     }
     const p = gerar(r);
     const blob = p.blob();
@@ -135,12 +179,12 @@ ERP.espelhoNfse = (function () {
         '<a class="btn-sm" href="' + url + '" download="' + U.esc(nome) + '">Baixar</a></div>' +
         '<iframe src="' + url + '" title="' + U.esc(nome) + '"></iframe></div>' +
         '<div class="ajuda">Espelho montado com os dados da nota que vieram do arquivo da prefeitura. ' +
-        'A nota oficial continua no portal.</div>'
+        'A nota oficial continua no portal.' + (motivo ? ' <b>DANFSe oficial:</b> ' + U.esc(motivo) : '') + '</div>'
     });
   }
 
   /* Nota que tem o que mostrar: número de verdade e não previsão. */
   const temNota = r => r && ['nota', 'fatura'].indexOf(r.origem || 'nota') > -1 && r.numero && r.numero !== 'PREVISTO';
 
-  return { abrir: abrir, gerar: gerar, temNota: temNota };
+  return { abrir: abrir, gerar: gerar, temNota: temNota, buscarOficial: buscarOficial, ehNacional: ehNacional };
 })();

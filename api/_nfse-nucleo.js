@@ -17,6 +17,12 @@ const URLS = {
   producao: 'https://sefin.nfse.gov.br/SefinNacional',
   restrita: 'https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional'
 };
+/* v272: o ADN (Ambiente de Dados Nacional) entrega o DANFSe OFICIAL em
+   PDF — GET /danfse/{chaveAcesso}, com o mesmo certificado. */
+const URLS_ADN = {
+  producao: 'https://adn.nfse.gov.br',
+  restrita: 'https://adn.producaorestrita.nfse.gov.br'
+};
 
 /* Abre o .pfx. Devolve chave e certificado em PEM, o certificado sem
    cabeçalho (para o KeyInfo), o CNPJ gravado nele e a validade. */
@@ -167,4 +173,4 @@ function montarCancelamento(d) {
     '</infPedReg></pedRegEvento>';
 }
 
-module.exports = { abrirPfx, cnpjDoCertificado, assinar, gzipB64, deGzipB64, cifrar, decifrar, conferirDps, montarCancelamento, URLS };
+module.exports = { abrirPfx, cnpjDoCertificado, assinar, gzipB64, deGzipB64, cifrar, decifrar, conferirDps, montarCancelamento, URLS, URLS_ADN };

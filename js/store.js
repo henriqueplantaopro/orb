@@ -434,12 +434,14 @@ ERP.store = (function () {
         return { erro: 'O perfil de administração não pode perder a permissão de administrar.' };
       }
       alvo.nome = d.nome; alvo.acoes = acoes; alvo.modulos = modulos;
+      if (Array.isArray(d.projetos)) alvo.projetos = d.projetos.slice();
       aplicarModulosNaMatriz(alvo.id, modulos);
     } else {
       const id = String(d.nome).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
         .replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || ('p' + Date.now().toString(36));
       if (D.perfil(id)) return { erro: 'Já existe um perfil com esse nome.' };
-      D.perfis.push({ id: id, nome: d.nome, acoes: acoes, modulos: modulos });
+      D.perfis.push({ id: id, nome: d.nome, acoes: acoes, modulos: modulos,
+        projetos: Array.isArray(d.projetos) ? d.projetos.slice() : [] });
       aplicarModulosNaMatriz(id, modulos);
       criado = id;
     }
@@ -1000,7 +1002,11 @@ ERP.store = (function () {
       empresa_tomadora: dados.empresa_tomadora ||
         empresaDoCentro(dados.centro || ((dados.rateio || [])[0] || {}).centro),
       criado_por: usuario().nome, criado_por_id: (usuario() || {}).id || null,
-      criado_em: new Date()
+      criado_em: new Date(),
+      /* v272: outros documentos do título (boleto, PDF da NF, recibo…) */
+      documentos: Array.isArray(dados.documentos) ? dados.documentos.filter(function (x) { return x && (x.path || x.dados); })
+        .map(function (x) { return Object.assign({ id: novoId('dt'), em: new Date().toISOString(),
+          por: (usuario() || {}).nome || '' }, x); }) : []
     };
     st.titulos.push(t);
 
@@ -17406,8 +17412,14 @@ ERP.store = (function () {
         (parte === 'fornecedor' ? 'fornecedor' : 'cliente') + '.' };
     }
 
-    const alvo = d.id ? st.contratos.find(function (c) { return c.id === d.id; }) : { id: novoId('ct'), aditivos: [] };
+    /* v272: quem cadastrou fica no contrato — é o que o perfil
+       restrito usa para ver só os dele (e o banco confere). */
+    const alvo = d.id ? st.contratos.find(function (c) { return c.id === d.id; })
+      : { id: novoId('ct'), aditivos: [], criado_por_id: (usuario() || {}).id || null, criado_por: (usuario() || {}).nome || '' };
     if (!alvo) return { erro: 'Contrato não encontrado.' };
+    if (d.id && restritoContratos() && alvo.criado_por_id !== (usuario() || {}).id) {
+      return { erro: 'Seu perfil só altera os contratos que você cadastrou.' };
+    }
     /* TROCAR DE LADO: o contrato foi cadastrado como de cliente (a
        faturar) quando era de fornecedor (a pagar), ou o contrário.
        Acontece, e até aqui não havia correção — o campo vinha da aba
@@ -17575,6 +17587,8 @@ ERP.store = (function () {
      como de cliente. */
   const contratos = f => st.contratos.slice()
     .filter(function (c) { return !f || !f.parte || (c.parte || 'cliente') === f.parte; })
+    /* v272: perfil restrito vê só os contratos que ele cadastrou */
+    .filter(function (c) { return !restritoContratos() || (usuario() && c.criado_por_id === usuario().id); })
     .sort(function (a, b) { return (a.vigencia_fim || '').localeCompare(b.vigencia_fim || ''); });
   const contrato = id => st.contratos.find(function (c) { return c.id === id; }) || null;
   /* Contrato do projeto, pro faturamento: só os de CLIENTE — um
@@ -19376,6 +19390,12 @@ ERP.store = (function () {
     };
   }
 
+  function situacaoRecebimento(docs) {
+    const recebido = docs.reduce(function (a, r) { return a + (Number(r.valor_recebido) || 0); }, 0);
+    if (docs.every(function (r) { return r.status === 'recebido'; })) return 'pago';
+    return recebido > 0.004 || docs.some(function (r) { return r.status === 'recebido' || r.status === 'recebido_parcial'; })
+      ? 'parcial' : 'aberto';
+  }
   function esteiraFaturamento(f) {
     f = f || {};
     const hoje = U.hoje();
@@ -19387,6 +19407,8 @@ ERP.store = (function () {
       vistos[chave] = true;
       const c = D.centro(centro);
       if (!c || c.tipo !== 'projeto') return;
+      /* v272: perfil com projetos escolhidos só vê os dele */
+      if (!projetoVisivelFaturamento(centro)) return;
       const pv = previsaoDe(centro, competencia);
       const docs = st.receber.filter(function (r) {
         return cobreCentro(r, centro) && r.competencia === competencia &&
@@ -19456,6 +19478,11 @@ ERP.store = (function () {
         liberado_em: pv ? pv.liberado_em : null,
         liberado_por: pv ? pv.liberado_por : null,
         faturado_em: docs.length ? docs[0].emissao : null,
+        /* v272: SITUAÇÃO DO RECEBIMENTO — só indicativa. Vem das baixas
+           do contas a receber (marcar como recebido ou, principalmente,
+           a conciliação do extrato): todas recebidas = pago; alguma
+           coisa recebida = parcial; nada = em aberto. */
+        recebimento: docs.length ? situacaoRecebimento(docs) : null,
         /* Quando o dinheiro deve entrar: o vencimento da nota, que é o
            que o fluxo de caixa lê. */
         recebimento_previsto: docs.map(function (r) { return r.vencimento || ''; })
@@ -19614,6 +19641,9 @@ ERP.store = (function () {
           });
         });
         g.documentos_ids = idsDoc;
+        /* v272: situação do recebimento do grupo, pelas notas dele */
+        const docsG = idsDoc.map(function (id) { return st.receber.find(function (r) { return r.id === id; }); }).filter(Boolean);
+        g.recebimento = docsG.length ? situacaoRecebimento(docsG) : null;
         g.recebimento_previsto = esp.map(function (e) { return e.recebimento_previsto || ''; })
           .filter(Boolean).sort()[0] || null;
         /* OS DOCUMENTOS ANEXADOS (AF, escala, medição) do grupo. Cada
@@ -19672,6 +19702,7 @@ ERP.store = (function () {
     if (f.competencia) lista = lista.filter(function (l) { return l.competencia === f.competencia; });
     if (f.centro) lista = lista.filter(function (l) { return l.centro === f.centro; });
     if (f.etapa) lista = lista.filter(function (l) { return l.etapa === f.etapa; });
+    if (f.recebimento) lista = lista.filter(function (l) { return l.recebimento === f.recebimento; });
     if (f.pendentes) lista = lista.filter(function (l) { return l.etapa !== 'faturado'; });
     /* SÓ O QUE ESTÁ SEM DOCUMENTO. */
     if (f.sem_documento) lista = lista.filter(function (l) { return l.sem_documento; });
@@ -19990,7 +20021,7 @@ ERP.store = (function () {
     return r;
   }
 
-  const previsoes = () => st.previsoes.filter(function (p) { return p.tipo !== 'despesa'; })
+  const previsoes = () => st.previsoes.filter(function (p) { return p.tipo !== 'despesa' && projetoVisivelFaturamento(p.centro); })
     .sort(function (a, b) { return (a.competencia + a.centro).localeCompare(b.competencia + b.centro); });
   const previsaoDe = (centro, comp) => st.previsoes.find(function (p) {
     return p.tipo !== 'despesa' && p.centro === centro && p.competencia === comp; }) || null;
@@ -22036,7 +22067,8 @@ ERP.store = (function () {
     return { ok: true, n: mudou.length, mudou: mudou };
   }
 
-  const contasReceber = () => st.receber.slice().sort(function (a, b) {
+  /* v272: perfil com projetos escolhidos vê só o faturamento deles */
+  const contasReceber = () => st.receber.filter(function (r) { return projetoVisivelFaturamento(r.centro); }).sort(function (a, b) {
     return (a.vencimento || '').localeCompare(b.vencimento || '');
   });
 
@@ -22869,7 +22901,41 @@ ERP.store = (function () {
   }
 
   /* ── consultas ──────────────────────────────────────────*/
+  /* ── PERFIS RESTRITOS (v272) ────────────────────────────
+     Três recortes, cada um uma marca no perfil — e o banco confere o
+     mesmo (SQL 83: com a marca, o nível do módulo deixa de valer e só
+     as políticas "do próprio" respondem):
+       · so_proprios_financeiro — no financeiro, só lança conta a pagar
+         e vê o que ELE lançou;
+       · so_proprios_contratos  — em contratos, só os que ele cadastrou;
+       · projetos do perfil     — no faturamento, só os projetos
+         escolhidos na Administração. */
+  const restritoFinanceiro = () => !!usuario() && pode('so_proprios_financeiro') && !pode('admin');
+  const restritoContratos = () => !!usuario() && pode('so_proprios_contratos') && !pode('admin');
+  function projetosDoPerfil() {
+    const u = usuario(); if (!u || pode('admin')) return null;
+    const pf = D.perfil(u.perfil);
+    const l = pf && Array.isArray(pf.projetos) ? pf.projetos.filter(Boolean) : [];
+    return l.length ? l : null;
+  }
+  function projetoVisivelFaturamento(centroId) {
+    const l = projetosDoPerfil();
+    return !l || l.indexOf(centroId) > -1;
+  }
+  function tituloEhMeu(tituloId) {
+    const t = st.titulos.find(function (x) { return x.id === tituloId; });
+    const u = usuario();
+    return !!(t && u && t.criado_por_id === u.id);
+  }
+
   function listar(f) {
+    f = f || {};
+    if (restritoFinanceiro()) {
+      return listarTudo(f).filter(function (p) { return p.titulo_id && tituloEhMeu(p.titulo_id); });
+    }
+    return listarTudo(f);
+  }
+  function listarTudo(f) {
     f = f || {};
     /* UM FILTRO, DUAS FONTES.
 
@@ -23545,7 +23611,9 @@ ERP.store = (function () {
     const resultado = Math.round((venda - dep.residual) * 100) / 100;
     a.baixa = {
       motivo: d.motivo, data: m.data, por: usuario().nome,
-      valor_venda: venda || null, residual: dep.residual, resultado: resultado
+      valor_venda: venda || null, residual: dep.residual, resultado: resultado,
+      /* v272: documentos da baixa (NF de venda, laudo, B.O., foto) */
+      anexos: Array.isArray(d.anexos) ? d.anexos.filter(function (x) { return x && (x.path || x.dados); }) : []
     };
 
     /* Venda gera cobrança: o dinheiro entra pelo contas a receber como
@@ -23573,6 +23641,70 @@ ERP.store = (function () {
       ' · residual ' + U.brl(dep.residual) +
       ' · ' + (resultado >= 0 ? 'ganho ' : 'perda ') + U.brl(Math.abs(resultado)));
     return { ok: true, movimentacao: m, resultado: resultado, residual: dep.residual, receber: receber };
+  }
+
+  /* v272: documento a mais num título já lançado (o boleto que chegou
+     depois, o recibo). Quem lançou ou quem lança no financeiro. */
+  function anexarDocumentoTitulo(tituloId, anexo) {
+    const t = st.titulos.find(function (x) { return x.id === tituloId; });
+    if (!t) return { erro: 'Título não encontrado.' };
+    if (!pode('lancar') || (restritoFinanceiro() && !tituloEhMeu(tituloId))) return { erro: 'Seu perfil não anexa documento neste título.' };
+    if (!anexo || !(anexo.path || anexo.dados)) return { erro: 'Arquivo não enviado.' };
+    t.documentos = (t.documentos || []).concat([Object.assign({ id: novoId('dt'), em: new Date().toISOString(),
+      por: (usuario() || {}).nome || '', tipo: 'outro' }, anexo)]);
+    logar('conta_pagar', tituloId, 'anexou documento', (anexo.tipo || '') + ' · ' + (anexo.nome || ''));
+    return { ok: true };
+  }
+  function documentosDoTitulo(tituloId) {
+    const t = st.titulos.find(function (x) { return x.id === tituloId; });
+    return t ? (t.documentos || []) : [];
+  }
+
+  /* v272: o PDF OFICIAL da NFS-e nacional (DANFSe do portal) entra como
+     o arquivo da nota — o espelho montado pelo sistema era diferente
+     do documento de verdade. Não troca um arquivo que alguém anexou. */
+  function anexarDanfseOficial(receberId, anexo) {
+    if (!podeMover('faturamento') && !pode('faturar')) return { erro: 'Seu perfil não anexa arquivo de nota.' };
+    const r = st.receber.find(function (x) { return x.id === receberId; });
+    if (!r) return { erro: 'Nota não encontrada no contas a receber.' };
+    if (r.arquivo && r.arquivo.path && !r.arquivo.oficial) return { erro: 'A nota já tem arquivo anexado.' };
+    r.arquivo = Object.assign({ bucket: 'faturamento', oficial: true }, anexo);
+    logar('conta_receber', r.id, 'anexou o DANFSe oficial', 'NFS-e ' + (r.numero || '') + ' · ' + (anexo.nome || ''));
+    return { ok: true };
+  }
+
+  /* ── DOCUMENTOS E TERMO DA BAIXA (v272) ──────────────────
+     A baixa leva documento (NF de venda, laudo técnico, boletim de
+     ocorrência, foto) e, depois dela, o TERMO DE BAIXA preenchido no
+     sistema — é ele que se imprime, assina e arquiva. */
+  function anexarDocumentoBaixa(id, anexo) {
+    if (!pode('baixar_ativo') && !podeMover('ativos')) return { erro: 'Seu perfil não mexe na baixa de ativo.' };
+    const a = ativo(id);
+    if (!a || !a.baixa) return { erro: 'Este equipamento não está baixado.' };
+    if (!anexo || !(anexo.path || anexo.dados)) return { erro: 'Arquivo não enviado.' };
+    a.baixa.anexos = (a.baixa.anexos || []).concat([Object.assign({ id: novoId('abx'), em: new Date().toISOString(),
+      por: (usuario() || {}).nome || '' }, anexo)]);
+    logar('ativo', a.id, 'anexou documento à baixa', a.tag + ' · ' + (anexo.nome || ''));
+    return { ok: true };
+  }
+  const CAMPOS_TERMO = ['numero', 'data', 'local', 'responsavel', 'cargo', 'estado', 'justificativa',
+    'destino', 'testemunha1', 'testemunha2', 'observacao'];
+  function salvarTermoBaixa(id, t) {
+    if (!pode('baixar_ativo') && !podeMover('ativos')) return { erro: 'Seu perfil não preenche termo de baixa.' };
+    const a = ativo(id);
+    if (!a || !a.baixa) return { erro: 'Este equipamento não está baixado.' };
+    t = t || {};
+    if (!String(t.responsavel || '').trim()) return { erro: 'Informe o responsável pela baixa.' };
+    if (!String(t.justificativa || '').trim()) return { erro: 'Descreva a justificativa da baixa.' };
+    const termo = {};
+    CAMPOS_TERMO.forEach(function (k) { termo[k] = String(t[k] == null ? '' : t[k]).trim(); });
+    termo.numero = termo.numero || ('TB-' + a.tag + '-' + String(a.baixa.data || U.hoje()).slice(0, 4));
+    termo.data = termo.data || a.baixa.data;
+    termo.preenchido_em = new Date().toISOString();
+    termo.preenchido_por = (usuario() || {}).nome || '';
+    a.baixa.termo = termo;
+    logar('ativo', a.id, 'preencheu termo de baixa', a.tag + ' · ' + termo.numero);
+    return { ok: true, termo: termo };
   }
 
   function reativarAtivo(id, d) {
@@ -25313,7 +25445,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
