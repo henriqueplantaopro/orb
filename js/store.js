@@ -877,10 +877,33 @@ ERP.store = (function () {
        para o mesmo credor por desenho. */
     if (dados.documento && /\d/.test(String(dados.documento)) &&
         !dados.confirmar_duplicado && !dados.origem_ref && !dados._interno) {
+      /* v274: o mesmo fornecedor pode estar em DOIS cadastros (um
+         criado no lançamento rápido, outro importado do XML) — a trava
+         comparava só o id e deixava passar a NF cheia lançada à mão e
+         a mesma NF parcelada pelo XML. Agora o fornecedor é o mesmo
+         por id, CNPJ/CPF ou nome; e o número compara só os dígitos,
+         sem zeros à esquerda ("000054918" = "54918"). */
+      /* Número do documento normalizado: sem espaço, ponto, traço e
+         barra, sem o prefixo "NF", e — quando sobra só número — sem os
+         zeros à esquerda. Texto com letra continua comparado inteiro
+         ("QA-CSRF-1" não vira "1"). */
+      const soDig = function (v) {
+        let x = String(v || '').toUpperCase().replace(/[\s.\-\/]/g, '').replace(/^(NFSE|NFE|NF|N)(?=\d)/, '');
+        if (/^\d+$/.test(x)) x = x.replace(/^0+/, '');
+        return x;
+      };
+      const crNovo = D.credor(dados.credor) || {};
+      const docCr = String(crNovo.documento || '').replace(/\D/g, '');
+      const nomeCr = semAcento(crNovo.nome || '');
+      const mesmoCredor = function (id) {
+        if (id === dados.credor) return true;
+        const c = D.credor(id) || {};
+        if (docCr && String(c.documento || '').replace(/\D/g, '') === docCr) return true;
+        return !!nomeCr && semAcento(c.nome || '') === nomeCr;
+      };
+      const numNovo = soDig(dados.documento);
       const iguais = st.titulos.filter(function (t) {
-        return t.credor === dados.credor &&
-          String(t.doc || t.documento || '').trim().toLowerCase() ===
-            String(dados.documento).trim().toLowerCase() &&
+        return mesmoCredor(t.credor) && numNovo && soDig(t.doc || t.documento) === numNovo &&
           tituloNaoCancelado(t) && (!dados.id || t.id !== dados.id);
       });
       if (iguais.length) {
@@ -16913,6 +16936,48 @@ ERP.store = (function () {
       linhas: periodo.slice().sort(function (x, y) { return x.data.localeCompare(y.data); }) };
   }
 
+  /* v274: EXCLUIR TÍTULO — some do sistema (título, parcelas e
+     retenções), para o lançamento feito em duplicidade ou por engano.
+     Cancelar deixa o registro como cancelado; excluir apaga. Só sem
+     nenhum pagamento (nem estornado) e sem retenção já em guia, e só
+     para quem cancela lançamento. Fica na trilha com o que era. */
+  function podeExcluirTitulo(tituloId) {
+    const t = st.titulos.find(function (x) { return x.id === tituloId; });
+    if (!t) return { erro: 'Título não encontrado.' };
+    if (!(pode('cancelar') || pode('admin'))) return { erro: 'Só quem cancela lançamento (diretoria, sócio, administração) exclui título.' };
+    const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id; });
+    const comPg = ps.find(function (p) { return st.pagamentos.some(function (pg) { return pg.parcela_id === p.id; }); });
+    if (comPg) return { erro: 'A parcela ' + comPg.num + '/' + comPg.total + ' tem pagamento registrado (mesmo estornado). ' +
+      'Título com histórico de pagamento não se exclui — use "Cancelar lançamento".' };
+    const emCurso = ps.find(function (p) { return emCursoDe(p.id).length; });
+    if (emCurso) return { erro: 'Há pagamento em andamento neste título. Desfaça a solicitação antes.' };
+    if ((st.retencoesRegistradas || []).some(function (r) { return r.titulo_id === t.id && r.guia_id; })) {
+      return { erro: 'A retenção deste título já entrou numa guia. Desfaça a guia antes de excluir.' };
+    }
+    if ((st.linhas || []).some(function (l) { return ps.some(function (p) {
+      return l.alvo_id === p.id || (l.alvo_ids || []).indexOf(p.id) > -1; }); })) {
+      return { erro: 'Uma linha do extrato está vinculada a este título. Desfaça a conciliação antes.' };
+    }
+    return { ok: true, titulo: t, parcelas: ps };
+  }
+  function excluirTitulo(tituloId, motivo) {
+    const c = podeExcluirTitulo(tituloId);
+    if (c.erro) return c;
+    motivo = String(motivo || '').trim();
+    if (motivo.length < 5) return { erro: 'Informe o motivo da exclusão.' };
+    const t = c.titulo;
+    const valor = c.parcelas.reduce(function (a, p) { return a + (p.valor || 0); }, 0);
+    /* No lugar (splice): quem guarda referência à lista continua vendo a mesma. */
+    for (let i = st.parcelas.length - 1; i >= 0; i--) if (st.parcelas[i].titulo_id === t.id) st.parcelas.splice(i, 1);
+    for (let i = (st.retencoesRegistradas || []).length - 1; i >= 0; i--) {
+      if (st.retencoesRegistradas[i].titulo_id === t.id) st.retencoesRegistradas.splice(i, 1);
+    }
+    for (let i = st.titulos.length - 1; i >= 0; i--) if (st.titulos[i].id === t.id) st.titulos.splice(i, 1);
+    logar('conta_pagar', t.id, 'EXCLUIU o título', (t.doc || '') + ' · ' + ((D.credor(t.credor) || {}).nome || '') + ' · ' +
+      t.descricao + ' · ' + c.parcelas.length + ' parcela(s), ' + U.brl(valor) + ' · motivo: ' + motivo);
+    return { ok: true, n: c.parcelas.length };
+  }
+
   /* ── uma linha do extrato, vários títulos ──────────────
      A DCTFWeb emite UM DARF com INSS retido, patronal, RAT, terceiros
      e IRRF; o banco mostra UMA saída. Aqui a linha quita vários títulos
@@ -25840,7 +25905,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,

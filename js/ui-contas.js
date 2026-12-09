@@ -2141,7 +2141,39 @@ ERP.contas = (function () {
     if (S.pode('cancelar') && !S.pagamentosDe(p.id).length) {
       a.push({ txt: 'Cancelar lançamento', cls: 'btn-cancelar', fn: () => abrirCancelar(p.id) });
     }
+    /* v274: excluir o título inteiro (lançado em dobro, por engano). */
+    if (p.titulo_id && S.podeExcluirTitulo(p.titulo_id).ok) {
+      a.push({ txt: 'Excluir título', cls: 'btn-cancelar', fn: () => abrirExcluirTitulo(p.titulo_id) });
+    }
     return a;
+  }
+
+  function abrirExcluirTitulo(tituloId) {
+    const c = S.podeExcluirTitulo(tituloId);
+    if (ERP.app.erroDoRetorno(c)) return;
+    const t = c.titulo;
+    const total = c.parcelas.reduce(function (a, p) { return a + (p.valor || 0); }, 0);
+    ERP.app.modal({
+      titulo: 'Excluir título',
+      fecharTxt: 'Voltar',
+      corpo: '<div class="aviso-linha erro">O título some do sistema com todas as parcelas — não fica como cancelado. ' +
+          'Use para lançamento feito em dobro ou por engano. A exclusão fica registrada na trilha.</div>' +
+        '<div class="resumo-linha"><span>Fornecedor</span><span class="v">' + U.esc(ERP.lancamento.nomeCredor(t.credor) || '—') + '</span></div>' +
+        '<div class="resumo-linha"><span>Documento</span><span class="v">' + U.esc(t.doc || '—') + '</span></div>' +
+        '<div class="resumo-linha"><span>Descrição</span><span class="v">' + U.esc(t.descricao || '') + '</span></div>' +
+        '<div class="resumo-linha"><span>Parcelas</span><span class="v">' + c.parcelas.length + ' · ' + U.brl(total) + '</span></div>' +
+        '<table style="margin-top:6px"><tbody>' + c.parcelas.map(function (p) {
+          return '<tr><td>' + p.num + '/' + p.total + '</td><td class="mono">' + U.fData(p.venc) + '</td><td class="num">' + U.brl(p.valor) +
+            '</td><td>' + U.esc(p.status) + '</td></tr>'; }).join('') + '</tbody></table>' +
+        '<label for="ex-tit-motivo">Motivo *</label><input id="ex-tit-motivo" placeholder="ex.: NF lançada em dobro — fica a parcelada">',
+      acoes: [{ txt: 'Excluir título', cls: 'btn-cancelar', fn: function () {
+        const r = S.excluirTitulo(tituloId, U.val('ex-tit-motivo'));
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        render(); ERP.app.atualizarContadores();
+        ERP.app.aviso('Título excluído (' + r.n + ' parcela(s)).', 'ok');
+      } }]
+    });
   }
 
   /* Exportação do contas a pagar, tirada do DADO e não da tela.
