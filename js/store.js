@@ -407,7 +407,7 @@ ERP.store = (function () {
      (beneficiário/instituição), então o nome dele pode aparecer —
      só a descrição (que cita o funcionário) precisa de máscara. */
   // pensão: o nome da beneficiária revela que o funcionário paga pensão
-  const TIPOS_CREDOR_E_FUNCIONARIO = { folha: 1, ferias: 1, decimo: 1, rescisao: 1, pensao: 1 };
+  const TIPOS_CREDOR_E_FUNCIONARIO = { folha: 1, ferias: 1, decimo: 1, rescisao: 1, pensao: 1, rpa: 1 };
   function nomeCredorVisivel(p, nomeReal) {
     if (!TIPOS_CREDOR_E_FUNCIONARIO[p && p.tipo_titulo] || pode('ver_dados_pessoais')) return nomeReal;
     return '[confidencial]';
@@ -6420,6 +6420,7 @@ ERP.store = (function () {
         provisaoFerias - provisaoFeriasBase) * 100) / 100,
       dias_uteis: uteisPagos,
       vt_custo_empresa: vtCustoEmpresa, vr_custo_empresa: vrCusto, beneficios: beneficios,
+      vt_gasto: vtGasto, vr_gasto: vrGasto,   // v274: o que se compra da operadora
       custo_total_empresa: custoTotalEmpresa
     };
   }
@@ -6764,9 +6765,10 @@ ERP.store = (function () {
       };
 
       if (!temFechada) poe(liquido, dt.vencLiquido, 'Folha — líquido', '4.01');
-      if (!temFechada) poe(fgts, dt.vencEncargos, 'FGTS', '4.03');
-      if (!temFechada) poe(patronalAPagar, dt.vencEncargos, 'INSS patronal + RAT/FAP + terceiros', '4.03');
-      if (!temFechada) poe(retido, dt.vencEncargos, 'INSS e IRRF retidos', '4.03');
+      /* v274: a guia real enviada pelo DP toma o lugar da estimativa. */
+      if (!temFechada && !tributoEnviadoDP(['fgts'], comp)) poe(fgts, dt.vencEncargos, 'FGTS', '4.03');
+      if (!temFechada && !tributoEnviadoDP(['inss'], comp)) poe(patronalAPagar, dt.vencEncargos, 'INSS patronal + RAT/FAP + terceiros', '4.03');
+      if (!temFechada && !tributoEnviadoDP(['inss', 'irrf'], comp)) poe(retido, dt.vencEncargos, 'INSS e IRRF retidos', '4.03');
 
       /* ── O VALE TEM DONO, E SAO DOIS ────────────────────
          O beneficio nao e pago ao funcionario: e pago a operadora
@@ -6831,12 +6833,12 @@ ERP.store = (function () {
          2. NOTA DA OPERADORA CADASTRADA. Quando o beneficio tem
             uma operadora so — o caso do VR — basta lancar a nota
             dela que a previsao sai sozinha, sem clique nenhum. */
-      if (!valeBaixado('vt', comp) && !jaLancado(credorVT)) {
+      if (!valeBaixado('vt', comp) && !jaLancado(credorVT) && !beneficioEnviadoDP('vt', comp)) {
         poe(vtEmpresa, diaDoVale,
           'Vale-transporte' + (nomeCredor(credorVT) ? ' — ' + nomeCredor(credorVT) : ''),
           '4.02', credorVT);
       }
-      if (!valeBaixado('vr', comp) && !jaLancado(credorVR)) {
+      if (!valeBaixado('vr', comp) && !jaLancado(credorVR) && !beneficioEnviadoDP('vr', comp)) {
         poe(vrEmpresa, diaDoVale,
           'Vale-refeição' + (nomeCredor(credorVR) ? ' — ' + nomeCredor(credorVR) : ''),
           '4.02', credorVR);
@@ -8442,6 +8444,303 @@ ERP.store = (function () {
   function limparRascunhoFolha(comp) {
     st.folhaRascunhos = st.folhaRascunhos.filter(function (r) { return r.competencia !== comp; });
     return { ok: true };
+  }
+
+  /* ── v274: DP → FINANCEIRO (RPA, tributos e benefícios) ──────────
+     Três envios do Departamento Pessoal ao contas a pagar. Todos
+     nascem como PREVISÃO (parcela `previsto`): o financeiro confirma
+     com "Efetivar", paga, e a conciliação dá a baixa — o mesmo
+     caminho da folha. Ficam marcados com origem 'dp', que é o que o
+     banco usa para deixar o DP ver e editar só o que é dele. */
+  const podeLancarDP = () => !!usuario() && podeMover('dp') && (pode('dp') || pode('admin'));
+  const TRIBUTOS_DP = {
+    fgts:     { nome: 'FGTS',                          conta: '4.03', guia: 'fgts',    folha: ['fgts'] },
+    inss:     { nome: 'INSS — DCTFWeb / GPS',          conta: '4.04', guia: 'federal', folha: ['inss-patronal', 'guia'] },
+    irrf:     { nome: 'IRRF — DARF',                   conta: '4.01', guia: 'federal', folha: ['guia'] },
+    fgts_resc:{ nome: 'FGTS rescisório',               conta: '4.07', guia: 'fgts',    folha: [] },
+    sindical: { nome: 'Contribuição sindical / assistencial', conta: '4.08', guia: null, folha: [] },
+    outro:    { nome: 'Outro tributo',                 conta: '4.08', guia: 'federal', folha: [] }
+  };
+  const BENEFICIOS_DP = { vt: 'Vale-transporte', vr: 'Vale-refeição / alimentação', outro: 'Outro benefício' };
+
+  /* Quantos títulos do DP daquele credor na competência — para o nº
+     do documento não repetir (a trava de duplicidade é por credor+doc). */
+  function proximoDocDP(prefixo, credor, comp) {
+    const base = prefixo + '-' + comp;
+    let n = 1;
+    while (st.titulos.some(function (t) { return t.credor === credor && String(t.doc || '') === base + '-' + n; })) n++;
+    return base + '-' + n;
+  }
+
+  function enviarDP(dados, linhas, extra) {
+    const r = criarTitulo(Object.assign({ _interno: true, origem: 'dp' }, dados), linhas);
+    if (!r.ok) return r;
+    Object.assign(r.titulo, extra);
+    st.parcelas.filter(function (pc) { return pc.titulo_id === r.titulo.id; })
+      .forEach(function (pc) { pc.status = 'previsto'; });
+    return r;
+  }
+
+  function situacaoTituloDP(t) {
+    const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id; });
+    if (!ps.length) return 'sem parcela';
+    if (ps.every(function (p) { return p.status === 'cancelado'; })) return 'cancelado';
+    if (ps.every(function (p) { return p.status === 'pago' || p.status === 'cancelado'; })) return 'pago';
+    if (ps.some(function (p) { return p.status === 'pago' || (p.valor_pago || 0) > 0; })) return 'pago parcialmente';
+    if (ps.some(function (p) { return p.status === 'previsto'; })) return 'enviado — aguarda o financeiro';
+    return 'confirmado pelo financeiro';
+  }
+
+  /* O que o DP já mandou, com a situação de cada um. */
+  function lancamentosDP(tipo, comp) {
+    return st.titulos.filter(function (t) {
+      return t.origem === 'dp' && (!tipo || t.dp_tipo === tipo) && (!comp || t.dp_comp === comp);
+    }).map(function (t) {
+      const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id; });
+      return { titulo: t, parcelas: ps, situacao: situacaoTituloDP(t),
+        venc: (ps[0] || {}).venc, valor: t.valor_total, credor: D.credor(t.credor) || {} };
+    }).sort(function (a, b) { return String(b.titulo.dp_comp || '').localeCompare(String(a.titulo.dp_comp || '')) ||
+      String(b.titulo.criado_em || '').localeCompare(String(a.titulo.criado_em || '')); });
+  }
+
+  /* Desfaz um envio enquanto o financeiro não pagou: cancela as
+     parcelas e devolve à previsão as guias da folha que ele tinha
+     substituído. */
+  function cancelarEnvioDP(tituloId, motivo) {
+    if (!podeLancarDP()) return { erro: 'Seu perfil não lança pelo DP.' };
+    const t = st.titulos.find(function (x) { return x.id === tituloId && x.origem === 'dp'; });
+    if (!t) return { erro: 'Lançamento do DP não encontrado.' };
+    if (!motivo) return { erro: 'Informe o motivo.' };
+    const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id && p.status !== 'cancelado'; });
+    if (ps.some(function (p) { return pagamentosDe(p.id).length || p.status === 'pago'; })) {
+      return { erro: 'O financeiro já pagou este lançamento — peça a ele o estorno antes.' };
+    }
+    for (let i = 0; i < ps.length; i++) {
+      const r = cancelar(ps[i].id, motivo, true);
+      if (r.erro) return r;
+    }
+    (t.dp_substituiu || []).forEach(function (tid) {
+      st.parcelas.filter(function (p) { return p.titulo_id === tid && p.status === 'substituido'; })
+        .forEach(function (p) { p.status = 'previsto'; p.substituido_por = null; });
+    });
+    logar('dp', t.id, 'cancelou envio ao financeiro', t.descricao + ' · ' + motivo);
+    return { ok: true };
+  }
+
+  /* ── RPA ── */
+  function prestadoresRPA() {
+    return D.credores.filter(function (c) { return c.tipo === 'autonomo' && c.ativo !== false; })
+      .sort(function (a, b) { return String(a.nome).localeCompare(String(b.nome)); });
+  }
+  function salvarPrestadorRPA(id, d) {
+    if (!podeLancarDP()) return { erro: 'Seu perfil não cadastra prestador de RPA.' };
+    d = d || {};
+    const nome = String(d.nome || '').trim();
+    if (!nome) return { erro: 'Informe o nome do prestador.', campo: 'rpa-p-nome' };
+    const cpf = String(d.documento || '').replace(/\D/g, '');
+    if (cpf.length !== 11) return { erro: 'Informe o CPF (11 dígitos) — RPA é sempre de pessoa física.', campo: 'rpa-p-doc' };
+    const atual = id ? D.credores.find(function (c) { return c.id === id; }) : null;
+    if (id && (!atual || atual.tipo !== 'autonomo')) return { erro: 'Prestador não encontrado.' };
+    const outro = D.credores.find(function (c) {
+      return c !== atual && c.tipo === 'autonomo' && String(c.documento || '').replace(/\D/g, '') === cpf;
+    });
+    if (outro) return { erro: 'Já existe prestador com este CPF: ' + outro.nome + '.', campo: 'rpa-p-doc' };
+    if (!d.pix && !(d.banco && d.conta_bancaria)) {
+      return { erro: 'Informe a chave PIX ou banco e conta — é para onde o financeiro vai pagar.', campo: 'rpa-p-pix' };
+    }
+    const mudouPagamento = !atual || ['pix', 'tipo_chave', 'banco', 'agencia', 'conta_bancaria'].some(function (k) {
+      return String(atual[k] || '') !== String(d[k] || ''); });
+    const reg = atual || { id: novoId('cr'), tipo: 'autonomo', ativo: true, origem: 'rpa' };
+    Object.assign(reg, {
+      nome: nome, documento: cpf, nit: String(d.nit || '').replace(/\D/g, ''), telefone: d.telefone || '',
+      forma_pagamento: d.pix ? 'pix' : 'ted', pix: d.pix || '', tipo_chave: d.tipo_chave || '',
+      banco: d.banco || '', agencia: d.agencia || '', conta_bancaria: d.conta_bancaria || '',
+      conta_padrao: d.conta_padrao || reg.conta_padrao || '3.03', centro_padrao: d.centro_padrao || reg.centro_padrao || ''
+    });
+    /* Dado de pagamento novo ou trocado volta para conferência do
+       financeiro (mesma regra do cadastro de fornecedor). */
+    if (mudouPagamento) reg.dados_aprovados = false;
+    if (!atual) D.credores.push(reg);
+    logar('dp', reg.id, atual ? 'alterou prestador de RPA' : 'cadastrou prestador de RPA', nome);
+    return { ok: true, prestador: reg };
+  }
+
+  function lancarRPA(d) {
+    if (!podeLancarDP()) return { erro: 'Seu perfil não lança RPA.' };
+    d = d || {};
+    const pr = D.credores.find(function (c) { return c.id === d.prestador && c.tipo === 'autonomo'; });
+    if (!pr) return { erro: 'Escolha o prestador.', campo: 'rpa-prest' };
+    if (!/^\d{4}-\d{2}$/.test(String(d.competencia || ''))) return { erro: 'Informe a competência.', campo: 'rpa-comp' };
+    const r2 = function (v) { return Math.round((Number(v) || 0) * 100) / 100; };
+    const bruto = r2(d.valor_bruto), inss = r2(d.inss), irrf = r2(d.irrf), iss = r2(d.iss);
+    if (!(bruto > 0)) return { erro: 'Informe o valor bruto do serviço.', campo: 'rpa-bruto' };
+    if (inss < 0 || irrf < 0 || iss < 0) return { erro: 'Retenção não pode ser negativa.' };
+    const liquido = r2(bruto - inss - irrf - iss);
+    if (!(liquido > 0)) return { erro: 'As retenções passam do valor bruto.', campo: 'rpa-inss' };
+    if (!d.venc) return { erro: 'Informe a data prevista de pagamento.', campo: 'rpa-venc' };
+    if (!d.centro) return { erro: 'Escolha o centro de custo.', campo: 'rpa-centro' };
+    const retencoes = [];
+    if (inss > 0) retencoes.push({ tributo: 'INSS', valor: inss });
+    if (irrf > 0) retencoes.push({ tributo: 'IRRF', valor: irrf });
+    if (iss > 0) retencoes.push({ tributo: 'ISS', valor: iss });
+    const doc = d.documento && String(d.documento).trim() ? String(d.documento).trim() : proximoDocDP('RPA', pr.id, d.competencia);
+    return enviarDP({
+      descricao: 'RPA ' + U.fComp(d.competencia) + ' — ' + pr.nome + (d.servico ? ' · ' + d.servico : ''),
+      documento: doc, tipo_titulo: 'rpa', credor: pr.id, conta: d.conta || pr.conta_padrao || '3.03',
+      centro: d.centro, rateio: [{ centro: d.centro, pct: 100 }],
+      emissao: d.emissao || U.hoje(), municipio_iss: d.municipio_iss || '',
+      retencoes: retencoes, valor_retido: r2(inss + irrf + iss), valor_bruto: bruto,
+      obs: 'RPA lançado pelo DP — bruto ' + U.brl(bruto) + (inss ? ', INSS retido ' + U.brl(inss) : '') +
+        (irrf ? ', IRRF ' + U.brl(irrf) : '') + (iss ? ', ISS ' + U.brl(iss) : '') + '.' + (d.obs ? ' ' + d.obs : ''),
+      documentos: d.anexos || []
+    }, [{ num: 1, venc: d.venc, comp: d.competencia, valor: liquido }],
+    { dp_tipo: 'rpa', dp_comp: d.competencia, dp_servico: d.servico || '' });
+  }
+
+  /* ── TRIBUTOS ── */
+  /* Guias que a folha fechada deixou como previsão e que a guia real
+     pode substituir. */
+  function guiasPrevistasDaFolha(comp) {
+    return st.titulos.filter(function (t) {
+      return t.origem === 'folha' && t.tipo_titulo === 'guia' &&
+        /^folha-(fgts|inss-patronal|guia)-/.test(String(t.origem_ref || '')) &&
+        String(t.origem_ref).indexOf(comp) > -1;
+    }).filter(function (t) {
+      const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id; });
+      return ps.length && ps.every(function (p) { return p.status === 'previsto' && !pagamentosDe(p.id).length; });
+    }).map(function (t) {
+      const ref = String(t.origem_ref);
+      return { titulo: t, tipo: /^folha-fgts-/.test(ref) ? 'fgts' : /^folha-inss-patronal-/.test(ref) ? 'inss-patronal' : 'guia',
+        valor: t.valor_total };
+    });
+  }
+
+  function lancarTributoDP(d) {
+    if (!podeLancarDP()) return { erro: 'Seu perfil não lança guia pelo DP.' };
+    d = d || {};
+    const tp = TRIBUTOS_DP[d.tributo];
+    if (!tp) return { erro: 'Escolha o tributo.', campo: 'trib-tipo' };
+    if (!/^\d{4}-\d{2}$/.test(String(d.competencia || ''))) return { erro: 'Informe a competência.', campo: 'trib-comp' };
+    const valor = Math.round((Number(d.valor) || 0) * 100) / 100;
+    if (!(valor > 0)) return { erro: 'Informe o valor da guia.', campo: 'trib-valor' };
+    if (!d.venc) return { erro: 'Informe o vencimento da guia.', campo: 'trib-venc' };
+    if (!(d.anexos || []).length) return { erro: 'Anexe o PDF da guia.', campo: 'trib-arq' };
+    const credor = d.credor || (tp.guia ? credorGuiaDe(tp.guia) : null);
+    if (!credor || !D.credor(credor)) {
+      return { erro: 'Escolha quem recebe a guia (órgão cadastrado).', campo: 'trib-credor' };
+    }
+    const subst = (d.substitui || []).map(function (id) { return st.titulos.find(function (t) { return t.id === id; }); })
+      .filter(Boolean);
+    /* Rateio: o da guia da folha que está sendo substituída (cada
+       funcionário no seu centro); sem ela, o centro escolhido. */
+    let rateio = null;
+    if (subst.length) {
+      const bucket = {};
+      subst.forEach(function (t) {
+        const p0 = st.parcelas.find(function (p) { return p.titulo_id === t.id; }) || {};
+        (p0.rateio || [{ centro: p0.centro, pct: 100 }]).forEach(function (r) {
+          if (r.centro) bucket[r.centro] = Math.round(((bucket[r.centro] || 0) + (t.valor_total || 0) * r.pct / 100) * 100) / 100;
+        });
+      });
+      rateio = rateioDeBucket(bucket);
+    }
+    if (!rateio) {
+      const c = d.centro || 'cc100';
+      rateio = [{ centro: c, pct: 100 }];
+    }
+    const doc = d.documento && String(d.documento).trim() ? String(d.documento).trim()
+      : proximoDocDP('GUIA-' + d.tributo.toUpperCase(), credor, d.competencia);
+    const r = enviarDP({
+      descricao: tp.nome + ' ' + U.fComp(d.competencia) + (d.descricao ? ' — ' + d.descricao : ''),
+      documento: doc, tipo_titulo: 'guia', credor: credor, conta: tp.conta,
+      centro: rateio[0].centro, rateio: rateio, emissao: U.hoje(), sem_nf: true,
+      codigo_barras: d.codigo_barras || null, linha_digitavel: d.codigo_barras || null,
+      obs: 'Guia lançada pelo DP.' + (subst.length ? ' Substitui a previsão da folha (' +
+        subst.map(function (t) { return U.brl(t.valor_total); }).join(' + ') + ').' : '') + (d.obs ? ' ' + d.obs : ''),
+      documentos: d.anexos
+    }, [{ num: 1, venc: d.venc, comp: d.competencia, valor: valor }],
+    { dp_tipo: 'tributo', dp_comp: d.competencia, dp_tributo: d.tributo,
+      dp_substituiu: subst.map(function (t) { return t.id; }) });
+    if (!r.ok) return r;
+    subst.forEach(function (t) {
+      st.parcelas.filter(function (p) { return p.titulo_id === t.id && p.status === 'previsto'; })
+        .forEach(function (p) { p.status = 'substituido'; p.substituido_por = r.titulo.id; });
+    });
+    return r;
+  }
+
+  /* ── BENEFÍCIOS ── */
+  /* O que a folha estima de cada benefício por funcionário — com as
+     faltas e ajustes já lançados na folha da competência. É o valor
+     COMPRADO da operadora (o desconto do funcionário sai no holerite). */
+  function sugestaoBeneficios(comp) {
+    const rasc = rascunhoFolha(comp);
+    let ativos = [];
+    try { ativos = funcionariosDaFolha(comp); } catch (e) { ativos = []; }
+    return ativos.map(function (f) {
+      let h = null;
+      try { h = calcularHolerite(f.id, comp, extrasComDiasPadrao(f, comp, rasc[f.id])); } catch (e) { h = null; }
+      return { funcionario: f.id, nome: f.nome, centro: (f.rateio || [])[0] ? f.rateio[0].centro : f.centro,
+        vt: h && !h.erro ? (h.vt_gasto || 0) : 0, vr: h && !h.erro ? (h.vr_gasto || 0) : 0,
+        dias: h && !h.erro ? h.dias_uteis : null };
+    });
+  }
+
+  function lancarBeneficioDP(d) {
+    if (!podeLancarDP()) return { erro: 'Seu perfil não lança benefício pelo DP.' };
+    d = d || {};
+    if (!BENEFICIOS_DP[d.beneficio]) return { erro: 'Escolha o benefício.', campo: 'bn-tipo' };
+    if (!/^\d{4}-\d{2}$/.test(String(d.competencia || ''))) return { erro: 'Informe a competência.', campo: 'bn-comp' };
+    if (!d.credor || !D.credor(d.credor)) return { erro: 'Escolha a operadora (quem recebe).', campo: 'bn-credor' };
+    if (!d.venc) return { erro: 'Informe o vencimento do boleto.', campo: 'bn-venc' };
+    const anexos = d.anexos || [];
+    if (!anexos.some(function (a) { return a.tipo === 'boleto'; })) return { erro: 'Anexe o boleto (a NF é opcional).', campo: 'bn-boleto' };
+    const itens = (d.itens || []).map(function (i) {
+      return { funcionario: i.funcionario, valor: Math.round((Number(i.valor) || 0) * 100) / 100 };
+    }).filter(function (i) { return i.valor > 0; });
+    if (!itens.length) return { erro: 'Nenhum funcionário com valor.' };
+    const total = Math.round(itens.reduce(function (s, i) { return s + i.valor; }, 0) * 100) / 100;
+    /* O boleto pode vir com taxa da operadora ou crédito de mês
+       anterior: o valor do boleto manda, e a diferença fica anotada. */
+    const valorBoleto = d.valor_boleto ? Math.round(Number(d.valor_boleto) * 100) / 100 : total;
+    if (!(valorBoleto > 0)) return { erro: 'Valor do boleto inválido.', campo: 'bn-valor' };
+    const bucket = {};
+    itens.forEach(function (i) {
+      const f = D.funcionarios.find(function (x) { return x.id === i.funcionario; });
+      if (f) acumularPorCentro(bucket, f, i.valor);
+    });
+    const rateio = rateioDeBucket(bucket) || [{ centro: 'cc100', pct: 100 }];
+    const nomeB = d.beneficio === 'outro' && d.nome_beneficio ? d.nome_beneficio : BENEFICIOS_DP[d.beneficio];
+    const nf = anexos.find(function (a) { return a.tipo === 'nf'; });
+    const doc = d.documento && String(d.documento).trim() ? String(d.documento).trim()
+      : proximoDocDP('BENEF-' + d.beneficio.toUpperCase(), d.credor, d.competencia);
+    const dif = Math.round((valorBoleto - total) * 100) / 100;
+    return enviarDP({
+      descricao: nomeB + ' ' + U.fComp(d.competencia) + ' — ' + itens.length + ' funcionário(s)',
+      documento: doc, tipo_titulo: 'beneficio', credor: d.credor, conta: '4.02',
+      centro: rateio[0].centro, rateio: rateio, emissao: U.hoje(), sem_nf: !nf,
+      codigo_barras: d.codigo_barras || null, linha_digitavel: d.codigo_barras || null,
+      obs: 'Benefício lançado pelo DP — ' + itens.length + ' funcionário(s), ' + U.brl(total) +
+        (Math.abs(dif) > 0.004 ? '; boleto de ' + U.brl(valorBoleto) + ' (diferença de ' + U.brl(dif) + ': taxa ou crédito da operadora)' : '') +
+        (nf ? '' : '; sem NF') + '.' + (d.obs ? ' ' + d.obs : ''),
+      documentos: anexos
+    }, [{ num: 1, venc: d.venc, comp: d.competencia, valor: valorBoleto }],
+    { dp_tipo: 'beneficio', dp_comp: d.competencia, dp_beneficio: d.beneficio, dp_itens: itens, dp_total_itens: total });
+  }
+  /* Benefício já enviado pelo DP naquela competência derruba a
+     previsão calculada da folha (senão o fluxo de caixa contaria duas
+     vezes). */
+  function beneficioEnviadoDP(beneficio, comp) {
+    return st.titulos.some(function (t) {
+      return t.origem === 'dp' && t.dp_tipo === 'beneficio' && t.dp_beneficio === beneficio && t.dp_comp === comp &&
+        situacaoTituloDP(t) !== 'cancelado';
+    });
+  }
+  function tributoEnviadoDP(tributos, comp) {
+    return st.titulos.some(function (t) {
+      return t.origem === 'dp' && t.dp_tipo === 'tributo' && tributos.indexOf(t.dp_tributo) > -1 && t.dp_comp === comp &&
+        situacaoTituloDP(t) !== 'cancelado';
+    });
   }
 
   /* Dias úteis e de descanso da competência, para o DSR: domingos e
@@ -16619,7 +16918,14 @@ ERP.store = (function () {
      e IRRF; o banco mostra UMA saída. Aqui a linha quita vários títulos
      de uma vez, cada um pelo seu saldo — só quando a soma bate com o
      valor da linha (tolerância de 1 centavo). */
-  function conciliarVarios(linhaId, parcelaIds) {
+  /* v274: `opcoes.valores` ({parcelaId: valor pago}) deixa a soma não
+     bater título a título — o banco juntou pagamentos de folha e um
+     deles saiu diferente do previsto. Com `opcoes.quitar`, cada título
+     fecha como pago: na previsão o valor vira o real; no título já
+     efetivado, a falta vira desconto e o excesso vira acréscimo. O
+     motivo é obrigatório e fica no pagamento e na trilha. */
+  function conciliarVarios(linhaId, parcelaIds, opcoes) {
+    opcoes = opcoes || {};
     if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
     const l = st.linhas.find(function (x) { return x.id === linhaId; });
     if (!l) return { erro: 'Lançamento do extrato não encontrado.' };
@@ -16632,32 +16938,56 @@ ERP.store = (function () {
     }
     if (!(l.saida > 0) && !(l.valor < 0)) return { erro: 'Vínculo com vários títulos é só pra saída do extrato.' };
     const ids = (parcelaIds || []).filter(function (x, i, a) { return a.indexOf(x) === i; });
-    if (ids.length < 2) return { erro: 'Escolha pelo menos dois títulos (pra um só, use o vínculo normal).' };
+    const comValores = !!opcoes.valores;
+    if (ids.length < (comValores ? 1 : 2)) return { erro: 'Escolha pelo menos dois títulos (pra um só, use o vínculo normal).' };
     const ps = ids.map(parcela);
     if (ps.some(function (p) { return !p; })) return { erro: 'Título não encontrado.' };
     const invalido = ps.find(function (p) { return ['aberto', 'parcial', 'previsto'].indexOf(p.status) === -1; });
     if (invalido) return { erro: 'O título ' + (invalido.doc || invalido.id) + ' não está em aberto.' };
-    const saldos = ps.map(function (p) { return p.status === 'previsto' ? p.valor : saldoDe(p); });
+    const saldoOrig = ps.map(function (p) { return p.status === 'previsto' ? p.valor : saldoDe(p); });
+    const r2c = function (v) { return Math.round((Number(v) || 0) * 100) / 100; };
+    const saldos = comValores ? ps.map(function (p) { return r2c(opcoes.valores[p.id]); }) : saldoOrig.slice();
+    if (saldos.some(function (v) { return !(v > 0); })) return { erro: 'Informe o valor pago de cada título.' };
     const soma = Math.round(saldos.reduce(function (a, v) { return a + v; }, 0) * 100) / 100;
     const alvo = Math.round(Math.abs(l.valor) * 100) / 100;
     if (Math.abs(soma - alvo) > 0.01) {
       return { erro: 'Os títulos somam ' + U.brl(soma) + ' e a linha do extrato é de ' + U.brl(alvo) + ' — precisa bater.' };
     }
+    const difs = ps.map(function (p, i) { return r2c(saldos[i] - saldoOrig[i]); });
+    const temDif = difs.some(function (d) { return Math.abs(d) > 0.004; });
+    const motivo = String(opcoes.motivo || '').trim();
+    if (temDif && !motivo) return { erro: 'Informe o motivo da diferença entre o previsto e o pago.' };
+    const acima = ps.find(function (p, i) { return difs[i] > 0.004; });
+    if (acima && !opcoes.quitar) {
+      return { erro: 'O título ' + (acima.doc || acima.id) + ' foi pago acima do saldo — marque "dar quitação" para aceitar a diferença.' };
+    }
     // tudo ou nada: se um título falhar, desfaz os pagamentos criados aqui e restaura os previstos
     const pagamentosAntes = {};
     st.pagamentos.forEach(function (pg) { pagamentosAntes[pg.id] = true; });
-    const estadoAntes = ps.map(function (p) { return { p: p, status: p.status, origem: p.origem, obs: p.obs }; });
+    const estadoAntes = ps.map(function (p) { return { p: p, status: p.status, origem: p.origem, obs: p.obs, valor: p.valor }; });
     for (let i = 0; i < ps.length; i++) {
       const p = ps[i];
+      const dif = difs[i];
+      let desconto = 0, juros = 0;
+      if (Math.abs(dif) > 0.004 && opcoes.quitar) {
+        if (p.status === 'previsto') {
+          /* Previsão: o valor real é o que saiu do banco. */
+          p.obs = (p.obs ? p.obs + ' · ' : '') + 'Previsto ' + U.brl(p.valor) + ', pago ' + U.brl(saldos[i]) + ' (' + motivo + ')';
+          p.valor = r2c(p.valor + dif);
+        } else if (dif < 0) desconto = r2c(-dif);
+        else juros = r2c(dif);
+      }
       if (p.status === 'previsto') {
         p.status = 'aberto';
         p.origem = 'previsao_efetivada';
         p.obs = (p.obs ? p.obs + ' · ' : '') + 'Efetivado pela conciliação de ' + U.fData(l.data);
       }
+      const valorPg = juros > 0 ? r2c(saldos[i] - juros) : saldos[i];
       const r = registrarPagamento(p.id, {
-        data: l.data, valor: saldos[i], banco: l.banco, situacao: 'liquidado',
+        data: l.data, valor: valorPg, desconto: desconto, juros: juros, banco: l.banco, situacao: 'liquidado',
         forma: l.meio || 'Identificado no extrato', doc: l.documento,
-        obs: 'Conciliação bancária (pagamento único de ' + ps.length + ' títulos) · ' + (l.memo || ''),
+        obs: 'Conciliação bancária (pagamento único de ' + ps.length + ' títulos) · ' + (l.memo || '') +
+          (Math.abs(dif) > 0.004 ? ' · diferença de ' + U.brl(dif) + (opcoes.quitar ? ' quitada' : '') + ': ' + motivo : ''),
         de_extrato: true
       });
       if (r.erro) {
@@ -16667,7 +16997,7 @@ ERP.store = (function () {
           }
         });
         mudouPagamentos();
-        estadoAntes.forEach(function (e) { e.p.status = e.status; e.p.origem = e.origem; e.p.obs = e.obs; recalcular(e.p.id); });
+        estadoAntes.forEach(function (e) { e.p.status = e.status; e.p.origem = e.origem; e.p.obs = e.obs; e.p.valor = e.valor; recalcular(e.p.id); });
         estadoAntes.forEach(function (e) { e.p.status = e.status; });
         return { erro: 'Título ' + (p.doc || p.id) + ': ' + r.erro + ' — nada foi baixado.' };
       }
@@ -16679,8 +17009,54 @@ ERP.store = (function () {
     l.pagamentos_ids = st.pagamentos.filter(function (pg) { return !pagamentosAntes[pg.id]; }).map(function (pg) { return pg.id; });
     l.conciliado_em = new Date();
     l.conciliado_por = usuario().nome;
-    logar('extrato', l.id, 'conciliou com ' + ids.length + ' títulos', U.fData(l.data) + ' · ' + U.brl(alvo));
+    logar('extrato', l.id, 'conciliou com ' + ids.length + ' títulos', U.fData(l.data) + ' · ' + U.brl(alvo) +
+      (temDif ? ' · com diferença' + (opcoes.quitar ? ' quitada' : '') + ': ' + motivo : ''));
     return { ok: true, n: ids.length };
+  }
+
+  /* v274: PAGAMENTO DE FOLHA AGRUPADO PELO BANCO. O banco junta
+     salários de funcionários diferentes numa saída só (9.000 = 5.000 +
+     3.000 + 1.000). `gruposQueFecham` procura por credor e não acha
+     nada; aqui a busca é entre os títulos da folha (salário, férias,
+     13º, rescisão, pensão) com vencimento perto da data, por
+     competência, e só a soma EXATA conta. */
+  const EH_LINHA_FOLHA = /FOLHA|SAL[AÁ]RIO|PAG(TO|AMENTO)?\.? ?(DE )?FUNC|PGTO FUNC|PROVENTO/i;
+  function gruposDaFolha(l) {
+    if (!l || !(Math.abs(l.valor) > 0) || l.entrada > 0) return [];
+    const alvo = Math.round(Math.abs(l.valor) * 100);
+    const ORIG = ['folha', 'decimo', 'rescisao', 'ferias'];
+    const pool = st.parcelas.filter(function (p) {
+      return ORIG.indexOf(p.origem) > -1 && p.tipo_titulo !== 'guia' &&
+        ['aberto', 'parcial', 'previsto'].indexOf(p.status) > -1 && !emCursoDe(p.id).length &&
+        Math.abs(U.diasEntre(p.venc, l.data)) <= 20;
+    }).map(function (p) { return { p: p, v: Math.round((p.status === 'previsto' ? p.valor : saldoDe(p)) * 100) }; })
+      .filter(function (x) { return x.v > 0 && x.v <= alvo; });
+    const porComp = {};
+    pool.forEach(function (x) { (porComp[x.p.comp || '-'] = porComp[x.p.comp || '-'] || []).push(x); });
+    const achados = [];
+    let passos = 0;
+    Object.keys(porComp).sort().reverse().forEach(function (c) {
+      const lista = porComp[c].sort(function (a, b) { return b.v - a.v; }).slice(0, 60);
+      const resto = []; let acc = 0;
+      for (let i = lista.length - 1; i >= 0; i--) { acc += lista[i].v; resto[i] = acc; }
+      (function busca(i0, esc, soma) {
+        if (achados.length >= 5 || ++passos > 400000) return;
+        if (soma === alvo && esc.length >= 2) { achados.push({ comp: c, itens: esc }); return; }
+        for (let i = i0; i < lista.length; i++) {
+          if (soma + resto[i] < alvo) return;           // nem tudo o que sobra alcança
+          if (soma + lista[i].v > alvo) continue;
+          busca(i + 1, esc.concat([lista[i]]), soma + lista[i].v);
+          if (achados.length >= 5) return;
+        }
+      })(0, [], 0);
+    });
+    return achados.map(function (g) {
+      return { ids: g.itens.map(function (x) { return x.p.id; }), competencia: g.comp,
+        nomes: g.itens.map(function (x) { return descricaoVisivel(x.p); }),
+        valores: g.itens.map(function (x) { return x.v / 100; }),
+        valor: g.itens.reduce(function (a, x) { return a + x.v; }, 0) / 100,
+        folha: EH_LINHA_FOLHA.test(String(l.memo || '') + ' ' + String(l.contraparte || '')) };
+    });
   }
 
   /* Combinações de 2 a 4 títulos em aberto que somam exatamente o valor
@@ -16970,7 +17346,7 @@ ERP.store = (function () {
   }
   function restantePagoAMais(e) {
     const ab = abatimentosDe(e).reduce(function (a, pg) { return a + (pg.desconto || 0); }, 0);
-    return Math.max(0, Math.round((e.valor - (e.devolvido || 0) - ab) * 100) / 100);
+    return Math.max(0, Math.round((e.valor - (e.devolvido || 0) - (e.quitado || 0) - ab) * 100) / 100);
   }
   function pagosAMais(f) {
     f = f || {};
@@ -16983,7 +17359,7 @@ ERP.store = (function () {
         const cp = centroDaParcela(p) || {};
         out.push({ id: e.id, parcela: p, credor: p.credor, medico: (D.credor(p.credor) || {}).nome || '',
           projeto: cp.curto || cp.nome || '', competencia: p.comp || U.compDe(p.venc || ''),
-          valor: e.valor, devolvido: e.devolvido || 0,
+          valor: e.valor, devolvido: e.devolvido || 0, quitado: e.quitado || 0,
           abatido: Math.round(abatimentosDe(e).reduce(function (a, pg) { return a + (pg.desconto || 0); }, 0) * 100) / 100,
           abatimentos: abatimentosDe(e).map(function (pg) { const pa = parcela(pg.parcela_id) || {}; const c = centroDaParcela(pa) || {};
             return { valor: pg.desconto, data: pg.data, projeto: c.curto || c.nome || '', competencia: pa.comp || '' }; }),
@@ -16998,10 +17374,23 @@ ERP.store = (function () {
      saldo menor). Dá para mudar de ideia enquanto falta algo. */
   function tratarPagoAMais(id, decisao, obs) {
     if (!pode('pagar') && !podeMover('produtividade')) return { erro: 'Seu perfil não trata pagamento.' };
-    if (['devolucao', 'abater', 'pendente'].indexOf(decisao) < 0) return { erro: 'Decisão desconhecida.' };
+    if (['devolucao', 'abater', 'pendente', 'quitar'].indexOf(decisao) < 0) return { erro: 'Decisão desconhecida.' };
     const ach = pagoAMaisPorId(id);
     if (!ach) return { erro: 'Pendência não encontrada.' };
     if (restantePagoAMais(ach.e) <= 0.004) return { erro: 'Esta pendência já está resolvida.' };
+    /* v274: QUITAÇÃO — o pagamento fica como foi feito: a diferença
+       não volta nem é abatida. Exige o motivo, que fica na trilha. */
+    if (decisao === 'quitar') {
+      if (!String(obs || '').trim()) return { erro: 'Informe o motivo da quitação (ex.: diferença de centavos aceita).' };
+      const v = restantePagoAMais(ach.e);
+      ach.e.quitado = Math.round(((ach.e.quitado || 0) + v) * 100) / 100;
+      ach.e.status = 'resolvido';
+      ach.e.obs = String(obs).trim();
+      ach.e.decidido_por = (usuario() || {}).nome || '';
+      ach.e.decidido_em = new Date().toISOString();
+      logar('conta_pagar', ach.p.id, 'pago a mais: quitado como foi pago', U.brl(v) + ' · ' + ach.e.obs);
+      return { ok: true, quitado: v };
+    }
     ach.e.status = decisao;
     ach.e.obs = String(obs || '').trim();
     ach.e.decidido_por = (usuario() || {}).nome || '';
@@ -25451,7 +25840,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,

@@ -26,7 +26,7 @@ ERP.notasPagar = (function () {
     });
   }
 
-  async function guardar(file) {
+  async function guardar(file, prefixo) {
     if (!file) return { anexo: null };
     const cli = cliente();
     if (!cli) {
@@ -37,7 +37,9 @@ ERP.notasPagar = (function () {
        são fonte certa de arquivo que sobe e não abre. O nome ORIGINAL
        fica no registro — é com ele que o arquivo volta a ser baixado. */
     const limpo = String(file.name || 'nota').replace(/[^\w.\-]+/g, '_').slice(-80);
-    const caminho = U.hoje().slice(0, 7) + '/' + Date.now() + '-' +
+    /* v274: o DP sobe em 'dp/…' — é por esse prefixo que o banco
+       deixa o DP ler e gravar só os próprios arquivos. */
+    const caminho = (prefixo ? String(prefixo).replace(/[^\w\-]/g, '') + '/' : '') + U.hoje().slice(0, 7) + '/' + Date.now() + '-' +
       Math.random().toString(36).slice(2, 6) + '-' + limpo;
     try {
       const r = await cli.storage.from(BALDE)
