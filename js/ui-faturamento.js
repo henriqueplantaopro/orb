@@ -2533,8 +2533,13 @@ ERP.faturamento = (function () {
                     ? '<span class="mono">' + U.esc(doc.arquivo.nome) + '</span> ' +
                       '<button class="btn-sm" data-rv-ver="' + U.esc(doc.arquivo.path) + '|' +
                       U.esc(doc.arquivo.nome) + '">Ver</button>'
-                    : '<button class="btn-sm" data-rv-espelho="' + U.esc(doc.id) + '" title="espelho montado com os dados da nota ' +
-                      '(o PDF não veio na importação)">Ver NF</button> <span class="sub">espelho — sem arquivo anexado</span>') +
+                    : ((doc.xml && doc.xml.path) || doc.xml_texto
+                      ? '<button class="btn-sm" data-rv-espelho="' + U.esc(doc.id) + '">Ver NF</button> <span class="sub">PDF gerado do XML</span>'
+                      : '<button class="btn-sm" data-rv-espelho="' + U.esc(doc.id) + '" title="espelho montado com os dados da nota ' +
+                      '(o PDF não veio na importação)">Ver NF</button> <span class="sub">espelho — sem arquivo anexado</span>')) +
+                  /* v281: o XML da nota, para baixar quando quiser */
+                  ((doc.xml && doc.xml.path) || doc.xml_texto
+                    ? ' <button class="btn-sm" data-rv-xml="' + U.esc(doc.id) + '">Baixar XML</button>' : '') +
                   ' <span class="sub">· ' + U.brl(doc.valor) + '</span></li>';
               }).join('') + '</ul>'
             : '') +
@@ -2641,6 +2646,9 @@ ERP.faturamento = (function () {
     }
     document.querySelectorAll('[data-rv-espelho]').forEach(function (b) {
       b.addEventListener('click', function () { ERP.espelhoNfse.abrir(this.dataset.rvEspelho); });
+    });
+    document.querySelectorAll('[data-rv-xml]').forEach(function (b) {
+      b.addEventListener('click', function () { ERP.espelhoNfse.baixarXml(this.dataset.rvXml); });
     });
     document.querySelectorAll('[data-rv-ver]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -2800,7 +2808,8 @@ ERP.faturamento = (function () {
         (p.nota_sem_arquivo ? ' — a nota foi emitida pelo sistema e não tem PDF anexado.' : '.'), 'erro');
     }
     const cli = (ERP.auth && ERP.auth.cliente && ERP.auth.cliente()) || null;
-    if (!cli) return ERP.app.aviso('Sem conexão com o banco — os arquivos ficam no servidor.', 'erro');
+    const soLocais = p.pecas.every(function (x) { return !x.path && x.texto; });
+    if (!cli && !soLocais) return ERP.app.aviso('Sem conexão com o banco — os arquivos ficam no servidor.', 'erro');
     if (typeof JSZip === 'undefined') {
       return ERP.app.aviso('O componente de compactação não carregou — recarregue a página (Ctrl+F5).', 'erro');
     }
@@ -2812,6 +2821,24 @@ ERP.faturamento = (function () {
     let n = 0;
     for (const peca of p.pecas) {
       try {
+        /* v281: XML da NFS-e — vai o XML e, se a nota não tem PDF
+           anexado, o DANFSe gerado dele. */
+        if (peca.tipo === 'xml') {
+          let texto = peca.texto || '';
+          if (!texto && peca.path && cli) {
+            const rx = await cli.storage.from(peca.bucket || BALDE_FAT).download(peca.path);
+            texto = rx && rx.data ? await rx.data.text() : '';
+          }
+          if (!texto) { falhou.push(peca.nome); continue; }
+          zip.file(peca.nome, texto);
+          n++;
+          if (peca.gerar_danfse) {
+            const g = ERP.danfseNfse.gerar(texto, { cancelada: peca.status === 'cancelado', substituida: peca.status === 'substituido' });
+            if (g.ok) { zip.file('NFSe-' + (peca.numero || g.numero || '') + '.pdf', g.pdf.blob()); n++; }
+            else falhou.push('PDF da NF ' + (peca.numero || '') + ' (' + g.erro + ')');
+          }
+          continue;
+        }
         const r = await cli.storage.from(BALDE_FAT).download(peca.path);
         if (r.error || !r.data) { falhou.push(peca.nome); continue; }
         /* Dois anexos com o mesmo nome de arquivo — acontece, e

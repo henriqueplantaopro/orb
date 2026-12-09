@@ -69,6 +69,7 @@ ERP.pdf = (function () {
     /* O objeto da imagem só é criado se alguma página usou o timbre:
        documento sem marca não carrega o peso dela. */
     let usouImagem = false;
+    const extras = [];   // v281: imagens JPEG extras (imagemJpeg)
 
     // y é contado de cima pra baixo (mais natural pra montar tabela)
     const y2pdf = y => altura - y;
@@ -206,6 +207,19 @@ ERP.pdf = (function () {
       /* Coloca o timbre (JPEG embutido em js/timbre.js) na página.
          O PDF guarda o JPEG como veio, sem recomprimir — é o que o
          formato chama de DCTDecode. */
+      /* v281: outra imagem JPEG (ex.: o logotipo da NFS-e no DANFSe).
+         img = { jpeg: base64, largura, altura } em pixels. Cada imagem
+         entra uma vez no arquivo, por mais que se repita. */
+      imagemJpeg: function (x, y, w, h, img) {
+        if (!img || !img.jpeg) return api;
+        let nome = null;
+        extras.forEach(function (e) { if (e.img === img) nome = e.nome; });
+        if (!nome) { nome = 'Ix' + (extras.length + 1); extras.push({ nome: nome, img: img }); }
+        atual.push('q ' + w.toFixed(2) + ' 0 0 ' + h.toFixed(2) + ' ' +
+          x.toFixed(2) + ' ' + y2pdf(y + h).toFixed(2) + ' cm /' + nome + ' Do Q');
+        return api;
+      },
+
       imagem: function (x, y, w, h) {
         usouImagem = true;
         atual.push('q ' + w.toFixed(2) + ' 0 0 ' + h.toFixed(2) + ' ' +
@@ -282,6 +296,26 @@ ERP.pdf = (function () {
               '/XObject << /Im1 ' + idImagem + ' 0 R >> >> /Contents')
               .replace('/F2 ' + idBold + ' 0 R >> >> /XObject',
                 '/F2 ' + idBold + ' 0 R >> /XObject');
+          });
+        }
+
+        /* v281: imagens extras (imagemJpeg) — um objeto cada, no
+           dicionário /XObject de todas as páginas, junto do timbre. */
+        if (extras.length) {
+          let prox = Math.max(idBold, idImagem) + 1;
+          const refs = extras.map(function (e) {
+            const bin = atob(e.img.jpeg);
+            objs[prox] = '<< /Type /XObject /Subtype /Image /Width ' + e.img.largura + ' /Height ' + e.img.altura +
+              ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + bin.length + ' >>\nstream\n' + bin + '\nendstream';
+            return '/' + e.nome + ' ' + (prox++) + ' 0 R';
+          }).join(' ');
+          todas.forEach(function (c, i) {
+            if (objs[idsPagina[i]].indexOf('/XObject << ') > -1) {
+              objs[idsPagina[i]] = objs[idsPagina[i]].replace('/XObject << ', '/XObject << ' + refs + ' ');
+            } else {
+              objs[idsPagina[i]] = objs[idsPagina[i]].replace('/F2 ' + idBold + ' 0 R >> >> /Contents',
+                '/F2 ' + idBold + ' 0 R >> /XObject << ' + refs + ' >> >> /Contents');
+            }
           });
         }
 
