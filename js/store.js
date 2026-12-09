@@ -17333,6 +17333,12 @@ ERP.store = (function () {
        contraparte e de que lado o dinheiro anda. */
     const parte = d.parte === 'fornecedor' ? 'fornecedor' : 'cliente';
     if (parte === 'cliente' && !d.cliente) return { erro: 'Informe o cliente.', campo: 'ct-cli' };
+    /* v272: o cliente tem de existir no cadastro. Quem não cadastra
+       cliente (perfil de lançamento) pede o cadastro por fora e só
+       depois sobe o contrato. */
+    if (parte === 'cliente' && !D.clientes.some(function (x) { return x.id === d.cliente; })) {
+      return { erro: 'Cliente não encontrado no cadastro. Peça o cadastro do cliente e depois suba o contrato.', campo: 'ct-cli' };
+    }
     if (parte === 'fornecedor' && !d.fornecedor) return { erro: 'Informe o fornecedor.', campo: 'ct-forn' };
     if (parte === 'fornecedor' && !d.conta) return { erro: 'Informe a natureza (plano de contas) da despesa.', campo: 'ct-conta' };
     /* Condições comerciais só entram se fizerem sentido — antes o

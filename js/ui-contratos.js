@@ -536,8 +536,13 @@ ERP.contratos = (function () {
                 return '<option value="' + x.cod + '"' + (c && c.conta === x.cod ? ' selected' : '') + '>' +
                   U.esc(x.cod + ' ' + x.nome) + '</option>';
               }).join('') + '</select></div></div>'
-          : '<label>Cliente * <button class="btn-ghost" id="ct-novo-cli" type="button" ' +
-            'style="float:right;padding:0">+ cadastrar cliente</button></label><select id="ct-cli">' +
+          /* v272: quem não cadastra cliente (perfil de lançamento)
+             escolhe só entre os que já existem. Cliente novo é pedido
+             por fora a quem administra cadastros; o contrato espera. */
+          : '<label>Cliente *' + (S.podeCadastrarClienteProjeto()
+              ? ' <button class="btn-ghost" id="ct-novo-cli" type="button" ' +
+                'style="float:right;padding:0">+ cadastrar cliente</button>' : '') +
+            '</label><select id="ct-cli">' +
             '<option value="">Escolher…</option>' +
             /* v154: cliente inativo sai da lista, menos o que já
                está escolhido neste contrato — senão o select abriria
@@ -547,7 +552,10 @@ ERP.contratos = (function () {
             }).map(function (x) {
               return '<option value="' + x.id + '"' + (c && c.cliente === x.id ? ' selected' : '') + '>' +
                 U.esc(x.nome) + (x.ativo === false ? ' (inativo)' : '') + '</option>';
-            }).join('') + '</select>') +
+            }).join('') + '</select>' +
+            (S.podeCadastrarClienteProjeto() ? '' :
+              '<div class="ajuda">O cliente não está na lista? Peça o cadastro a quem cuida dos cadastros ' +
+              'e volte aqui depois — o contrato só é salvo com cliente já cadastrado.</div>')) +
         '<label>Objeto</label><textarea id="ct-obj">' + U.esc(c ? (c.objeto || '') : '') + '</textarea>' +
         '<div class="row3"><div><label>Início da vigência *</label><input type="date" id="ct-ini" value="' +
           (c ? c.vigencia_ini : '') + '"></div>' +
@@ -616,8 +624,9 @@ ERP.contratos = (function () {
           '<div><label>Contato do cliente para cobrança</label><input id="ct-contato" placeholder="nome / e-mail / telefone" value="' +
             U.esc(c ? (c.contato_cobranca || '') : '') + '"></div></div>' +
         '<h2 style="font-size:12px;margin:14px 0 6px">Linhas de projeto e valor mensal' +
-          '<button class="btn-ghost" id="ct-novo-pj" type="button" style="float:right;padding:0">' +
-          '+ cadastrar projeto</button></h2>' +
+          (S.podeCadastrarClienteProjeto()
+            ? '<button class="btn-ghost" id="ct-novo-pj" type="button" style="float:right;padding:0">' +
+              '+ cadastrar projeto</button>' : '') + '</h2>' +
         '<div id="ct-itens"></div>' +
         /* O cronograma só existe no contrato que a empresa PAGA. No
            contrato de cliente o dinheiro entra pelo faturamento, que
@@ -722,7 +731,7 @@ ERP.contratos = (function () {
         }
         // no contrato de fornecedor não existe o botão de cadastrar cliente
         if (U.el('ct-novo-cli')) U.el('ct-novo-cli').addEventListener('click', function () { cadastrarDentro('cliente'); });
-        U.el('ct-novo-pj').addEventListener('click', function () { cadastrarDentro('projeto'); });
+        if (U.el('ct-novo-pj')) U.el('ct-novo-pj').addEventListener('click', function () { cadastrarDentro('projeto'); });
       }
     });
   }
@@ -833,6 +842,7 @@ ERP.contratos = (function () {
             }
             const doc = String(U.val('cf-doc')).replace(/\D/g, '');
             const igual = D.credores.find(function (x) {
+              if (x.tipo === 'medico' || x.tipo === 'funcionario') return false;
               return (doc && String(x.documento || '').replace(/\D/g, '') === doc) ||
                 (x.nome || '').trim().toLowerCase() === nome.toLowerCase();
             });
