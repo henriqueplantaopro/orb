@@ -89,8 +89,30 @@ ERP.pdf = (function () {
         if (o.alinhar === 'direita') xx = x - larguraTexto(s, tam, o.negrito);
         else if (o.alinhar === 'centro') xx = x - larguraTexto(s, tam, o.negrito) / 2;
         const cinza = o.cinza !== undefined ? o.cinza : 0;
-        atual.push((cinza ? cinza.toFixed(2) + ' ' + cinza.toFixed(2) + ' ' + cinza.toFixed(2) + ' rg\n' : '0 0 0 rg\n') +
+        /* v278: `cor` [r,g,b] (o aviso vermelho do DANFSe de homologação) */
+        const corTxt = o.cor ? o.cor.map(function (v) { return v.toFixed(3); }).join(' ') + ' rg\n'
+          : (cinza ? cinza.toFixed(2) + ' ' + cinza.toFixed(2) + ' ' + cinza.toFixed(2) + ' rg\n' : '0 0 0 rg\n');
+        atual.push(corTxt +
           'BT ' + fonte + ' ' + tam + ' Tf 1 0 0 1 ' + xx.toFixed(2) + ' ' + y2pdf(y).toFixed(2) + ' Tm (' + escapar(s) + ') Tj ET');
+        return api;
+      },
+
+      /* v278: texto inclinado (marca d'água CANCELADA / SUBSTITUÍDA do
+         DANFSe). `angulo` em graus, sentido anti-horário; (x, y) é o
+         centro do texto. */
+      textoGirado: function (x, y, txt, o) {
+        o = o || {};
+        const tam = o.tam || 50;
+        const fonte = o.negrito ? '/F2' : '/F1';
+        const s = String(txt == null ? '' : txt);
+        const a = (o.angulo || 0) * Math.PI / 180;
+        const c = Math.cos(a), sn = Math.sin(a);
+        const w = larguraTexto(s, tam, o.negrito);
+        const x0 = x - c * w / 2, y0 = y2pdf(y) - sn * w / 2;
+        const cz = o.cinza !== undefined ? o.cinza : 0.65;
+        atual.push(cz.toFixed(2) + ' ' + cz.toFixed(2) + ' ' + cz.toFixed(2) + ' rg\n' +
+          'BT ' + fonte + ' ' + tam + ' Tf ' + c.toFixed(4) + ' ' + sn.toFixed(4) + ' ' + (-sn).toFixed(4) + ' ' + c.toFixed(4) + ' ' +
+          x0.toFixed(2) + ' ' + y0.toFixed(2) + ' Tm (' + escapar(s) + ') Tj ET');
         return api;
       },
 
@@ -145,7 +167,8 @@ ERP.pdf = (function () {
         const preenche = o.preenchimento !== undefined;
         atual.push((preenche ? o.preenchimento.toFixed(2) + ' ' + o.preenchimento.toFixed(2) + ' ' +
             o.preenchimento.toFixed(2) + ' rg ' : '') +
-          (o.borda !== false ? '0.6 0.6 0.6 RG 0.5 w ' : '') +
+          (o.borda !== false ? (o.bordaCinza !== undefined ? o.bordaCinza.toFixed(2) + ' ' + o.bordaCinza.toFixed(2) + ' ' + o.bordaCinza.toFixed(2)
+            : '0.6 0.6 0.6') + ' RG ' + (o.espessura || 0.5) + ' w ' : '') +
           x.toFixed(2) + ' ' + y2pdf(y + h).toFixed(2) + ' ' + w.toFixed(2) + ' ' + h.toFixed(2) + ' re ' +
           (preenche && o.borda !== false ? 'B' : preenche ? 'f' : 'S'));
         return api;

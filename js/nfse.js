@@ -272,6 +272,9 @@ ERP.nfse = (function () {
     const vLiq = n(valNf, 'vLiq');
     return {
       padrao: 'nacional',
+      /* v278: o XML da própria nota vai junto — é dele que o DANFSe é gerado */
+      xml: (function () { try { const raiz = inf.parentNode && inf.parentNode.localName === 'NFSe' ? inf.parentNode : inf;
+        return new XMLSerializer().serializeToString(raiz); } catch (e) { return ''; } })(),
       csrf_separada: csrfSeparada,
       numero: texto(inf, 'nNFSe'),
       codigo_verificacao: '',
@@ -371,6 +374,7 @@ ERP.nfse = (function () {
         deducoes: n.deducoes || 0, desconto: n.desconto || 0,
         competencia: n.competencia, competenciaOrigem: 'xml', competenciaConflito: false,
         chave: n.chave || null,
+        xml: n.xml || null,
         padrao: n.padrao || 'abrasf',
         dps_id: n.dps_id || null,
         arquivo: nomeArquivo || 'XML'
