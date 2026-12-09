@@ -824,9 +824,12 @@ ERP.contas = (function () {
   /* `aoSalvar` existe para a produtividade, que abre esta mesma
      janela e precisa redesenhar a SUA lista depois — a nota que
      entra muda a cor do botão e o lugar da linha lá. */
-  function abrirNF(id, aoSalvar) {
+  function abrirNF(id, aoSalvar, opcoes) {
     const p = S.parcela(id);
     if (!p) return;
+    /* v285: aberto para INCLUIR a nota (botão do lançamento da
+       produtividade): o "Sem NF" do repasse PJ vem desmarcado. */
+    const incluir = !!(opcoes && opcoes.incluir) && !S.temNota(p);
     let arquivoNovo;   // undefined = não mexeu
     /* Retenções lidas do XML anexado, quando ele traz. Ficam aqui
        enquanto a janela está aberta e só são gravadas se a pessoa
@@ -910,7 +913,7 @@ ERP.contas = (function () {
           '<div><label>Chave de acesso (44 dígitos)</label><input id="nf-chave" value="' + U.esc(p.chave || '') + '"></div>' +
         '</div>' +
         '<label style="font-weight:400;margin-top:6px"><input type="checkbox" id="nf-sem" data-trava-nf="nf-doc" style="width:auto"' +
-          (p.sem_nf ? ' checked' : '') + '> Sem NF (some do alerta só quando o número for informado)</label>' +
+          (p.sem_nf && !incluir ? ' checked' : '') + '> Sem NF (some do alerta só quando o número for informado)</label>' +
         '<label style="margin-top:10px">Arquivo da nota (PDF ou XML)</label>' +
         (anexo && !anexo.so_nome
           ? '<div class="resumo-linha"><span>' + U.esc(anexo.nome) + '</span>' +
@@ -966,7 +969,7 @@ ERP.contas = (function () {
         };
         const arq = U.el('nf-arq').files && U.el('nf-arq').files[0];
         if (!arq) return salvar();
-        ERP.notasPagar.guardar(arq).then(function (g) {
+        ERP.notasPagar.guardar(arq, p.origem === 'produtividade' ? 'produtividade' : null).then(function (g) {
           if (g.erro) return ERP.app.aviso(g.erro + ' Nada foi salvo — tente de novo.', 'erro');
           arquivoNovo = g.anexo; salvar();
         });
@@ -987,7 +990,7 @@ ERP.contas = (function () {
           const tipo = U.val('nf-doc-tipo') || 'outro';
           const fs = Array.prototype.slice.call(this.files || []);
           for (let i = 0; i < fs.length; i++) {
-            const g = await ERP.notasPagar.guardar(fs[i]);
+            const g = await ERP.notasPagar.guardar(fs[i], p.origem === 'produtividade' ? 'produtividade' : null);
             if (g.erro) return ERP.app.aviso(g.erro, 'erro');
             const r = S.anexarDocumentoTitulo(p.titulo_id, Object.assign({ tipo: tipo }, g.anexo));
             if (ERP.app.erroDoRetorno(r)) return;

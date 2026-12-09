@@ -11784,9 +11784,13 @@ ERP.store = (function () {
   }
 
   function informarNF(id, d) {
-    if (!pode('lancar') && !pode('pagar')) return { erro: 'Seu perfil não altera dados de nota fiscal.' };
     const p = parcela(id);
     if (!p) return { erro: 'Título não encontrado.' };
+    /* v285: quem lança a produtividade anexa a NF do médico PJ no
+       próprio lançamento (só repasse de produtividade, do projeto dele). */
+    const daProd = p.origem === 'produtividade' && podeMover('produtividade') && projetoVisivelProdutividade(p.centro);
+    if (!pode('lancar') && !pode('pagar') && !daProd) return { erro: 'Seu perfil não altera dados de nota fiscal.' };
+    if (restritoFinanceiro() && !daProd && !tituloEhMeu(p.titulo_id)) return { erro: 'Seu perfil não altera dados de nota fiscal deste título.' };
     if (p.status === 'cancelado') return { erro: 'Título cancelado.' };
     const antes = { doc: p.doc, arquivo: anexoDaParcela(p) ? anexoDaParcela(p).nome : null, sem_nf: p.sem_nf };
     if (d.documento !== undefined) p.doc = d.documento || null;
@@ -18328,6 +18332,33 @@ ERP.store = (function () {
         modulo: 'financeiro', destino: 'pago_a_mais' });
     }
 
+    /* v285: médico que estava BLOQUEADO na produtividade e foi
+       desbloqueado — quem paga precisa saber que ele voltou à fila.
+       O cartão fica aceso até o repasse dele ser pago. */
+    if (pode('pagar')) {
+      const liberados = [];
+      st.lotesProdutividade.forEach(function (l) {
+        if (l.cancelado || !projetoVisivelProdutividade(l.centro)) return;
+        (l.bloqueios || []).forEach(function (b) {
+          if (!b.liberado_em) return;
+          const abertas = st.parcelas.filter(function (p) {
+            return p.titulo_id === b.titulo_id && ['pago', 'cancelado'].indexOf(p.status) < 0 && saldoDe(p) > 0.004;
+          });
+          if (!abertas.length) return;
+          liberados.push({ medico: b.medico || '', comp: l.competencia, em: b.liberado_em, por: b.liberado_por || '',
+            valor: Math.round(abertas.reduce(function (a2, p) { return a2 + saldoDe(p); }, 0) * 100) / 100 });
+        });
+      });
+      liberados.sort(function (a2, b2) { return String(b2.em).localeCompare(String(a2.em)); });
+      add({ id: 'medico_desbloqueado', nivel: 'alerta', n: liberados.length,
+        titulo: 'Médicos desbloqueados — liberados para pagar',
+        texto: liberados.slice(0, 3).map(function (x) {
+          return x.medico + ' ' + U.fComp(x.comp) + ' (' + U.brl(x.valor) + ', desbloqueado em ' + U.fData(x.em) +
+            (x.por ? ' por ' + x.por : '') + ')';
+        }).join(' · ') + (liberados.length > 3 ? ' · e mais ' + (liberados.length - 3) : ''),
+        modulo: 'financeiro' });
+    }
+
     // 5. aprovações pendentes, por tipo de perfil
     if (pode('aprovar')) {
       const ap = pendentesAprovacao();
@@ -24278,7 +24309,9 @@ ERP.store = (function () {
   function anexarDocumentoTitulo(tituloId, anexo) {
     const t = st.titulos.find(function (x) { return x.id === tituloId; });
     if (!t) return { erro: 'Título não encontrado.' };
-    if (!pode('lancar') || (restritoFinanceiro() && !tituloEhMeu(tituloId))) return { erro: 'Seu perfil não anexa documento neste título.' };
+    const daProd = t.origem === 'produtividade' && podeMover('produtividade') &&
+      st.parcelas.some(function (p) { return p.titulo_id === tituloId && projetoVisivelProdutividade(p.centro); });
+    if (!daProd && (!pode('lancar') || (restritoFinanceiro() && !tituloEhMeu(tituloId)))) return { erro: 'Seu perfil não anexa documento neste título.' };
     if (!anexo || !(anexo.path || anexo.dados)) return { erro: 'Arquivo não enviado.' };
     t.documentos = (t.documentos || []).concat([Object.assign({ id: novoId('dt'), em: new Date().toISOString(),
       por: (usuario() || {}).nome || '', tipo: 'outro' }, anexo)]);
