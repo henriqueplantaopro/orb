@@ -35,6 +35,7 @@ const MODULO_DA_TELA = {
   'ui-estoque.js': 'estoque',
   'ui-compras.js': 'compras',
   'ui-dp.js': 'dp',
+  'ui-dp-envios.js': 'dp',
   'ui-faturamento.js': 'faturamento',
   'ui-habilitacao.js': 'habilitacao',
   'ui-procedimentos.js': 'procedimentos',

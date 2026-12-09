@@ -61,7 +61,7 @@ ERP.dp = (function () {
     document.querySelectorAll('#dp-nav button').forEach(function (b) {
       b.setAttribute('aria-pressed', b.dataset.dpaba === aba);
     });
-    ['funcionarios', 'folha', 'relatorio', 'decimo', 'ferias', 'rescisao', 'custos', 'tabelas'].forEach(function (a) {
+    ['funcionarios', 'folha', 'relatorio', 'decimo', 'ferias', 'rescisao', 'rpa', 'tributos', 'beneficios', 'custos', 'tabelas'].forEach(function (a) {
       U.el('dp-aba-' + a).style.display = a === aba ? '' : 'none';
     });
     render();
@@ -75,6 +75,7 @@ ERP.dp = (function () {
     else if (abaAtual === 'decimo') renderDecimo();
     else if (abaAtual === 'ferias') renderFerias();
     else if (abaAtual === 'rescisao') renderRescisao();
+    else if (abaAtual === 'rpa' || abaAtual === 'tributos' || abaAtual === 'beneficios') ERP.dpEnvios.render(abaAtual);
     else if (abaAtual === 'custos') renderCustos();
     else if (abaAtual === 'tabelas') renderTabelas();
   }

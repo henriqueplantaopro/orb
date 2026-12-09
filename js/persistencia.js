@@ -1796,7 +1796,13 @@ ERP.persistencia = (function () {
                 return x && (m.nome === 'clientes' || x.tipo === 'projeto') &&
                   !criados.some(function (c) { return c.id === x.id; }); })
             : [];
-          m.novos = criados.concat(medicos, clienteProjeto);
+          /* v274: o DP altera o prestador de RPA que ele cadastra
+             (o banco deixa: policy editar_credores_dp, tipo autonomo). */
+          const autonomos = m.nome === 'credores' && S2 && S2.podeMover && S2.podeMover('dp')
+            ? m.novos.filter(function (x) {
+                return x && x.tipo === 'autonomo' && !criados.some(function (c) { return c.id === x.id; }); })
+            : [];
+          m.novos = criados.concat(medicos, clienteProjeto, autonomos);
           if (!m.novos.length && !m.sumiram.length) continue;
         }
       }

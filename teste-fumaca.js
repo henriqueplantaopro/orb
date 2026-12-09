@@ -10930,9 +10930,9 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      que o fechamento suprime. */
   verificar('v126 — o que o fechamento transforma em titulo sai da previsao',
     /if \(!temFechada\) poe\(liquido,/.test(sto) &&
-    /if \(!temFechada\) poe\(fgts,/.test(sto) &&
-    /if \(!temFechada\) poe\(patronalAPagar,/.test(sto) &&
-    /if \(!temFechada\) poe\(retido,/.test(sto), '');
+    /if \(!temFechada[^)]*(\)[^)]*)*\) poe\(fgts,/.test(sto) &&
+    /if \(!temFechada[^\n]*poe\(patronalAPagar,/.test(sto) &&
+    /if \(!temFechada[^\n]*poe\(retido,/.test(sto), '');   // v274: + guia real enviada pelo DP
   verificar('v126 — a previsao alimenta o fluxo de caixa',
     /S\.previsaoFolha\(\)\.forEach/.test(flx) && /Previsão de folha/.test(flx), '');
   /* Provisao e custo do mes, nao saida de caixa: somar no fluxo
@@ -10971,8 +10971,8 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     /credor: credor \|\| ''/.test(sto), '');
   verificar('v127 — o lancamento real derruba a previsao daquele vale',
     /const jaLancado = function/.test(sto) &&
-    /!jaLancado\(credorVT\)\)/.test(sto) &&
-    /!jaLancado\(credorVR\)\)/.test(sto), '');
+    /!jaLancado\(credorVT\)( && !beneficioEnviadoDP\('vt', comp\))?\)/.test(sto) &&
+    /!jaLancado\(credorVR\)( && !beneficioEnviadoDP\('vr', comp\))?\)/.test(sto), '');
   verificar('v127 — titulo cancelado ou substituido nao derruba nada',
     /jaLancado[\s\S]{0,700}'cancelado'[\s\S]{0,80}'substituido'/.test(sto), '');
   verificar('v127 — casa por competencia OU por vencimento no mes',
@@ -11154,8 +11154,8 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     /function valeBaixado/.test(sto) &&
     /baixado_por: usuario\(\)\.nome/.test(sto), '');
   verificar('v131 — e a previsao respeita a baixa',
-    /if \(!valeBaixado\('vt', comp\) && !jaLancado\(credorVT\)\)/.test(sto) &&
-    /if \(!valeBaixado\('vr', comp\) && !jaLancado\(credorVR\)\)/.test(sto), '');
+    /if \(!valeBaixado\('vt', comp\) && !jaLancado\(credorVT\)( && !beneficioEnviadoDP\('vt', comp\))?\)/.test(sto) &&
+    /if \(!valeBaixado\('vr', comp\) && !jaLancado\(credorVR\)( && !beneficioEnviadoDP\('vr', comp\))?\)/.test(sto), '');
   verificar('v131 — a baixa vai ao banco e volta de la',
     /vales_baixados: \{ tabela: 'vales_baixados'/.test(perE) &&
     /tabela: 'vales_baixados', destino: 'vales_baixados'/.test(remV) &&

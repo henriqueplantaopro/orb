@@ -821,11 +821,13 @@ ERP.conciliacao = (function () {
             '<td class="num">' + U.num(x.abatido) + '</td><td class="num' + (x.resta > 0.004 ? ' erro' : '') + '">' + U.num(x.resta) + '</td>' +
             '<td><span class="badge ' + b[0] + '">' + b[1] + '</span>' +
               (x.decidido_por ? '<div class="sub">' + U.esc(x.decidido_por) + (x.obs ? ' · ' + U.esc(x.obs) : '') + '</div>' : '') +
+              (x.quitado > 0.004 ? '<div class="sub">quitado ' + U.brl(x.quitado) + ' como foi pago</div>' : '') +
               x.abatimentos.map(function (a) { return '<div class="sub">abatido ' + U.brl(a.valor) + ' em ' + U.esc(a.projeto) +
                 (a.competencia ? ' ' + U.fComp(a.competencia) : '') + '</div>'; }).join('') + '</td>' +
             '<td class="acoes">' + (x.status === 'resolvido' ? '' :
               (x.status !== 'devolucao' ? '<button class="btn-sm" data-pam-dec="devolucao|' + x.id + '">Aguardar devolução</button>' : '') +
-              (x.status !== 'abater' ? '<button class="btn-sm" data-pam-dec="abater|' + x.id + '">Abater na próxima produtividade</button>' : '')) +
+              (x.status !== 'abater' ? '<button class="btn-sm" data-pam-dec="abater|' + x.id + '">Abater na próxima produtividade</button>' : '') +
+              '<button class="btn-sm" data-pam-dec="quitar|' + x.id + '">Dar quitação</button>') +
             '</td></tr>';
         }).join('') + '</tbody></table></div>' : '');
   }
@@ -1534,6 +1536,9 @@ ERP.conciliacao = (function () {
     /* Saída que paga vários títulos de uma vez (DARF único, guia que
        junta encargos): grupos que fecham o valor exato + seleção manual. */
     const grupos = entrada ? [] : S.gruposQueFecham(l);
+    /* v274: folha que o banco juntou numa saída só — salários de
+       pessoas diferentes que somam exatamente a linha. */
+    const gruposFolha = entrada ? [] : S.gruposDaFolha(l);
     const multi = {};   // id do título → saldo, marcados pra vincular juntos
     const alvoLinha = Math.round(Math.abs(l.valor) * 100) / 100;
 
@@ -1566,6 +1571,15 @@ ERP.conciliacao = (function () {
       }).slice(0, 60);
       const somaMulti = Math.round(Object.keys(multi).reduce(function (a, k) { return a + multi[k]; }, 0) * 100) / 100;
       U.el('bs-lista').innerHTML =
+        (gruposFolha.length && !busca
+          ? '<div class="ajuda"><b>Pagamento de folha agrupado pelo banco</b> — estes títulos da folha fecham o valor EXATO da linha:</div>' +
+            '<table><tbody>' + gruposFolha.map(function (g, gi) {
+              return '<tr><td class="desc">' + g.nomes.map(function (n, i) { return U.esc(n) + ' <span class="sub">' + U.num(g.valores[i]) + '</span>'; }).join('<br>') +
+                '<div class="sub">' + g.ids.length + ' títulos · comp. ' + (g.competencia !== '-' ? U.fComp(g.competencia) : '—') + '</div></td>' +
+                '<td class="num">' + U.brl(g.valor) + '</td>' +
+                '<td class="acoes"><button class="btn-sm btn-aprovar" data-grupo-folha="' + gi + '">Vincular os ' + g.ids.length + '</button></td></tr>';
+            }).join('') + '</tbody></table>'
+          : '') +
         (grupos.length && !busca
           ? '<div class="ajuda">Juntos, estes títulos fecham o valor da linha:</div><table><tbody>' +
             grupos.map(function (g, gi) {
@@ -1579,7 +1593,10 @@ ERP.conciliacao = (function () {
               '" style="margin:8px 0">Marcados: ' + Object.keys(multi).length + ' título(s), ' + U.brl(somaMulti) +
               ' de ' + U.brl(alvoLinha) +
               (Object.keys(multi).length > 1 ? ' <button class="btn-sm btn-aprovar" id="bs-multi-ok"' +
-                (Math.abs(somaMulti - alvoLinha) < 0.01 ? '' : ' disabled') + '>Vincular marcados</button>' : '') + '</div>'
+                (Math.abs(somaMulti - alvoLinha) < 0.01 ? '' : ' disabled') + '>Vincular marcados</button>' : '') +
+              /* v274: soma que não bate — informa o pago de cada um e quita a diferença */
+              (Object.keys(multi).length >= 1 && Math.abs(somaMulti - alvoLinha) >= 0.01
+                ? ' <button class="btn-sm" id="bs-multi-dif">Vincular com diferença…</button>' : '') + '</div>'
           : '') +
         (sugeridos.length && !busca
           ? '<div class="ajuda">Reconhecidos pelo sistema para esta linha:</div>' +
@@ -1625,6 +1642,51 @@ ERP.conciliacao = (function () {
         render();
         ERP.app.aviso('Conciliado com ' + r.n + ' títulos.', 'ok');
       };
+      U.el('bs-lista').querySelectorAll('[data-grupo-folha]').forEach(function (b) {
+        b.addEventListener('click', function () { vincularVarios(gruposFolha[+this.dataset.grupoFolha].ids); });
+      });
+      if (U.el('bs-multi-dif')) U.el('bs-multi-dif').addEventListener('click', function () {
+        const ids = Object.keys(multi);
+        const ps = ids.map(function (k) { return S.todasParcelas().find(function (p) { return p.id === k; }); }).filter(Boolean);
+        /* Pré-preenche com o saldo; o último absorve a diferença. */
+        const vals = ids.map(function (k) { return multi[k]; });
+        const dif = Math.round((alvoLinha - somaMulti) * 100) / 100;
+        vals[vals.length - 1] = Math.round((vals[vals.length - 1] + dif) * 100) / 100;
+        ERP.app.modal({
+          titulo: 'Vincular com diferença',
+          corpo: '<div class="ajuda">A linha do extrato é de <b>' + U.brl(alvoLinha) + '</b> e os títulos marcados somam ' +
+              U.brl(somaMulti) + '. Informe quanto foi pago de cada um — a soma tem de dar o valor da linha.</div>' +
+            '<table class="rel"><thead><tr><th>Título</th><th class="num">Previsto</th><th class="num">Pago</th></tr></thead><tbody>' +
+            ps.map(function (p, i) {
+              return '<tr><td class="desc">' + U.esc(ERP.lancamento.nomeCredor(p.credor)) + ' <span class="sub">' + U.esc(p.doc || '') + ' · ' +
+                (p.comp ? U.fComp(p.comp) : '') + '</span></td><td class="num">' + U.num(multi[p.id]) + '</td>' +
+                '<td class="num"><input class="num" data-dif-v="' + p.id + '" value="' + U.num(vals[i]) + '" style="width:120px"></td></tr>';
+            }).join('') + '</tbody><tfoot><tr><td><b>Soma</b></td><td class="num">' + U.num(somaMulti) + '</td>' +
+            '<td class="num"><b id="dif-soma"></b></td></tr></tfoot></table>' +
+            '<label class="marcar" style="margin-top:8px"><input type="checkbox" id="dif-quitar" checked>' +
+              '<span>Dar quitação da diferença — o título fecha como pago pelo valor que saiu do banco</span></label>' +
+            '<div class="ajuda">Sem quitação, o que faltar fica em aberto no título (pagamento parcial).</div>' +
+            '<label for="dif-motivo">Motivo da diferença *</label><input id="dif-motivo" placeholder="ex.: cálculo da contabilidade diferente do sistema">',
+          acoes: [{ txt: 'Vincular', cls: 'btn-aprovar', fn: function () {
+            const valores = {};
+            document.querySelectorAll('[data-dif-v]').forEach(function (i) { valores[i.dataset.difV] = U.parseValor(i.value || '') || 0; });
+            const r = S.conciliarVarios(id, ids, { valores: valores, quitar: U.el('dif-quitar').checked, motivo: U.val('dif-motivo') });
+            if (ERP.app.erroDoRetorno(r)) return;
+            ERP.app.fecharModal();
+            abertaLinha = null;
+            render();
+            ERP.app.aviso('Conciliado com ' + r.n + ' título(s).', 'ok');
+          } }],
+          aoAbrir: function () {
+            const soma = function () {
+              let t = 0; document.querySelectorAll('[data-dif-v]').forEach(function (i) { t += U.parseValor(i.value || '') || 0; });
+              const el = U.el('dif-soma'); if (el) { el.textContent = U.num(t); el.className = Math.abs(t - alvoLinha) < 0.01 ? '' : 'erro'; }
+            };
+            document.querySelectorAll('[data-dif-v]').forEach(function (i) { i.addEventListener('input', soma); });
+            soma();
+          }
+        });
+      });
       U.el('bs-lista').querySelectorAll('[data-grupo]').forEach(function (b) {
         b.addEventListener('click', function () { vincularVarios(grupos[+this.dataset.grupo].ids); });
       });
@@ -2080,6 +2142,21 @@ ERP.conciliacao = (function () {
       b.addEventListener('click', function () {
         const par = this.dataset.pamDec.split('|');
         const abater = par[0] === 'abater';
+        /* v274: quitação — o pagamento fica como foi feito. */
+        if (par[0] === 'quitar') {
+          return ERP.app.modal({
+            titulo: 'Dar quitação do pago a mais',
+            corpo: '<div class="ajuda">O pagamento fica como foi feito: a diferença não volta e não é abatida da próxima ' +
+              'produtividade. A pendência sai da lista como resolvida, com o motivo registrado.</div>' +
+              '<label for="pam-obs">Motivo *</label><input id="pam-obs" placeholder="ex.: diferença de centavos aceita">',
+            acoes: [{ txt: 'Dar quitação', cls: 'btn-aprovar', fn: function () {
+              const r = S.tratarPagoAMais(par[1], 'quitar', U.val('pam-obs'));
+              if (ERP.app.erroDoRetorno(r)) return;
+              ERP.app.fecharModal(); render(); ERP.app.atualizarContadores();
+              ERP.app.aviso('Quitado como foi pago.', 'ok');
+            } }]
+          });
+        }
         ERP.app.modal({
           titulo: abater ? 'Abater na próxima produtividade' : 'Aguardar a devolução',
           corpo: '<div class="ajuda">' + (abater
@@ -2318,5 +2395,5 @@ ERP.conciliacao = (function () {
     });
   }
 
-  return { montar: montar, render: render };
+  return { montar: montar, render: render, buscar: buscar };
 })();
