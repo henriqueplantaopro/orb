@@ -203,7 +203,7 @@ ERP.danfseNfse = (function () {
     const inf = lido.inf, dps = no(inf, 'infDPS');
     const p = ERP.pdf.doc({ orientacao: 'retrato', margem: 10 });
     const X0 = 12, X1 = p.largura - 12, L = X1 - X0, COL = L / 4;
-    const ROT = 6.4, VAL = 7.3, LH = 21;
+    const ROT = 6.2, VAL = 7.1, LH = 18;
     const CINZA = 0.92;
     let y = 10;
 
@@ -213,29 +213,34 @@ ERP.danfseNfse = (function () {
       o = o || {};
       const x = X0 + col * COL, w = COL * (span || 1);
       if (o.fundo) p.retangulo(x, y, w, LH - 1, { preenchimento: CINZA, borda: false });
-      p.texto(x + 3, y + 7.5, rot, { tam: ROT, negrito: true });
-      if (val !== undefined) p.texto(x + 3, y + 16, ou(val), { tam: VAL, largura: w - 6 });
+      p.texto(x + 3, y + 7, rot, { tam: ROT, negrito: true });
+      if (val !== undefined) p.texto(x + 3, y + 14.5, ou(val), { tam: VAL, largura: w - 6 });
     };
     const tituloBloco = function (txt) {
       p.retangulo(X0, y, COL, LH - 1, { preenchimento: CINZA, borda: false });
-      p.texto(X0 + 3, y + 10, txt, { tam: txt.length > 26 ? 6.9 : 7.2, negrito: true });
+      p.texto(X0 + 3, y + 9, txt, { tam: txt.length > 26 ? 6.7 : 7, negrito: true });
     };
     const faixa = function (txt) {
       regua(y);
-      p.texto(X0 + L / 2, y + 7.6, txt, { tam: 7.2, alinhar: 'centro' });
-      y += 10.5;
+      p.texto(X0 + L / 2, y + 7, txt, { tam: 7, alinhar: 'centro' });
+      y += 9.5;
     };
 
-    /* ── cabeçalho ── */
-    p.texto(X0 + 4, y + 22, 'NFS-e', { tam: 20, negrito: true, cinza: 0.25 });
-    p.texto(X0 + 70, y + 15, 'Nota Fiscal de', { tam: 7.5, cinza: 0.45 });
-    p.texto(X0 + 70, y + 24, 'Serviço eletrônica', { tam: 7.5, cinza: 0.45 });
-    p.texto(X0 + L / 2, y + 14, 'DANFSe v2.0', { tam: 10.5, negrito: true, alinhar: 'centro' });
-    p.texto(X0 + L / 2, y + 26, 'Documento Auxiliar da NFS-e', { tam: 10.5, negrito: true, alinhar: 'centro' });
-    if (c.tpAmb === '2') p.texto(X0 + L / 2, y + 37, 'NFS-e SEM VALIDADE JURÍDICA', { tam: 8, negrito: true, alinhar: 'centro', cor: [0.85, 0, 0] });
-    p.texto(X0 + 3 * COL + 8, y + 13, 'Ambiente Gerador: ' + ou(c.ambGer), { tam: 6.6 });
-    p.texto(X0 + 3 * COL + 8, y + 21, 'Tipo de Ambiente: ' + ou(c.tpAmb), { tam: 6.6 });
-    y += c.tpAmb === '2' ? 42 : 34;
+    /* ── cabeçalho: faixa cinza (242) com o logotipo, o título ao centro e o ambiente à direita ── */
+    const HC = c.tpAmb === '2' ? 40 : 33;
+    p.retangulo(X0, y, L, HC, { preenchimento: 242 / 255, borda: false });
+    if (ERP.logoNfse && ERP.logoNfse.jpeg) {
+      const hLogo = 23, wLogo = hLogo * ERP.logoNfse.largura / ERP.logoNfse.altura;
+      p.imagemJpeg(X0 + 3, y + (33 - hLogo) / 2, wLogo, hLogo, ERP.logoNfse);
+    } else {
+      p.texto(X0 + 4, y + 22, 'NFS-e', { tam: 18, negrito: true, cinza: 0.25 });
+    }
+    p.texto(X0 + L / 2, y + 14, 'DANFSe v2.0', { tam: 9.2, negrito: true, alinhar: 'centro' });
+    p.texto(X0 + L / 2, y + 25, 'Documento Auxiliar da NFS-e', { tam: 9.2, negrito: true, alinhar: 'centro' });
+    if (c.tpAmb === '2') p.texto(X0 + L / 2, y + 36, 'NFS-e SEM VALIDADE JURÍDICA', { tam: 8, negrito: true, alinhar: 'centro', cor: [0.85, 0, 0] });
+    p.texto(X0 + 3 * COL + 8, y + 13, 'Ambiente Gerador: ' + ou(c.ambGer), { tam: 5.8 });
+    p.texto(X0 + 3 * COL + 8, y + 20.5, 'Tipo de Ambiente: ' + ou(c.tpAmb), { tam: 5.8 });
+    y += HC;
     regua(y, 0.8);
 
     /* ── dados da NFS-e (QR na 4ª coluna) ── */
@@ -244,9 +249,9 @@ ERP.danfseNfse = (function () {
     p.texto(X0 + 3, y + 16.5, c.chave, { tam: VAL });
     y += 19;
     const situacao = opcoes.cancelada ? 'NFS-e Cancelada' : opcoes.substituida ? 'NFS-e Substituída' : (SITUACAO[c.cStat] || c.cStat || '');
-    const big = (col, rot, val) => { const x = X0 + col * COL; p.texto(x + 3, y + 7.5, rot, { tam: 7.2, negrito: true }); p.texto(x + 3, y + 16, ou(val), { tam: VAL, largura: COL - 6 }); };
-    big(0, 'NÚMERO DA NFS-e', c.nNFSe); big(1, 'COMPETÊNCIA DA NFS-e', fData(c.dCompet)); big(2, 'DATA E HORA DA EMISSÃO DA NFS-e', fDataHora(c.dhProc)); y += 20;
-    big(0, 'NÚMERO DA DPS', c.nDPS); big(1, 'SÉRIE DA DPS', c.serie); big(2, 'DATA E HORA DA EMISSÃO DA DPS', fDataHora(c.dhEmi)); y += 20;
+    const big = (col, rot, val) => { const x = X0 + col * COL; p.texto(x + 3, y + 7, rot, { tam: 7, negrito: true }); p.texto(x + 3, y + 14.5, ou(val), { tam: VAL, largura: COL - 6 }); };
+    big(0, 'NÚMERO DA NFS-e', c.nNFSe); big(1, 'COMPETÊNCIA DA NFS-e', fData(c.dCompet)); big(2, 'DATA E HORA DA EMISSÃO DA NFS-e', fDataHora(c.dhProc)); y += 19;
+    big(0, 'NÚMERO DA DPS', c.nDPS); big(1, 'SÉRIE DA DPS', c.serie); big(2, 'DATA E HORA DA EMISSÃO DA DPS', fDataHora(c.dhEmi)); y += 19;
     big(0, 'EMITENTE DA NFS-e', TP_EMIT[c.tpEmit] || c.tpEmit); big(1, 'SITUAÇÃO DA NFS-e', situacao); big(2, 'FINALIDADE', FIN[c.finNFSe] || 'NFS-e regular'); y += 21;
     /* QR: 1,6 cm, centrado na 4ª coluna, com o texto da NT embaixo */
     const QR = 46, xq = X0 + 3 * COL + (COL - QR) / 2, yq = yQr + 4;
@@ -319,14 +324,14 @@ ERP.danfseNfse = (function () {
     campo(2, 1, 'Código da NBS', fNbs(c.cNBS));
     const locUf = (function () { const cm = t(dps, 'cLocPrestacao'); return cm && cm.slice(0, 2) === String(t(dps, 'cLocEmi') || '').slice(0, 2) ? c.ufEmit : ''; })();
     campo(3, 1, 'Local da Prestação / Sigla UF / País', (t(inf, 'xLocPrestacao') || '-') + ' / ' + (locUf || '-') + ' / ' + (t(dps, 'cPaisPrestacao') || '-'));
-    y += LH + 2;
-    p.texto(X0 + 3, y + 6, c.xTribNac || '', { tam: VAL, largura: L - 6 });
-    y += 14;
+    y += LH + 1;
+    p.texto(X0 + 3, y + 5, c.xTribNac || '', { tam: VAL, largura: L - 6 });
+    y += 11;
     p.texto(X0 + 3, y + 6, 'Descrição do Serviço', { tam: ROT, negrito: true });
     let yy = y + 14;
     String(c.xDescServ || '').slice(0, 1297).split(/\n/).forEach(function (par) {
-      if (!par.trim()) { yy += 8.5; return; }
-      yy = p.paragrafo(X0 + 3, yy, par, { tam: VAL, largura: L - 6, entrelinha: 8.6 });
+      if (!par.trim()) { yy += 7.8; return; }
+      yy = p.paragrafo(X0 + 3, yy, par, { tam: VAL, largura: L - 6, entrelinha: 8.1 });
     });
     y = yy + 3;
 

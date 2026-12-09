@@ -201,13 +201,33 @@ ERP.espelhoNfse = (function () {
     return { xml: resp.nfse_xml };
   }
 
-  function mostrarPdf(p, nome, titulo, rodape) {
+  /* v281: baixa o XML guardado da nota */
+  function baixarTexto(nome, texto, tipo) {
+    const url = URL.createObjectURL(new Blob([texto], { type: tipo || 'text/xml' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = nome; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+  }
+  async function baixarXml(receberId) {
+    const r = S.st.receber.find(function (x) { return x.id === receberId; });
+    if (!r) return ERP.app.aviso('Nota não encontrada.', 'erro');
+    const xml = await lerXmlGuardado(r);
+    if (!xml) return ERP.app.aviso('O XML desta nota não está guardado. Abra "Ver NF" e suba o arquivo XML.', 'erro');
+    baixarTexto('NFSe-' + (r.numero || r.id) + '.xml', xml, 'text/xml');
+  }
+
+  function mostrarPdf(p, nome, titulo, rodape, receberId) {
     const url = URL.createObjectURL(p.blob());
     ERP.app.modal({
       titulo: titulo, largo: true, fecharTxt: 'Fechar',
       corpo: '<div class="visor"><div class="visor-barra"><span class="nome mono">' + U.esc(nome) + '</span>' +
-        '<a class="btn-sm" href="' + url + '" download="' + U.esc(nome) + '">Baixar PDF</a></div>' +
-        '<iframe src="' + url + '" title="' + U.esc(nome) + '"></iframe></div>' + (rodape ? '<div class="ajuda">' + rodape + '</div>' : '')
+        '<a class="btn-sm" href="' + url + '" download="' + U.esc(nome) + '">Baixar PDF</a>' +
+        (receberId ? ' <button class="btn-sm" type="button" id="dn-baixar-xml">Baixar XML</button>' : '') + '</div>' +
+        '<iframe src="' + url + '" title="' + U.esc(nome) + '"></iframe></div>' + (rodape ? '<div class="ajuda">' + rodape + '</div>' : ''),
+      aoAbrir: function () {
+        if (receberId && U.el('dn-baixar-xml')) U.el('dn-baixar-xml').addEventListener('click', function () { baixarXml(receberId); });
+      }
     });
   }
 
@@ -216,7 +236,7 @@ ERP.espelhoNfse = (function () {
     if (g.erro) return g;
     mostrarPdf(g.pdf, 'DANFSe-' + (g.numero || r.numero || '') + '.pdf', 'NFS-e ' + (g.numero || r.numero || '') + ' · DANFSe',
       'DANFSe v2.0 gerado a partir do XML autorizado da nota (NT SE/CGNFS-e 008/2026). O documento fiscal é o XML; ' +
-      'a autenticidade se confere pelo QR Code ou pela chave no portal nacional.');
+      'a autenticidade se confere pelo QR Code ou pela chave no portal nacional.', r.id);
     return { ok: true };
   }
 
@@ -264,7 +284,9 @@ ERP.espelhoNfse = (function () {
   async function abrir(receberId) {
     const r = S.contasReceber().find(function (x) { return x.id === receberId; });
     if (!r) return ERP.app.aviso('Nota não encontrada no contas a receber.', 'erro');
-    if (r.arquivo && r.arquivo.path) {
+    /* v281: com o XML guardado, o que abre é o DANFSe padrão gerado dele
+       (o PDF da prefeitura, se anexado, continua em Ver / editar). */
+    if (r.arquivo && r.arquivo.path && !r.xml_nfse && !r.nfse_xml) {
       return ERP.app.verDocumento({ bucket: r.arquivo.bucket || 'faturamento', path: r.arquivo.path,
         nome: r.arquivo.nome, titulo: 'NF ' + (r.numero || '') });
     }
@@ -285,5 +307,5 @@ ERP.espelhoNfse = (function () {
   /* Nota que tem o que mostrar: número de verdade e não previsão. */
   const temNota = r => r && ['nota', 'fatura'].indexOf(r.origem || 'nota') > -1 && r.numero && r.numero !== 'PREVISTO';
 
-  return { abrir: abrir, gerar: gerar, temNota: temNota, buscarOficial: buscarOficial, ehNacional: ehNacional, obterXml: obterXml, guardarXml: guardarXml };
+  return { abrir: abrir, gerar: gerar, temNota: temNota, buscarOficial: buscarOficial, ehNacional: ehNacional, obterXml: obterXml, guardarXml: guardarXml, baixarXml: baixarXml };
 })();

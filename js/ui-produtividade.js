@@ -209,6 +209,8 @@ ERP.produtividade = (function () {
   function projetosAntecipado() {
     let lista = D.centros.filter(function (c) { return c.tipo === 'projeto' && c.ativo !== false; });
     if (!lista.length) lista = D.centros.filter(function (c) { return c.ativo !== false; });
+    /* v282: perfil com projetos escolhidos só pede nos projetos dele */
+    lista = lista.filter(function (c) { return (!S.projetoVisivelProdutividade || S.projetoVisivelProdutividade(c.id)); });
     return lista.slice().sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome), 'pt-BR'); });
   }
   /* v218: A LISTA DE PROJETOS É MONTADA NA HORA DE BUSCAR, não na de
@@ -3690,7 +3692,7 @@ ERP.produtividade = (function () {
   function centroSugerido(projeto) {
     const p = txt(projeto).toUpperCase();
     const achou = D.centros.find(function (c) {
-      return p && (txt(c.curto).toUpperCase() === p || txt(c.codigo) === p ||
+      return p && (!S.projetoVisivelProdutividade || S.projetoVisivelProdutividade(c.id)) && (txt(c.curto).toUpperCase() === p || txt(c.codigo) === p ||
                    txt(c.nome).toUpperCase().indexOf(p) === 0);
     });
     return achou ? achou.id : '';
@@ -3736,7 +3738,7 @@ ERP.produtividade = (function () {
           /* EM ORDEM ALFABÉTICA, não de cadastro: os projetos de nota
              única (GHC - HGB …) ficam juntos, um embaixo do outro. A
              busca por texto vem por cima (U.selectComBusca). */
-          D.centros.filter(function (c) { return c.ativo; }).slice().sort(function (a, b) {
+          D.centros.filter(function (c) { return c.ativo && (!S.projetoVisivelProdutividade || S.projetoVisivelProdutividade(c.id)); }).slice().sort(function (a, b) {
             return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt', { sensitivity: 'base', numeric: true });
           }).map(function (c) {
             return '<option value="' + c.id + '"' + (c.id === centro ? ' selected' : '') + '>' +
@@ -4304,6 +4306,9 @@ ERP.produtividade = (function () {
        um vazio — e ninguém ofereceria o caminho de substituir, que é
        o certo aqui. */
     const centroPre = U.val('pr-centro'), compPre = U.val('pr-comp');
+    if (centroPre && S.projetoVisivelProdutividade && !S.projetoVisivelProdutividade(centroPre)) {
+      return ERP.app.aviso('Este projeto não está entre os seus.', 'erro');
+    }
     const orfaos = (centroPre && compPre) ? S.fechamentosSemTitulos(centroPre, compPre) : [];
     if ((jaLancados.length || orfaos.length) && complementar === null) {
       const centroAtual = centroPre, compAtual = compPre;
@@ -4353,6 +4358,9 @@ ERP.produtividade = (function () {
     }
     const centro = U.val('pr-centro');
     if (!centro) { ERP.app.aviso('Escolha o centro de custo do projeto.', 'erro'); return; }
+    if (S.projetoVisivelProdutividade && !S.projetoVisivelProdutividade(centro)) {
+      ERP.app.aviso('Este projeto não está entre os seus.', 'erro'); return;
+    }
     /* A COMPETÊNCIA É OBRIGATÓRIA NA HORA DE GERAR, não na de ler.
        Sem este corte, o arquivo cuja data o sistema não reconheceu
        geraria o fechamento com competência vazia — e títulos sem

@@ -718,9 +718,9 @@ ERP.administracao = (function () {
             }).join('') + '</div>';
         }).join('') +
         /* v272: projetos que o perfil vê no faturamento */
-        '<h2 style="font-size:12px;margin:14px 0 6px">Faturamento: projetos que este perfil vê</h2>' +
+        '<h2 style="font-size:12px;margin:14px 0 6px">Faturamento e produtividade: projetos que este perfil vê</h2>' +
         '<div class="ajuda" style="margin:0 0 6px">Nenhum marcado = todos os projetos. Marcando, o perfil só vê ' +
-          'o faturamento, as notas e o contas a receber destes projetos (o banco confere).</div>' +
+          'e lança o faturamento, as notas, o contas a receber e a produtividade destes projetos (o banco confere).</div>' +
         '<input id="pf-proj-busca" placeholder="filtrar projetos…" style="margin-bottom:6px">' +
         '<div class="row3" id="pf-proj-lista" style="max-height:200px;overflow:auto">' +
           D.centros.filter(function (c) { return c.tipo === 'projeto'; })

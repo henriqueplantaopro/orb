@@ -4478,6 +4478,7 @@ ERP.store = (function () {
     if (!podeMover('produtividade')) {
       return { erro: 'Seu perfil não movimenta produtividade.' };
     }
+    if (!projetoVisivelProdutividade(d.centro)) return { erro: 'Este projeto não está entre os seus.' };
     const l = {
       id: novoId('lp'), centro: d.centro, competencia: d.competencia,
       arquivo: d.arquivo, periodo: d.periodo || '',
@@ -4507,6 +4508,7 @@ ERP.store = (function () {
 
   const lotesProdutividade = f => st.lotesProdutividade.slice().filter(function (l) {
     f = f || {};
+    if (!projetoVisivelProdutividade(l.centro)) return false;
     return (!f.centro || l.centro === f.centro) && (!f.competencia || l.competencia === f.competencia);
   }).sort(function (a, b) { return new Date(b.criado_em) - new Date(a.criado_em); });
 
@@ -4533,6 +4535,7 @@ ERP.store = (function () {
     });
     const projetos = D.centros.filter(function (c) {
       if (!c.ativo || c.tipo !== 'projeto') return false;
+      if (!projetoVisivelProdutividade(c.id)) return false;
       return todos ? true : (D.temRepasse(c) || !!temLote[c.id]);
     }).sort(function (a2, b2) {
       /* Ordem alfabética: a lista é de conferência, e quem procura
@@ -5714,6 +5717,7 @@ ERP.store = (function () {
     if (!podeMover('produtividade') && !pode('lancar')) return { erro: 'Seu perfil não lança produtividade.' };
     const c = D.centro(centro);
     if (!c || c.tipo !== 'projeto') return { erro: 'Projeto não encontrado.' };
+    if (!projetoVisivelProdutividade(centro)) return { erro: 'Este projeto não está entre os seus.' };
     if (!/^\d{4}-\d{2}$/.test(comp || '')) return { erro: 'Competência inválida.' };
     motivo = String(motivo || '').trim();
     if (!motivo) return { erro: 'Diga o motivo — ex.: contrato suspenso no mês, sem escala, projeto encerrado.' };
@@ -5735,6 +5739,7 @@ ERP.store = (function () {
   }
   function desmarcarSemProdutividadeMes(centro, comp) {
     if (!podeMover('produtividade') && !pode('lancar')) return { erro: 'Seu perfil não lança produtividade.' };
+    if (!projetoVisivelProdutividade(centro)) return { erro: 'Este projeto não está entre os seus.' };
     const pv = previsaoDe(centro, comp);
     if (!pv || !pv.sem_produtividade_em) return { erro: 'Este projeto não está marcado sem produtividade no mês.' };
     pv.sem_produtividade_motivo = null; pv.sem_produtividade_por = null; pv.sem_produtividade_em = null;
@@ -10368,6 +10373,7 @@ ERP.store = (function () {
     if (c.tipo !== 'medico') return { erro: 'O favorecido precisa ser um cadastro de médico.' };
     const proj = D.centro(d.centro);
     if (!proj || proj.tipo !== 'projeto') return { erro: 'Escolha o projeto.' };
+    if (!projetoVisivelProdutividade(proj.id)) return { erro: 'Este projeto não está entre os seus.' };
     if (!/^\d{4}-\d{2}$/.test(d.competencia || '')) return { erro: 'Escolha a competência.' };
     const valor = Math.round((Number(d.valor) || 0) * 100) / 100;
     if (!(valor > 0)) return { erro: 'Informe o valor a pagar.' };
@@ -10399,6 +10405,7 @@ ERP.store = (function () {
         if (p.titulo_id !== t.id) return;
         if (f.competencia && p.comp !== f.competencia) return;
         if (f.centro && p.centro !== f.centro) return;
+        if (!projetoVisivelProdutividade(p.centro)) return;
         const pags = pagamentosDe(p.id);
         const pago = Math.round(pags.reduce(function (x, y) { return x + (y.valor || 0); }, 0) * 100) / 100;
         const conciliado = pags.some(function (pg) {
@@ -10429,6 +10436,7 @@ ERP.store = (function () {
     const p = st.parcelas.find(function (x) { return x.id === parcelaId; });
     const t = p && st.titulos.find(function (x) { return x.id === p.titulo_id; });
     if (!p || !t || !t.antecipado) return { erro: 'Pagamento antecipado não encontrado.' };
+    if (!projetoVisivelProdutividade(p.centro)) return { erro: 'Este projeto não está entre os seus.' };
     if (pagamentosDe(p.id).length) return { erro: 'Este pagamento já saiu do banco — não dá para cancelar o pedido.' };
     if (!String(motivo || '').trim()) return { erro: 'Informe o motivo.' };
     return cancelar(p.id, 'Pagamento antecipado cancelado pela produtividade: ' + motivo, true);
@@ -10593,6 +10601,7 @@ ERP.store = (function () {
     d = d || {};
     const l = st.lotesProdutividade.find(function (x) { return x.id === id; });
     if (!l) return { erro: 'Lançamento de produtividade não encontrado.' };
+    if (loteForaDoPerfil(l)) return { erro: 'Este projeto não está entre os seus.' };
     if (l.cancelado) return { erro: 'Este lançamento foi cancelado — não é editável.' };
     if (d.vencimento !== undefined && d.vencimento !== null &&
         !/^\d{4}-\d{2}-\d{2}$/.test(String(d.vencimento))) {
@@ -10697,6 +10706,7 @@ ERP.store = (function () {
       return { erro: 'Seu perfil não lança nem cancela produtividade.' };
     }
     if (!motivo) return { erro: 'Informe o motivo da substituição.' };
+    if (!projetoVisivelProdutividade(centro)) return { erro: 'Este projeto não está entre os seus.' };
     const lotes = fechamentosVivosDe(centro, competencia);
     if (!lotes.length) return { erro: 'Não há fechamento lançado nesta competência para este projeto.' };
 
@@ -10887,6 +10897,7 @@ ERP.store = (function () {
     }
     const l = st.lotesProdutividade.find(function (x) { return x.id === loteId; });
     if (!l) return { erro: 'Fechamento não encontrado.' };
+    if (loteForaDoPerfil(l)) return { erro: 'Este projeto não está entre os seus.' };
     if (!d || !d.titulo_id) return { erro: 'Informe o lançamento do médico.' };
     const t = st.titulos.find(function (x) { return x.id === d.titulo_id; });
     if (!t) return { erro: 'Lançamento não encontrado.' };
@@ -10915,6 +10926,7 @@ ERP.store = (function () {
     }
     const l = st.lotesProdutividade.find(function (x) { return x.id === loteId; });
     if (!l) return { erro: 'Fechamento não encontrado.' };
+    if (loteForaDoPerfil(l)) return { erro: 'Este projeto não está entre os seus.' };
     const b = (l.bloqueios || []).find(function (x) { return x.titulo_id === tituloId && !x.liberado_em; });
     if (!b) return { erro: 'Este médico não está bloqueado.' };
     b.liberado_em = U.hoje();
@@ -11189,6 +11201,7 @@ ERP.store = (function () {
     }
     const l = st.lotesProdutividade.find(function (x) { return x.id === loteId; });
     if (!l) return { erro: 'Lote não encontrado.' };
+    if (loteForaDoPerfil(l)) return { erro: 'Este projeto não está entre os seus.' };
     if (l.cancelado) return { erro: 'Este lote já foi cancelado.' };
     if (!motivo) return { erro: 'Informe o motivo do cancelamento.' };
     const parcelasDoLote = st.parcelas.filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1; });
@@ -21522,7 +21535,9 @@ ERP.store = (function () {
       documentos: docs.map(function (r) {
         return { id: r.id, numero: r.numero, serie: r.serie || '', emissao: r.emissao,
           valor: r.valor_bruto, arquivo: r.arquivo || null, emitida_fora: !!r.emitida_fora,
-          discriminacao: r.discriminacao || '' };
+          discriminacao: r.discriminacao || '',
+          /* v281: o XML da NFS-e (arquivo no balde, ou texto no modo local) */
+          xml: r.xml_nfse || null, xml_texto: r.nfse_xml || null, chave: r.nf_chave || null, status: r.status };
       }),
       confirmado_em: pvAncora && pvAncora.confirmado_em ? U.dataLocal(pvAncora.confirmado_em) : linha.confirmado_em,
       confirmado_por: (pvAncora && pvAncora.confirmado_por) || linha.confirmado_por || '',
@@ -21673,16 +21688,27 @@ ERP.store = (function () {
     if (d.erro) return d;
     const pecas = [];
     d.documentos.forEach(function (doc) {
-      if (doc.arquivo && doc.arquivo.path) {
+      const temXml = (doc.xml && doc.xml.path) || doc.xml_texto;
+      /* Com o XML, o PDF que vai é o DANFSe padrão gerado dele — o PDF
+         diferente da prefeitura que tenha sido anexado fica de fora,
+         para o cliente não receber duas "notas" diferentes. */
+      if (doc.arquivo && doc.arquivo.path && (!temXml || doc.arquivo.oficial)) {
         pecas.push({ tipo: 'nf', rotulo: 'NF ' + (doc.numero || ''),
           nome: doc.arquivo.nome, path: doc.arquivo.path });
+      }
+      /* v281: o XML vai junto; e a nota nacional sem PDF anexado leva o
+         DANFSe gerado do próprio XML (a tela gera na hora de montar). */
+      if ((doc.xml && doc.xml.path) || doc.xml_texto) {
+        pecas.push({ tipo: 'xml', rotulo: 'XML da NF ' + (doc.numero || ''), nome: 'NFSe-' + (doc.numero || doc.id) + '.xml',
+          path: doc.xml ? doc.xml.path : null, bucket: doc.xml ? (doc.xml.bucket || 'faturamento') : null, texto: doc.xml_texto || null,
+          gerar_danfse: !(doc.arquivo && doc.arquivo.path && doc.arquivo.oficial), numero: doc.numero, status: doc.status });
       }
     });
     d.anexos.forEach(function (an) {
       pecas.push({ tipo: an.tipo, rotulo: nomeTipoAnexoFat(an.tipo), nome: an.nome, path: an.path });
     });
     return { ok: true, pecas: pecas, nota_sem_arquivo: d.documentos.some(function (doc) {
-      return !(doc.arquivo && doc.arquivo.path); }) };
+      return !(doc.arquivo && doc.arquivo.path) && !((doc.xml && doc.xml.path) || doc.xml_texto); }) };
   }
 
   /* ── cadastro alterado tem de CHEGAR AO BANCO ────────────
@@ -23506,6 +23532,11 @@ ERP.store = (function () {
     const l = projetosDoPerfil();
     return !l || l.indexOf(centroId) > -1;
   }
+  /* v282: a PRODUTIVIDADE usa o mesmo recorte — quem lança só vê e
+     lança nos projetos escolhidos para o perfil (o banco confere o
+     mesmo: SQL 88). */
+  function projetoVisivelProdutividade(centroId) { return projetoVisivelFaturamento(centroId); }
+  function loteForaDoPerfil(l) { return !!l && !projetoVisivelProdutividade(l.centro); }
   function tituloEhMeu(tituloId) {
     const t = st.titulos.find(function (x) { return x.id === tituloId; });
     const u = usuario();
@@ -26050,7 +26081,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
