@@ -854,6 +854,32 @@ ERP.util = (function () {
     sel.addEventListener('change', function () { if (document.activeElement !== inp) inp.value = rotuloAtual(); });
     /* para quem troca o valor ou as opções por código: redesenha o rótulo */
     sel._buscaAtualizar = function () { inp.disabled = sel.disabled; if (document.activeElement !== inp) inp.value = rotuloAtual(); };
+    /* v283: com a busca em TODA lista do sistema, o código que mexe no
+       select sem avisar (sel.value = x, trocar as opções, desabilitar,
+       esconder) tem de continuar valendo — senão a caixa mostraria o
+       valor antigo. O select avisa a caixa sozinho. */
+    ['value', 'selectedIndex'].forEach(function (prop) {
+      const d = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, prop);
+      if (!d || !d.set) return;
+      Object.defineProperty(sel, prop, { configurable: true,
+        get: function () { return d.get.call(this); },
+        set: function (v) { d.set.call(this, v); sel._buscaAtualizar(); } });
+    });
+    const dDis = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'disabled');
+    if (dDis && dDis.set) {
+      Object.defineProperty(sel, 'disabled', { configurable: true,
+        get: function () { return dDis.get.call(this); },
+        set: function (v) { dDis.set.call(this, v); sel._buscaAtualizar(); } });
+    }
+    const espelhar = function () {
+      caixa.style.display = (sel.style.display === 'none' || sel.hidden) ? 'none' : '';
+      sel._buscaAtualizar();
+    };
+    if (typeof MutationObserver !== 'undefined') {
+      new MutationObserver(espelhar).observe(sel, { attributes: true, attributeFilter: ['style', 'hidden', 'disabled'], childList: true, subtree: true });
+    }
+    ['width', 'minWidth', 'maxWidth', 'flex'].forEach(function (k) { if (sel.style[k]) caixa.style[k] = sel.style[k]; });
+    espelhar();
     return inp;
   }
 

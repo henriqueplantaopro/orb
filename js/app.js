@@ -403,6 +403,7 @@ ERP.app = (function () {
       U.el('eb-nome').textContent = m.nome + ' — ' + rotEstado[m.estado];
       U.el('eb-texto').textContent = m.txt;
     }
+    esconderAbasForaDoAlcance(id);
     if (id === 'cadastros') ERP.cadastros.render();
     if (id === 'contratos') { U.setVal('ct-comp', U.mesAtual()); ERP.contratos.render(); }
     if (id === 'dp') ERP.dp.render();
@@ -412,6 +413,33 @@ ERP.app = (function () {
     if (id === 'administracao') ERP.administracao.render();
     if (id === 'habilitacao') ERP.habilitacao.render();
     if (id === 'financeiro') { abrirArea('pagar'); abrirAba('contas'); }
+  }
+
+  /* v283: perfil com recorte de projetos (Administração › Perfis)
+     lança no dia a dia, não planeja: Previsões e Cobertura são a
+     visão da empresa inteira e ficam de fora. Se a aba aberta sumiu,
+     cai na primeira que sobrou. */
+  const ABAS_DE_GESTAO = {
+    faturamento: ['#fa-nav [data-faaba="previsoes"]', '#fa-nav [data-faaba="cobertura"]'],
+    produtividade: ['#pr-nav [data-praba="cobertura"]']
+  };
+  function esconderAbasForaDoAlcance(id) {
+    const sels = ABAS_DE_GESTAO[id];
+    if (!sels) return;
+    const recortado = !!(S.projetosDoPerfil && S.projetosDoPerfil()) && !S.pode('admin');
+    let caiu = false;
+    sels.forEach(function (sel) {
+      const b = document.querySelector(sel);
+      if (!b) return;
+      b.style.display = recortado ? 'none' : '';
+      if (recortado && b.getAttribute('aria-pressed') === 'true') caiu = true;
+    });
+    if (caiu) {
+      const nav = id === 'faturamento' ? '#fa-nav' : '#pr-nav';
+      const primeira = Array.prototype.find.call(document.querySelectorAll(nav + ' button'),
+        function (b) { return b.style.display !== 'none'; });
+      if (primeira) primeira.click();
+    }
   }
 
   /* ── abas do financeiro ────────────────────────────────*/
@@ -811,6 +839,11 @@ ERP.app = (function () {
      "consertava", o que é pior que um erro claro: a pessoa vê dois
      números diferentes para a mesma coisa e não sabe qual vale. */
   function redesenhar() {
+    /* v283: as permissões dos botões também — no login, o app monta
+       ANTES de saber quem entrou, e o "+ Novo lançamento" ficava
+       travado com o estado de outro usuário (perfil que não enxerga
+       a lista de usuários nunca destravava). */
+    aplicarPermissoes();
     renderHome();
     atualizarContadores();
     if (moduloAberto && moduloAberto !== 'home') abrirModulo(moduloAberto);

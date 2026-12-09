@@ -37,14 +37,20 @@ ERP.naturezas = (function () {
     const ids = {};
     (D.centros || []).forEach(function (c) { ids[c.id] = 1; });
     if (vals.every(function (v) { return ids[v]; })) return 'centro';
+    /* v283: e TODA lista com mais que um punhado de opções (cliente,
+       fornecedor, médico, conta, banco, produto…) ganha a mesma busca.
+       Lista curta (sim/não, três situações) segue de clique. */
+    if (vals.length >= LIMIAR_BUSCA) return 'lista';
     return null;
   }
+  const LIMIAR_BUSCA = 6;
 
   function enfeitar(sel) {
     const tipo = tipoDoSelect(sel);
     if (!tipo || !U.selectComBusca) return;
     U.selectComBusca(sel, {
-      placeholder: tipo === 'natureza' ? 'Digite a natureza (código ou nome)…' : 'Digite o centro de custo…',
+      placeholder: tipo === 'natureza' ? 'Digite a natureza (código ou nome)…'
+        : tipo === 'centro' ? 'Digite o centro de custo…' : 'Digite para buscar…',
       flutuante: true,
       extra: tipo === 'natureza' ? { texto: '+ Cadastrar nova natureza', pode: S.podeCriarNatureza, acao: criarRapido } : null
     });
@@ -56,7 +62,7 @@ ERP.naturezas = (function () {
     const lote = fila; fila = [];
     lote.forEach(function (n) {
       if (!n.isConnected) return;
-      if (n.tagName === 'SELECT') enfeitar(n);
+      if (n.tagName === 'SELECT') { if (n.dataset.comBusca && n._buscaAtualizar) n._buscaAtualizar(); else enfeitar(n); }
       else if (n.querySelectorAll) n.querySelectorAll('select').forEach(enfeitar);
     });
   }
