@@ -68,6 +68,10 @@ ERP.faturamento = (function () {
   function noSub(x) {
     const ids = centrosDaLinha(x);
     if (!ids.length) return true;
+    /* v284: perfil com projetos escolhidos só vê os dele, em toda
+       lista do faturamento (status, previsões, cobertura, resultado…) */
+    if (S.projetosDoPerfil && S.projetosDoPerfil() &&
+        !ids.some(function (id) { return S.projetoVisivelFaturamento(id); })) return false;
     return ids.some(function (id) {
       const s = D.submoduloFaturamento(D.centro(id));
       return s === null || s === sub;

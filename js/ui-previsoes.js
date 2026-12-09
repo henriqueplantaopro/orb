@@ -52,7 +52,7 @@ ERP.previsoes = (function () {
         : ' confirmada(s) — já entraram no contas a receber como "previsto".'), 'ok');
   }
 
-  const projetos = () => D.centros.filter(function (c) { return c.ativo && c.tipo === 'projeto'; })
+  const projetos = () => D.centros.filter(function (c) { return c.ativo && c.tipo === 'projeto' && S.projetoVisivelFaturamento(c.id); })
     .sort(function (a, b) {
       return String(a.unidade || '').localeCompare(String(b.unidade || '')) ||
              String(a.curto).localeCompare(String(b.curto));
