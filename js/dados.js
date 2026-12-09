@@ -124,6 +124,7 @@ ERP.dados = (function () {
     { id: 'liberar_faturamento', nome: 'Liberar o faturamento (permite emitir NF/fatura)', grupo: 'Faturamento' },
     { id: 'ver_doc_socio', nome: 'Ver documento com dado pessoal de sócio (RG, CPF, residência)', grupo: 'Documentação' },
     /* v272: recortes para perfil de lançamento (o banco confere — SQL 83) */
+    { id: 'excluir_titulo', nome: 'Excluir título lançado (sem pagamento, com justificativa — fica na trilha)', grupo: 'Financeiro' },
     { id: 'so_proprios_financeiro', nome: 'Financeiro restrito: só lança contas a pagar e vê os próprios lançamentos', grupo: 'Financeiro' },
     { id: 'so_proprios_contratos', nome: 'Contratos restritos: só vê e altera os contratos que cadastrou', grupo: 'Contratos' },
     { id: 'admin',         nome: 'Administrar usuários e políticas',grupo: 'Administração' }
@@ -305,7 +306,7 @@ ERP.dados = (function () {
          alcance dela: cancelar essa exige estornar antes, e
          `estornar` continua só com Diretoria e Sócio. */
       acoes: ['lancar', 'pagar', 'cancelar', 'faturar', 'ver_custo', 'estoque', 'requisitar',
-              'comprar', 'receber', 'autorizar_faturamento', 'ver_dados_pessoais'],
+              'comprar', 'receber', 'autorizar_faturamento', 'ver_dados_pessoais', 'excluir_titulo'],
       modulos: ['financeiro', 'produtividade', 'estoque', 'faturamento', 'compras', 'contratos', 'cadastros', 'procedimentos', 'dp', 'habilitacao'] },
     { id: 'diretoria', nome: 'Diretoria', sistema: true,
       acoes: ['lancar', 'pagar', 'aprovar', 'cancelar', 'estornar', 'faturar', 'ver_custo',

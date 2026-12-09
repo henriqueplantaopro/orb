@@ -2181,7 +2181,8 @@ ERP.contas = (function () {
         '<table style="margin-top:6px"><tbody>' + c.parcelas.map(function (p) {
           return '<tr><td>' + p.num + '/' + p.total + '</td><td class="mono">' + U.fData(p.venc) + '</td><td class="num">' + U.brl(p.valor) +
             '</td><td>' + U.esc(p.status) + '</td></tr>'; }).join('') + '</tbody></table>' +
-        '<label for="ex-tit-motivo">Motivo *</label><input id="ex-tit-motivo" placeholder="ex.: NF lançada em dobro — fica a parcelada">',
+        '<label for="ex-tit-motivo">Justificativa *</label><input id="ex-tit-motivo" placeholder="ex.: NF lançada em dobro — fica a parcelada">' +
+        '<div class="ajuda">Fica na Trilha de auditoria (Administração), com quem excluiu, quando e tudo o que o título tinha.</div>',
       acoes: [{ txt: 'Excluir título', cls: 'btn-cancelar', fn: function () {
         const r = S.excluirTitulo(tituloId, U.val('ex-tit-motivo'));
         if (ERP.app.erroDoRetorno(r)) return;

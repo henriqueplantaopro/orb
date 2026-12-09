@@ -1038,6 +1038,7 @@ ERP.administracao = (function () {
         '<div class="f"><label for="ad-f-ate">Até</label><input type="date" id="ad-f-ate" value="' +
           U.esc(f.ate || '') + '"></div>' +
         '<button class="btn-sm" id="ad-limpar">Limpar</button>' +
+        '<button class="btn-sm" id="ad-excluidos" title="v276: títulos do contas a pagar que foram excluídos, com justificativa e o que eram">Títulos excluídos</button>' +
         '<button class="btn-sm" id="ad-exportar">Exportar</button>' +
       '</div>' +
       '<div class="pr-confere"><span>Eventos <b>' + todos.length + '</b></span>' +
@@ -1236,6 +1237,11 @@ ERP.administracao = (function () {
     if (U.el('ad-limpar')) {
       U.el('ad-limpar').addEventListener('click', function () {
         ['ad-f-busca', 'ad-f-user', 'ad-f-ent', 'ad-f-de', 'ad-f-ate'].forEach(function (id) { U.setVal(id, ''); });
+        render();
+      });
+      if (U.el('ad-excluidos')) U.el('ad-excluidos').addEventListener('click', function () {
+        ['ad-f-user', 'ad-f-ent', 'ad-f-de', 'ad-f-ate'].forEach(function (id) { U.setVal(id, ''); });
+        U.setVal('ad-f-busca', 'EXCLUIU o título');
         render();
       });
       U.el('ad-exportar').addEventListener('click', function () {

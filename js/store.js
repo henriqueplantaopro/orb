@@ -17030,7 +17030,11 @@ ERP.store = (function () {
   function podeExcluirTitulo(tituloId) {
     const t = st.titulos.find(function (x) { return x.id === tituloId; });
     if (!t) return { erro: 'Título não encontrado.' };
-    if (!(pode('cancelar') || pode('admin'))) return { erro: 'Só quem cancela lançamento (diretoria, sócio, administração) exclui título.' };
+    if (!(pode('excluir_titulo') || pode('cancelar') || pode('admin'))) {
+      return { erro: 'Seu perfil não exclui título. A ação "Excluir título lançado" se dá em Administração › Perfis.' };
+    }
+    if (!podeMover('financeiro')) return { erro: 'Seu perfil não altera o financeiro.' };
+    if (restritoFinanceiro() && t.criado_por_id !== (usuario() || {}).id) return { erro: 'Você só exclui o que lançou.' };
     const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id; });
     const comPg = ps.find(function (p) { return st.pagamentos.some(function (pg) { return pg.parcela_id === p.id; }); });
     if (comPg) return { erro: 'A parcela ' + comPg.num + '/' + comPg.total + ' tem pagamento registrado (mesmo estornado). ' +
@@ -17050,17 +17054,32 @@ ERP.store = (function () {
     const c = podeExcluirTitulo(tituloId);
     if (c.erro) return c;
     motivo = String(motivo || '').trim();
-    if (motivo.length < 5) return { erro: 'Informe o motivo da exclusão.' };
+    if (motivo.length < 10) return { erro: 'Escreva a justificativa da exclusão (pelo menos 10 letras) — ela fica na trilha.' };
     const t = c.titulo;
     const valor = c.parcelas.reduce(function (a, p) { return a + (p.valor || 0); }, 0);
+    /* RASTRO: o que era o título fica escrito na trilha, por extenso,
+       para dar para reconstituir depois — fornecedor, NF, parcelas,
+       retenções e anexos. */
+    const cr = D.credor(t.credor) || {};
+    const p0 = c.parcelas[0] || {};
+    const rets = (st.retencoesRegistradas || []).filter(function (r) { return r.titulo_id === t.id && !r.cancelada; });
+    const anexos = [].concat(p0.arquivo && p0.arquivo.nome ? ['NF: ' + p0.arquivo.nome] : [],
+      (t.documentos || []).map(function (d) { return (d.tipo || 'doc') + ': ' + (d.nome || ''); }));
+    const retrato = 'Título ' + (t.doc || 'sem nº') + ' · ' + (cr.nome || '') + (cr.documento ? ' (' + cr.documento + ')' : '') +
+      ' · ' + (t.descricao || '') + ' · emissão ' + U.fData(t.emissao) + ' · natureza ' + (p0.conta || '') +
+      (t.valor_bruto ? ' · NF ' + U.brl(t.valor_bruto) : '') + (p0.chave ? ' · chave ' + p0.chave : '') +
+      ' · parcelas: ' + c.parcelas.map(function (p) { return p.num + '/' + p.total + ' ' + U.fData(p.venc) + ' ' + U.brl(p.valor) + ' (' + p.status + ')'; }).join('; ') +
+      (rets.length ? ' · retenções: ' + rets.map(function (r) { return r.tributo + ' ' + U.brl(r.valor); }).join(', ') : '') +
+      (anexos.length ? ' · anexos: ' + anexos.join(', ') : '') +
+      ' · lançado por ' + (t.criado_por || '?') + ' em ' + U.fData(String(t.criado_em || '').slice(0, 10));
     /* No lugar (splice): quem guarda referência à lista continua vendo a mesma. */
     for (let i = st.parcelas.length - 1; i >= 0; i--) if (st.parcelas[i].titulo_id === t.id) st.parcelas.splice(i, 1);
     for (let i = (st.retencoesRegistradas || []).length - 1; i >= 0; i--) {
       if (st.retencoesRegistradas[i].titulo_id === t.id) st.retencoesRegistradas.splice(i, 1);
     }
     for (let i = st.titulos.length - 1; i >= 0; i--) if (st.titulos[i].id === t.id) st.titulos.splice(i, 1);
-    logar('conta_pagar', t.id, 'EXCLUIU o título', (t.doc || '') + ' · ' + ((D.credor(t.credor) || {}).nome || '') + ' · ' +
-      t.descricao + ' · ' + c.parcelas.length + ' parcela(s), ' + U.brl(valor) + ' · motivo: ' + motivo);
+    logar('conta_pagar', t.id, 'EXCLUIU o título', 'Justificativa: ' + motivo + ' — ' + c.parcelas.length + ' parcela(s), ' +
+      U.brl(valor) + ' — ' + retrato);
     return { ok: true, n: c.parcelas.length };
   }
 
