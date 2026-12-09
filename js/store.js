@@ -17917,7 +17917,13 @@ ERP.store = (function () {
     if (!d.vigencia_ini || !d.vigencia_fim) return { erro: 'Informe a vigência.', campo: d.vigencia_ini ? 'ct-fim' : 'ct-ini' };
     if (d.vigencia_fim < d.vigencia_ini) return { erro: 'A vigência termina antes de começar.' };
     const itens = (d.itens || []).filter(function (i) { return i.centro; });
-    if (!itens.length) return { erro: 'Inclua ao menos uma linha de projeto.' };
+    if (!itens.length) return { erro: parte === 'cliente' ? 'Escolha o projeto deste contrato.' : 'Inclua ao menos uma linha de centro de custo.' };
+    /* v280: contrato com CLIENTE é de projeto — centro administrativo
+       (Geral, Matriz, Filial) não fatura. */
+    if (parte === 'cliente') {
+      const naoProj = itens.find(function (i) { const c0 = D.centro(i.centro); return !c0 || c0.tipo !== 'projeto'; });
+      if (naoProj) return { erro: 'No contrato com cliente, cada linha é um PROJETO — "' + ((D.centro(naoProj.centro) || {}).curto || naoProj.centro) + '" não é projeto.' };
+    }
 
     /* CRONOGRAMA DE PAGAMENTOS VARIÁVEIS.
 
@@ -20310,6 +20316,12 @@ ERP.store = (function () {
     if (!pode('faturar') && !pode('lancar') && !podeMover('produtividade')) {
       return { erro: 'Seu perfil não confirma valor de faturamento.' };
     }
+    if (!projetoVisivelFaturamento(d.centro)) return { erro: 'Este projeto não está entre os seus.' };
+    /* v280: quem só lança não mexe no valor depois de liberado */
+    if (pode('lancar_faturamento') && !pode('autorizar_faturamento') && !pode('admin')) {
+      const pvl = previsaoDe(d.centro, d.competencia);
+      if (pvl && pvl.autorizado_em) return { erro: 'Faturamento já liberado pela diretoria — peça a ela para desfazer antes de corrigir.' };
+    }
     const c = D.centro(d.centro);
     if (!c) return { erro: 'Projeto não encontrado.' };
     if (!d.competencia) return { erro: 'Informe a competência.' };
@@ -21280,8 +21292,14 @@ ERP.store = (function () {
   }
 
   function definirDiscriminacao(centro, competencia, texto) {
-    if (!pode('autorizar_faturamento') && !pode('admin')) {
+    if (!pode('autorizar_faturamento') && !pode('admin') && !pode('lancar_faturamento')) {
       return { erro: 'Só quem responde pelo faturamento escreve o que vai na nota.' };
+    }
+    if (!projetoVisivelFaturamento(centro)) return { erro: 'Este projeto não está entre os seus.' };
+    /* quem só lança não reescreve o texto depois de liberado */
+    if (!pode('autorizar_faturamento') && !pode('admin')) {
+      const pvx = previsaoAncora(centro, competencia);
+      if (pvx && pvx.autorizado_em) return { erro: 'Faturamento já liberado — o texto agora é com quem autorizou.' };
     }
     const r = garantirPrevisaoAncora(centro, competencia);
     if (r.erro) return r;
@@ -21604,6 +21622,7 @@ ERP.store = (function () {
     if (!podeMover('faturamento')) {
       return { erro: 'Seu perfil vê o faturamento, mas não movimenta — anexar documento é movimentar.' };
     }
+    if (!projetoVisivelFaturamento(centro)) return { erro: 'Este projeto não está entre os seus.' };
     anexo = anexo || {};
     if (!anexo.nome) return { erro: 'Escolha o arquivo.' };
     if (!anexo.path) {

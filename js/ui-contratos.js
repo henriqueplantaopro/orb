@@ -10,6 +10,10 @@ ERP.contratos = (function () {
   const U = ERP.util, D = ERP.dados, S = ERP.store;
   let filtro = 'vigentes';
   let parte = 'cliente';   // aba: contratos com clientes ou com fornecedores
+  /* v280: o lado do contrato aberto no formulário. No de FORNECEDOR a
+     linha pergunta o centro de custo (projeto ou despesa da empresa);
+     no de CLIENTE pergunta o PROJETO, só entre os projetos. */
+  let itensFornecedor = false;
   let abertos = new Set();
 
   function montar() {
@@ -260,6 +264,29 @@ ERP.contratos = (function () {
     });
   }
 
+  /* v280: sobe vários arquivos de uma vez para o contrato (usado no
+     próprio formulário). Mesmo balde e mesmo caminho do "+ anexar". */
+  async function subirDocumentos(id, arquivos, tipo) {
+    const cli = (ERP.auth && ERP.auth.cliente && ERP.auth.cliente()) || null;
+    const res = { ok: 0, falhas: [] };
+    if (!cli) { res.falhas.push('sem conexão com o servidor — anexe depois pelo "+ anexar"'); return res; }
+    for (let i = 0; i < arquivos.length; i++) {
+      const file = arquivos[i];
+      const limpo = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
+      const caminho = id + '/' + Date.now() + '-' + Math.random().toString(36).slice(2, 6) + '-' + limpo;
+      try {
+        const sub = await cli.storage.from('contratos').upload(caminho, file, { contentType: file.type || 'application/octet-stream' });
+        if (sub.error) { res.falhas.push(file.name + ' (' + sub.error.message + ')'); continue; }
+      } catch (e) { res.falhas.push(file.name + ' (' + (e.message || e) + ')'); continue; }
+      const r = S.anexarAoContrato(id, { id: S.proximoId('ax'), tipo: tipo || 'outro', nome: file.name, path: caminho,
+        tamanho: file.size, em: new Date().toISOString(), por: (S.usuario() || {}).nome || '' });
+      if (r.erro) { res.falhas.push(file.name + ' (' + r.erro + ')'); continue; }
+      res.ok++;
+    }
+    if (res.ok && ERP.persistencia && ERP.persistencia.sincronizar) { try { await ERP.persistencia.sincronizar(); } catch (_e) { /* tenta depois */ } }
+    return res;
+  }
+
   async function enviarAnexo(id) {
     const campo = U.el('an-arq');
     const file = campo && campo.files && campo.files[0];
@@ -476,6 +503,7 @@ ERP.contratos = (function () {
       : (id ? (S.contrato(id) || {}).parte === 'fornecedor' : parte === 'fornecedor');
     const base = S.contrato(id);
     const c = rascunho ? Object.assign({}, base || {}, rascunho) : base;
+    itensFornecedor = fornec;
     itens = (c && c.itens && c.itens.length)
       ? c.itens.map(function (i) { return { centro: i.centro, valor: i.valor }; })
       : [{ centro: '', valor: 0 }];
@@ -623,7 +651,8 @@ ERP.contratos = (function () {
             U.esc(c ? (c.garantia || '') : '') + '"></div>' +
           '<div><label>Contato do cliente para cobrança</label><input id="ct-contato" placeholder="nome / e-mail / telefone" value="' +
             U.esc(c ? (c.contato_cobranca || '') : '') + '"></div></div>' +
-        '<h2 style="font-size:12px;margin:14px 0 6px">Linhas de projeto e valor mensal' +
+        '<h2 style="font-size:12px;margin:14px 0 6px">' +
+          (fornec ? 'Centro de custo e valor mensal' : 'Projeto deste contrato e valor mensal') +
           (S.podeCadastrarClienteProjeto()
             ? '<button class="btn-ghost" id="ct-novo-pj" type="button" style="float:right;padding:0">' +
               '+ cadastrar projeto</button>' : '') + '</h2>' +
@@ -640,6 +669,17 @@ ERP.contratos = (function () {
               '<span class="sub">Sem marcar, o sistema prevê uma parcela por mês dentro da vigência, ' +
               'no dia de vencimento combinado, pelo valor mensal das linhas de projeto.</span></span></label>' +
             '<div id="ct-cron"></div>'
+          : '') +
+        /* v280: os documentos sobem no próprio cadastro (antes só
+           dava depois de salvo, pelo "+ anexar" da lista). */
+        (S.podeMover('contratos')
+          ? '<h2 style="font-size:12px;margin:14px 0 6px">Documentos</h2>' +
+            '<div class="row2"><div><label for="ct-doc-tipo">O que são</label><select id="ct-doc-tipo">' +
+              TIPOS_ANEXO.map(function (x) { return '<option value="' + x[0] + '">' + U.esc(x[1]) + '</option>'; }).join('') +
+              '</select></div>' +
+            '<div><label for="ct-doc-arq">Arquivos</label><input type="file" id="ct-doc-arq" multiple></div></div>' +
+            '<div class="ajuda">Sobem ao salvar o contrato. ' + ((c && (c.anexos || []).length)
+              ? 'Este contrato já tem ' + c.anexos.length + ' arquivo(s) — ficam como estão.' : 'Contrato assinado, proposta, aditivo, edital…') + '</div>'
           : '') +
         '<label>Observação</label><textarea id="ct-obs">' + U.esc(c ? (c.observacao || '') : '') + '</textarea>' +
         (c ? '<label style="display:flex;gap:7px;align-items:center;margin-top:10px;font-weight:400">' +
@@ -677,7 +717,17 @@ ERP.contratos = (function () {
           encerrado: U.el('ct-enc') ? U.el('ct-enc').checked : false
         });
         if (ERP.app.erroDoRetorno(r)) return;
+        /* v280: os arquivos escolhidos sobem agora, já com o contrato gravado */
+        const docsEscolhidos = U.el('ct-doc-arq') && U.el('ct-doc-arq').files ? Array.prototype.slice.call(U.el('ct-doc-arq').files) : [];
+        const tipoDocs = U.val('ct-doc-tipo') || 'contrato';
         ERP.app.fecharModal();
+        if (docsEscolhidos.length) {
+          subirDocumentos(r.contrato.id, docsEscolhidos, tipoDocs).then(function (res) {
+            render();
+            ERP.app.aviso(res.ok + ' documento(s) anexado(s) ao contrato ' + (r.contrato.numero || '') + '.' +
+              (res.falhas.length ? ' NÃO entraram: ' + res.falhas.join(' · ') : ''), res.falhas.length ? 'erro' : 'ok');
+          });
+        }
         /* Trocou de lado: o contrato sai da aba aberta e vai para a
            outra. Sem dizer isso, a tela parece ter perdido o
            contrato que acabou de ser salvo. */
@@ -763,19 +813,24 @@ ERP.contratos = (function () {
        A diferença entre eles não é o rateio — todos rateiam para
        os projetos —, é saber quanto cada casa custa. */
     const ADMIN = ['geral', 'matriz', 'filial'];
-    const admins = D.centros.filter(function (c) {
+    /* v280: contrato com CLIENTE é sempre de um projeto — despesa da
+       empresa não fatura. Quem só vê alguns projetos no faturamento
+       escolhe entre eles. */
+    const admins = !itensFornecedor ? [] : D.centros.filter(function (c) {
       return ADMIN.indexOf(c.tipo) > -1 && (c.ativo !== false || usados[c.id]);
     });
     if (admins.length) porUni['Sem projeto · despesa da empresa'] = admins;
+    const meus = S.projetosDoPerfil ? S.projetosDoPerfil() : null;
 
     D.centros.filter(function (c) {
-      return c.tipo === 'projeto' && (c.ativo || usados[c.id]);
+      return c.tipo === 'projeto' && (c.ativo || usados[c.id]) &&
+        (itensFornecedor || !meus || meus.indexOf(c.id) > -1 || usados[c.id]);
     }).forEach(function (c) {
       (porUni[c.unidade || '—'] = porUni[c.unidade || '—'] || []).push(c);
     });
     box.innerHTML = itens.map(function (i, ix) {
       return '<div class="rateio-lin">' +
-        '<select data-i="' + ix + '" data-c="centro"><option value="">Escolher projeto…</option>' +
+        '<select data-i="' + ix + '" data-c="centro"><option value="">' + (itensFornecedor ? 'Escolher centro de custo…' : 'Escolher projeto…') + '</option>' +
           /* O grupo administrativo vem PRIMEIRO: quem cadastra um
              contrato de banco procura por ele, e rolar a lista
              inteira de hospitais para achar "Geral" no fim é o
@@ -788,7 +843,7 @@ ERP.contratos = (function () {
           }).map(function (u) {
             return '<optgroup label="' + U.esc(u) + '">' + porUni[u].map(function (c) {
               return '<option value="' + c.id + '"' + (c.id === i.centro ? ' selected' : '') + '>' +
-                U.esc(c.curto) + (c.ativo ? '' : ' (inativo)') + '</option>';
+                U.esc(c.curto) + (c.codigo ? ' · ' + U.esc(c.codigo) : '') + (c.ativo ? '' : ' (inativo)') + '</option>';
             }).join('') + '</optgroup>';
           }).join('') + '</select>' +
         '<input class="num" data-i="' + ix + '" data-c="valor" inputmode="decimal" value="' + U.num(i.valor) + '">' +
@@ -804,6 +859,12 @@ ERP.contratos = (function () {
         renderItens();
       });
     });
+    /* v280: projeto / centro de custo com busca por texto */
+    if (U.selectComBusca) {
+      box.querySelectorAll('select[data-c="centro"]').forEach(function (sel) {
+        U.selectComBusca(sel, { placeholder: itensFornecedor ? 'Digite o centro de custo ou o projeto…' : 'Digite o nome do projeto…', flutuante: true });
+      });
+    }
     box.querySelectorAll('[data-rem]').forEach(function (b) {
       b.addEventListener('click', function () {
         itens.splice(+this.dataset.rem, 1);
