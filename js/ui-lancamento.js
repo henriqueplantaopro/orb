@@ -7,6 +7,10 @@ window.ERP = window.ERP || {};
 ERP.lancamento = (function () {
   const U = ERP.util, D = ERP.dados, S = ERP.store;
   let linhas = [];          // parcelas geradas
+  /* v275: a grade veio de fora (duplicatas da NF, edição à mão, título
+     sendo editado) — salvar NÃO pode refazê-la por divisão igual. */
+  let gradeManual = false;
+  let editandoTitulo = null;     // v275: id do título em edição completa
   let rateio = [];          // [{ centro, pct }]
   let nfAtual = null;
   /* O ARQUIVO da nota escolhida. Até a v178 o lançamento guardava só
@@ -220,6 +224,7 @@ ERP.lancamento = (function () {
   }
 
   function limpar(tudo) {
+    editandoTitulo = null; mostrarModoEdicao();
     ['l-desc', 'l-credor', 'l-doc', 'l-valor', 'l-obs'].forEach(function (id) { U.setVal(id, ''); });
     if (U.el('l-sem-nf')) U.el('l-sem-nf').checked = false;
     if (U.el('l-doc')) U.el('l-doc').disabled = false;   // v222: destrava junto
@@ -257,6 +262,8 @@ ERP.lancamento = (function () {
 
   /* ── abrir / fechar o painel ────────────────────────────*/
   function abrir(sim) {
+    /* fechar o formulário encerra a edição: o próximo "Novo lançamento" nasce limpo */
+    if (!sim && editandoTitulo) { editandoTitulo = null; mostrarModoEdicao(); }
     U.el('card-lancamento').style.display = sim ? '' : 'none';
     U.el('btn-abrir-lanc').style.display = sim ? 'none' : '';
     // a dica ao lado do botão saiu da tela (poluía sem informar)
@@ -379,6 +386,7 @@ ERP.lancamento = (function () {
   }
 
   function regerar() {
+    gradeManual = false;
     const bruto = U.parseValor(U.val('l-valor'));
     const retido = somaRetencoesDigitadas();
     const valorTotal = Math.max(0, Math.round((bruto - retido) * 100) / 100);
@@ -425,6 +433,7 @@ ERP.lancamento = (function () {
         } else {
           linhas[i].valor = U.parseValor(this.value);
         }
+        gradeManual = true;
         atualizarSoma();
       };
       inp.addEventListener('input', guarda);
@@ -518,7 +527,7 @@ ERP.lancamento = (function () {
         return { num: i + 1, venc: d.venc, valor: d.valor,
                  comp: U.el('l-compsegue').checked ? U.compDe(d.venc) : U.val('l-comp') };
       });
-      render();
+      render(); gradeManual = true;
     } else {
       regerar();
     }
@@ -589,7 +598,7 @@ ERP.lancamento = (function () {
           comp: U.el('l-compsegue').checked ? U.compDe(d.venc) : U.val('l-comp')
         };
       });
-      render();
+      render(); gradeManual = true;
     } else {
       U.setVal('l-qtd', 1);
       if (nf.emissao) U.setVal('l-venc1', nf.emissao);
@@ -752,8 +761,12 @@ ERP.lancamento = (function () {
        SEM tirar o foco (preenchimento automático do navegador,
        gerenciador de senhas, automação) deixava as parcelas com o
        número anterior, e o lançamento nascia com ele.
-       Refazer aqui custa uma linha e fecha a porta inteira. */
-    regerar();
+       Refazer aqui custa uma linha e fecha a porta inteira.
+       v275: MAS NÃO quando a grade veio das duplicatas da NF ou foi
+       ajustada à mão — refazer jogava fora os vencimentos e valores
+       da nota e dividia tudo em partes iguais, mês a mês. Nesse caso
+       quem confere a soma é o store (parcelas + retenções = bruto). */
+    if (!gradeManual) regerar();
     /* E texto que não é número não pode virar zero em silêncio: em
        campo de dinheiro, "quanto vale" e "consegui ler" são
        perguntas diferentes. */
@@ -845,6 +858,18 @@ ERP.lancamento = (function () {
         return Object.assign({ tipo: d.tipo }, d.anexo); }),
       obs: U.val('l-obs')
     };
+    /* v275: edição completa — o mesmo título recebe tudo de novo
+       (valor, NF, parcelas, retenções, anexos), com as mesmas
+       validações do lançamento. */
+    if (editandoTitulo) {
+      const re = S.reeditarTitulo(editandoTitulo, Object.assign({}, dadosTitulo, { confirmar_duplicado: true }), linhas);
+      if (ERP.app.erroDoRetorno(re)) return;
+      ERP.app.aviso('Lançamento alterado: ' + re.n + (re.n > 1 ? ' parcelas' : ' parcela') +
+        (re.canceladas ? ' · ' + re.canceladas + ' parcela(s) que sobraram foram canceladas' : '') + '.', 'ok');
+      limpar(true); abrir(false);
+      ERP.contas.render(); ERP.app.atualizarContadores();
+      return;
+    }
     const r = S.criarTitulo(dadosTitulo, linhas);
 
     /* Documento repetido no mesmo fornecedor: mostra o que já existe e
@@ -890,7 +915,81 @@ ERP.lancamento = (function () {
     U.el('l-desc').focus();
   }
 
-  return { montar: montar, nomeCredor: nomeCredor, abrir: abrir, atualizarCredores: atualizarCredores,
+  /* ── v275: EDIÇÃO COMPLETA DO LANÇAMENTO ──────────────────
+     Abre o formulário de lançamento preenchido com o título inteiro.
+     Dá para trocar valor da NF, número, fornecedor, natureza, rateio,
+     retenções, parcelas (quantidade, datas, valores) e os anexos:
+     subir outro XML/PDF da NF troca a nota; os outros documentos
+     (boleto etc.) podem sair ou entrar. */
+  function mostrarModoEdicao() {
+    const box = U.el('l-modo-edicao');
+    if (!box) return;
+    const bt = U.el('btn-lancar');
+    if (bt) bt.textContent = editandoTitulo ? 'Salvar alterações do lançamento' : 'Lançar conta a pagar';
+    if (!editandoTitulo) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = '';
+    box.innerHTML = '<b>Editando o lançamento inteiro</b> — ao salvar, o título é alterado no lugar (não nasce outro). ' +
+      '<button type="button" class="btn-sm" id="l-edicao-cancelar">Desistir da edição</button>';
+    U.el('l-edicao-cancelar').addEventListener('click', function () { limpar(true); abrir(false); });
+  }
+  function editarTitulo(tituloId) {
+    const pode = S.podeReeditarTitulo(tituloId);
+    if (ERP.app.erroDoRetorno(pode)) return;
+    const t = pode.titulo, ps = pode.parcelas;
+    const p0 = ps[0];
+    abrir(true);
+    limpar(false);
+    editandoTitulo = tituloId;
+    U.setVal('l-desc', t.descricao || p0.descricao || '');
+    U.setVal('l-credor', nomeCredor(t.credor));
+    U.setVal('l-doc', t.doc || '');
+    if (U.el('l-sem-nf')) U.el('l-sem-nf').checked = !!p0.sem_nf && !t.doc;
+    U.setVal('l-tipo', t.tipo_titulo || 'nf');
+    U.setVal('l-conta', p0.conta || '');
+    U.setVal('l-origem', t.origem || 'manual');
+    U.setVal('l-emissao', t.emissao || p0.emissao || U.hoje());
+    if (U.el('l-empresa') && t.empresa_tomadora) U.setVal('l-empresa', t.empresa_tomadora);
+    U.setVal('l-obs', p0.obs || t.obs || '');
+    const rets = pode.retencoes;
+    const retido = rets.reduce(function (a, r) { return a + r.valor; }, 0);
+    U.el('l-reten-tem').checked = rets.length > 0;
+    U.el('l-reten-campos').style.display = rets.length ? '' : 'none';
+    ['ISS', 'IRRF', 'PIS', 'COFINS', 'CSLL', 'INSS'].forEach(function (x) {
+      const v = rets.filter(function (r) { return r.tributo === x; }).reduce(function (a, r) { return a + r.valor; }, 0);
+      U.setVal('l-reten-' + x, U.num(v));
+    });
+    const somaPs = ps.reduce(function (a, p) { return a + p.valor; }, 0);
+    U.setVal('l-valor', U.num(t.valor_bruto || Math.round((somaPs + retido) * 100) / 100));
+    rateio = (p0.rateio && p0.rateio.length ? p0.rateio : [{ centro: p0.centro, pct: 100 }])
+      .map(function (r) { return { centro: r.centro, pct: r.pct }; });
+    renderRateio();
+    U.setVal('l-qtd', ps.length);
+    U.setVal('l-venc1', p0.venc);
+    U.setVal('l-comp', p0.comp);
+    U.setVal('l-period', ps.length > 1 ? 'livre' : 'unica');
+    U.el('l-compsegue').checked = ps.length > 1 && ps.some(function (p) { return p.comp !== p0.comp; });
+    U.el('l-comp').disabled = U.el('l-compsegue').checked;
+    if (p0.codigo_barras) { U.setVal('l-barras', p0.linha_digitavel || p0.codigo_barras); barrasLido = { codigoBarras: p0.codigo_barras, linhaDigitavel: p0.linha_digitavel || '' }; }
+    mostrarBarras();
+    /* a NF que já está no título continua valendo até alguém subir outra */
+    nfAtual = (p0.chave || p0.arquivo) ? { chave: p0.chave || null, serie: p0.serie || null, itens: p0.nf_itens || null,
+      arquivo: p0.arquivo || null, municipio_iss: '' } : null;
+    anexoGuardado = p0.arquivo && typeof p0.arquivo === 'object' ? p0.arquivo : null;
+    U.el('l-nf-info').innerHTML = nfAtual ? '<div class="nf-lida">NF atual do título' + (p0.chave ? ' · chave ' + U.esc(p0.chave) : '') +
+      (anexoGuardado ? ' · arquivo ' + U.esc(anexoGuardado.nome || '') : '') +
+      '<div class="ajuda">Para trocar a nota, suba o XML ou o PDF novo no campo da NF.</div></div>' : '';
+    docsExtras = (t.documentos || []).map(function (d) { return { tipo: d.tipo || 'outro', anexo: d, file: { name: d.nome || 'documento' } }; });
+    desenharDocsExtras();
+    linhas = ps.map(function (p, i) { return { num: i + 1, venc: p.venc, comp: p.comp, valor: p.valor }; });
+    render();
+    gradeManual = true;
+    /* os campos com busca mostram o texto do valor escolhido */
+    document.querySelectorAll('#card-lancamento select').forEach(function (sel) { if (sel._buscaAtualizar) sel._buscaAtualizar(); });
+    mostrarModoEdicao();
+    U.el('card-lancamento').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  return { montar: montar, nomeCredor: nomeCredor, abrir: abrir, atualizarCredores: atualizarCredores, editarTitulo: editarTitulo,
            lerXML: lerXML, aplicarNF: aplicarNF, aplicarPDF: aplicarPDF, opcoesCentro: opcoesCentro,
            abrirCadastroRapido: abrirCadastroRapido };
 })();

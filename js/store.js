@@ -1104,7 +1104,7 @@ ERP.store = (function () {
        natureza+centro+competência apagava o anterior, inclusive um do
        outro (foi o caso da folha: cada funcionário no mesmo centro
        "substituía" o anterior, sobrando só o último). */
-    if (dados.origem !== 'previsao') {
+    if (dados.origem !== 'previsao' && !dados._reedicao) {
       novas.forEach(function (nova) {
         st.parcelas.filter(function (x) {
           return x.status === 'previsto' && x.previsao_id && x.conta === nova.conta && x.comp === nova.comp &&
@@ -1130,7 +1130,7 @@ ERP.store = (function () {
        previsão do pedido e a nota real). Baixa quando o credor é o
        mesmo e o pedido ainda está aberto; com valor diferente, encolhe
        ou fecha e registra a diferença. */
-    if (dados.pedido_id && dados.tipo_titulo !== 'previsao') {
+    if (dados.pedido_id && dados.tipo_titulo !== 'previsao' && !dados._reedicao) {
       /* A baixa é do pedido VINCULADO, não de qualquer previsão do
          mesmo fornecedor: uma nota de serviço de R$ 500 chegou a
          abater a previsão de uma compra de material. O vínculo é
@@ -16936,6 +16936,92 @@ ERP.store = (function () {
       linhas: periodo.slice().sort(function (x, y) { return x.data.localeCompare(y.data); }) };
   }
 
+  /* v275: EDIÇÃO COMPLETA DO LANÇAMENTO. Editar parcela por parcela
+     não deixa mudar o valor da NF (a soma tem de bater com o bruto
+     gravado), nem a quantidade de parcelas, nem trocar a nota. Aqui o
+     título inteiro passa de novo pelas validações do lançamento e é
+     regravado NO LUGAR: mesmo id de título, mesmos ids de parcela
+     enquanto houver (a mais nasce, a menos é cancelada), retenções
+     refeitas. Só sem pagamento e fora de guia/conciliação. */
+  const ORIGEM_DE_MODULO = ['folha', 'decimo', 'rescisao', 'ferias', 'produtividade', 'procedimentos', 'dp',
+    'guia_retencao', 'retencao', 'contrato'];
+  function podeReeditarTitulo(tituloId) {
+    const t = st.titulos.find(function (x) { return x.id === tituloId; });
+    if (!t) return { erro: 'Título não encontrado.' };
+    if (!pode('lancar')) return { erro: 'Seu perfil não edita lançamento.' };
+    if (ORIGEM_DE_MODULO.indexOf(t.origem) > -1) {
+      return { erro: 'Este título foi gerado pelo módulo de ' + t.origem + ' — corrija lá (cancelar e refazer o fechamento).' };
+    }
+    if (restritoFinanceiro() && t.criado_por_id !== (usuario() || {}).id) return { erro: 'Você só edita o que lançou.' };
+    const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id && ['cancelado', 'substituido'].indexOf(p.status) < 0; })
+      .sort(function (a, b) { return (a.num || 0) - (b.num || 0); });
+    if (!ps.length) return { erro: 'O título não tem parcela viva.' };
+    if (ps.some(function (p) { return tituloSigiloso(p); }) && !pode('ver_dados_pessoais')) {
+      return { erro: 'Título de pessoal — só quem tem acesso a dados pessoais edita.' };
+    }
+    const paga = ps.find(function (p) { return pagamentosDe(p.id).length || p.status === 'pago' || (p.valor_pago || 0) > 0.004; });
+    if (paga) return { erro: 'A parcela ' + paga.num + '/' + paga.total + ' já tem pagamento. Estorne antes de editar o lançamento inteiro ' +
+      '(ou edite só as parcelas em aberto).' };
+    const emCurso = ps.find(function (p) { return emCursoDe(p.id).length; });
+    if (emCurso) return { erro: 'Há pagamento em andamento (parcela ' + emCurso.num + '). Desfaça a solicitação antes.' };
+    const rets = (st.retencoesRegistradas || []).filter(function (r) { return r.titulo_id === t.id && !r.cancelada; });
+    if (rets.some(function (r) { return r.guia_id; })) return { erro: 'A retenção desta NF já entrou numa guia. Desfaça a guia antes.' };
+    if ((st.linhas || []).some(function (l) { return ps.some(function (p) {
+      return l.alvo_id === p.id || (l.alvo_ids || []).indexOf(p.id) > -1; }); })) {
+      return { erro: 'Uma linha do extrato está vinculada a este título. Desfaça a conciliação antes.' };
+    }
+    const trava = st.parametros.travar_competencia_ate;
+    if (trava && ps.some(function (p) { return p.comp <= trava; })) return { erro: 'Há parcela em competência fechada (até ' + U.fComp(trava) + ').' };
+    return { ok: true, titulo: t, parcelas: ps, retencoes: rets };
+  }
+  function reeditarTitulo(tituloId, dados, linhas) {
+    const c = podeReeditarTitulo(tituloId);
+    if (c.erro) return c;
+    const t = c.titulo, antigas = c.parcelas;
+    /* As travas de duplicidade não podem acusar o próprio título:
+       a chave da NF sai das parcelas antigas durante a conferência. */
+    const chaves = antigas.map(function (p) { const k = p.chave; p.chave = null; return k; });
+    const r = criarTitulo(Object.assign({}, dados, { id: t.id, _reedicao: true,
+      origem: dados.origem || t.origem, pedido_id: dados.pedido_id || t.pedido_id }), linhas);
+    if (!r.ok) { antigas.forEach(function (p, i) { p.chave = chaves[i]; }); return r; }
+    const novo = r.titulo;
+    const novas = st.parcelas.filter(function (p) { return p.titulo_id === novo.id; })
+      .sort(function (a, b) { return (a.num || 0) - (b.num || 0); });
+    /* título: os dados novos no registro antigo */
+    const fica = { id: t.id, criado_por: t.criado_por, criado_por_id: t.criado_por_id, criado_em: t.criado_em };
+    Object.keys(novo).forEach(function (k) { if (!(k in fica)) t[k] = novo[k]; });
+    t.editado_por = (usuario() || {}).nome || ''; t.editado_em = new Date().toISOString();
+    for (let i = st.titulos.length - 1; i >= 0; i--) if (st.titulos[i] === novo) st.titulos.splice(i, 1);
+    /* parcelas: reaproveita os ids das antigas */
+    novas.forEach(function (n, i) {
+      n.titulo_id = t.id;
+      const velha = antigas[i];
+      if (velha) {
+        n.id = velha.id;
+        n.criado_por = velha.criado_por; n.criado_por_id = velha.criado_por_id; n.criado_em = velha.criado_em;
+        if (velha.status === 'previsto') n.status = 'previsto';
+        const k = st.parcelas.indexOf(velha);
+        if (k > -1) st.parcelas.splice(k, 1);
+      }
+    });
+    let canceladas = 0;
+    antigas.slice(novas.length).forEach(function (velha) {
+      velha.chave = null;
+      velha.status = 'cancelado';
+      velha.motivo_cancelamento = 'Parcela removida na edição do lançamento';
+      velha.cancelado_por = (usuario() || {}).nome || ''; velha.cancelado_em = new Date();
+      canceladas++;
+    });
+    /* retenções: as antigas saem, as novas passam a ser deste título */
+    c.retencoes.forEach(function (rr) { rr.cancelada = true; rr.motivo = 'refeita na edição do lançamento'; });
+    (st.retencoesRegistradas || []).forEach(function (rr) { if (rr.titulo_id === novo.id) rr.titulo_id = t.id; });
+    recalcularTotalTitulo(t.id);
+    logar('conta_pagar', t.id, 'editou o lançamento inteiro', (t.doc || '') + ' · ' + novas.length + ' parcela(s), ' +
+      U.brl(novas.reduce(function (a, p) { return a + p.valor; }, 0)) + (t.valor_bruto ? ' · NF ' + U.brl(t.valor_bruto) : '') +
+      (canceladas ? ' · ' + canceladas + ' parcela(s) que sobraram canceladas' : ''));
+    return { ok: true, n: novas.length, canceladas: canceladas, titulo: t };
+  }
+
   /* v274: EXCLUIR TÍTULO — some do sistema (título, parcelas e
      retenções), para o lançamento feito em duplicidade ou por engano.
      Cancelar deixa o registro como cancelado; excluir apaga. Só sem
@@ -25905,7 +25991,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,

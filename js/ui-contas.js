@@ -1442,9 +1442,17 @@ ERP.contas = (function () {
     const forma = S.formaDoCredor(p.credor);
     const ehBoleto = forma && (forma.codigo === 'boleto' || forma.codigo === 'guia');
 
+    /* v275: o lançamento inteiro (valor da NF, quantidade de parcelas,
+       troca de NF/boleto) abre no formulário de lançamento. */
+    const inteiro = p.titulo_id ? S.podeReeditarTitulo(p.titulo_id) : { erro: '' };
     ERP.app.modal({
       titulo: 'Editar lançamento' + (p.total > 1 ? ' · parcela ' + p.num + '/' + p.total : ''),
       corpo:
+        (inteiro.ok
+          ? '<div class="aviso" style="margin:0 0 10px">Aqui você ajusta esta parcela. Para mudar o <b>valor da NF</b>, ' +
+            'as parcelas ou trocar a NF e o boleto: <button type="button" class="btn-sm btn-aprovar" id="ed-inteiro" data-tit="' +
+            U.esc(p.titulo_id) + '">Editar o lançamento inteiro</button></div>'
+          : (inteiro.erro ? '<div class="ajuda" style="margin:0 0 10px">Edição do lançamento inteiro indisponível: ' + U.esc(inteiro.erro) + '</div>' : '')) +
         (S.impedimentos(p).length
           ? '<div class="aviso" style="margin:0 0 10px">Falta para entrar na remessa: ' +
             U.esc(S.impedimentos(p).join(' · ')) +
@@ -2147,6 +2155,14 @@ ERP.contas = (function () {
     }
     return a;
   }
+
+  /* v275: botão "Editar o lançamento inteiro" (dentro do modal de edição) */
+  document.addEventListener('click', function (e) {
+    const b = e.target && e.target.closest && e.target.closest('#ed-inteiro');
+    if (!b) return;
+    ERP.app.fecharModal();
+    ERP.lancamento.editarTitulo(b.dataset.tit);
+  });
 
   function abrirExcluirTitulo(tituloId) {
     const c = S.podeExcluirTitulo(tituloId);
