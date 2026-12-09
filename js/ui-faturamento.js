@@ -1644,10 +1644,12 @@ ERP.faturamento = (function () {
        inclui o protocolo, e se a comparação fosse feita depois de
        gravar a autorização, o texto automático pareceria ter sido
        escrito à mão — e congelaria. */
+    /* v280: perfil que lança sem liberar */
+    const soLanca = S.pode('lancar_faturamento') && !S.pode('autorizar_faturamento');
     const discInicial = S.discriminacaoDaNota(par[0], par[1], grupo, '');
     const discPadrao = S.discriminacaoPadrao(par[0], par[1], grupo, '');
     ERP.app.modal({
-      titulo: 'Confirmar valor e autorizar · ' + U.esc(nomeGrupo || (l.projeto || {}).curto || ''),
+      titulo: (soLanca ? 'Lançar faturamento · ' : 'Confirmar valor e autorizar · ') + U.esc(nomeGrupo || (l.projeto || {}).curto || ''),
       fecharTxt: 'Cancelar',
       corpo:
         blocoClienteFaturado(clienteDaRef(par[0])) +
@@ -1738,11 +1740,17 @@ ERP.faturamento = (function () {
                 }).join('') + '</select></div>' +
             '</div>'
           : '') +
-        '<div class="ajuda" id="es-conf-aviso">A AF do órgão, o relatório de escala e a medição vão ' +
+        (soLanca
+          ? '<div class="ajuda" id="es-conf-aviso">Você lança o valor, o texto da nota e os documentos. ' +
+            '<b>A liberação para faturar é da diretoria de produtividade</b> — o faturamento fica como ' +
+            '"aguarda liberação" até ela autorizar.</div>'
+          : '<div class="ajuda" id="es-conf-aviso">A AF do órgão, o relatório de escala e a medição vão ' +
           'junto com a nota no envio ao cliente — guardados aqui, saem daqui. Dá para anexar mais ' +
           'depois, em <b>Ver / editar</b>. Ao autorizar, o faturamento já fica liberado para o RPS ' +
-          'em lote — não precisa de uma segunda pessoa.</div>',
-      acoes: [
+          'em lote — não precisa de uma segunda pessoa.</div>'),
+      acoes: soLanca
+        ? [{ txt: 'Lançar faturamento', cls: 'btn-aprovar', fn: function () { aplicar(false); } }]
+        : [
         { txt: 'Só confirmar o valor', cls: 'btn-sm', fn: function () { aplicar(false); } },
         { txt: 'Confirmar e autorizar', cls: 'btn-aprovar', fn: function () { aplicar(true); } }
       ],
@@ -3297,6 +3305,16 @@ ERP.faturamento = (function () {
       return rever + doc +
         ' <button class="btn-sm btn-aprovar" data-est-conf="' + ref + '">Confirmar valor e autorizar</button>' +
         semFat;
+    }
+    /* v280: quem LANÇA o faturamento sem liberar (perfil de lançamento):
+       informa o valor, o texto da nota e os documentos; a autorização,
+       que libera para faturar, fica com a diretoria de produtividade. */
+    if ((l.etapa === 'previsao' || l.etapa === 'confirmado') && S.pode('lancar_faturamento') && !S.pode('autorizar_faturamento') &&
+        (!S.projetoVisivelFaturamento || S.projetoVisivelFaturamento(String(ref).split('|')[0]))) {
+      return rever + doc +
+        ' <button class="btn-sm' + (l.etapa === 'previsao' ? ' btn-aprovar' : '') + '" data-est-conf="' + ref + '">' +
+          (l.etapa === 'previsao' ? 'Lançar faturamento' : 'Corrigir lançamento') + '</button>' +
+        (l.etapa === 'confirmado' ? ' <span class="badge b-aguardando" title="a diretoria de produtividade autoriza e libera">aguarda liberação da diretoria</span>' : '');
     }
     if (l.etapa === 'confirmado' && S.pode('autorizar_faturamento')) {
       return rever + doc +

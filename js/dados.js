@@ -121,6 +121,7 @@ ERP.dados = (function () {
        que ela mesma vai lançar. */
     { id: 'cadastrar_clientes', nome: 'Incluir e alterar clientes e projetos', grupo: 'Cadastros' },
     { id: 'autorizar_faturamento', nome: 'Registrar a autorização do órgão para faturar', grupo: 'Faturamento' },
+    { id: 'lancar_faturamento', nome: 'Lançar faturamento (valor, texto da nota e documentos) — sem liberar; quem libera é quem autoriza', grupo: 'Faturamento' },
     { id: 'liberar_faturamento', nome: 'Liberar o faturamento (permite emitir NF/fatura)', grupo: 'Faturamento' },
     { id: 'ver_doc_socio', nome: 'Ver documento com dado pessoal de sócio (RG, CPF, residência)', grupo: 'Documentação' },
     /* v272: recortes para perfil de lançamento (o banco confere — SQL 83) */
