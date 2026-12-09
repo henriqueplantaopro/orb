@@ -24228,6 +24228,27 @@ ERP.store = (function () {
   /* v272: o PDF OFICIAL da NFS-e nacional (DANFSe do portal) entra como
      o arquivo da nota — o espelho montado pelo sistema era diferente
      do documento de verdade. Não troca um arquivo que alguém anexou. */
+  /* v278: o XML autorizado da nota (de onde sai o DANFSe). Fica como
+     ARQUIVO no balde do faturamento — guardar o texto no registro faria
+     cada login baixar megabytes de XML de nota antiga. Aqui só a
+     referência; sem servidor (modo local), o próprio texto. Confere que
+     o XML é desta nota: a chave tem de bater. */
+  function guardarXmlNfse(receberId, ref, chave) {
+    if (!podeMover('faturamento') && !pode('faturar')) return { erro: 'Seu perfil não altera nota.' };
+    const r = st.receber.find(function (x) { return x.id === receberId; });
+    if (!r) return { erro: 'Nota não encontrada no contas a receber.' };
+    const kNota = String(r.nf_chave || r.chave || '').replace(/\D/g, '');
+    const kXml = String(chave || '').replace(/\D/g, '');
+    if (kNota && kXml && kNota !== kXml) {
+      return { erro: 'Este XML é de outra nota (chave ' + kXml + '); a nota ' + (r.numero || '') + ' tem a chave ' + kNota + '.' };
+    }
+    if (!kNota && kXml) r.nf_chave = kXml;
+    if (ref && ref.path) { r.xml_nfse = { bucket: ref.bucket || 'faturamento', path: ref.path }; delete r.nfse_xml; }
+    else if (ref && ref.texto) r.nfse_xml = ref.texto;
+    else return { erro: 'XML vazio.' };
+    logar('conta_receber', r.id, 'guardou o XML da NFS-e', 'nº ' + (r.numero || '') + (kXml ? ' · chave ' + kXml : ''));
+    return { ok: true };
+  }
   function anexarDanfseOficial(receberId, anexo) {
     if (!podeMover('faturamento') && !pode('faturar')) return { erro: 'Seu perfil não anexa arquivo de nota.' };
     const r = st.receber.find(function (x) { return x.id === receberId; });
@@ -26010,7 +26031,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,

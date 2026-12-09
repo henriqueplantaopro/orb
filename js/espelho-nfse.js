@@ -150,9 +150,117 @@ ERP.espelhoNfse = (function () {
     return { ok: true };
   }
 
-  /* Abre no visor de documentos. Com arquivo anexado, é o arquivo
-     que abre; nota nacional sem arquivo busca o DANFSe oficial; sem
-     nada disso, o espelho. */
+  /* v278: XML da nota nacional. Ordem: o que já está guardado na nota;
+     senão, pede à Sefin pela chave (com o certificado da empresa); senão,
+     a pessoa sobe o arquivo XML. O que vier fica guardado na nota. */
+  const cliSb = () => (ERP.auth && ERP.auth.cliente && ERP.auth.cliente()) || null;
+  /* Guarda o XML como arquivo (faturamento/xml/<comp>/<chave>.xml) e
+     amarra na nota. Sem servidor, guarda o texto na própria nota. */
+  async function guardarXml(receberId, xml) {
+    const lido = ERP.danfseNfse.ler(xml);
+    if (lido.erro) return lido;
+    const r = S.st.receber.find(function (x) { return x.id === receberId; });
+    if (!r) return { erro: 'Nota não encontrada.' };
+    const cli = cliSb();
+    if (!cli) return S.guardarXmlNfse(receberId, { texto: xml }, lido.chave);
+    const caminho = 'xml/' + (r.competencia || 'sem-comp') + '/' + lido.chave + '.xml';
+    try {
+      const up = await cli.storage.from('faturamento').upload(caminho, new Blob([xml], { type: 'text/xml' }),
+        { contentType: 'text/xml', upsert: true });
+      if (up.error) return { erro: 'O XML não foi para o servidor: ' + up.error.message };
+    } catch (e) { return { erro: 'O XML não foi para o servidor: ' + (e.message || e) }; }
+    return S.guardarXmlNfse(receberId, { bucket: 'faturamento', path: caminho }, lido.chave);
+  }
+  async function lerXmlGuardado(r) {
+    if (r.nfse_xml) return r.nfse_xml;
+    if (!(r.xml_nfse && r.xml_nfse.path)) return '';
+    const cli = cliSb();
+    if (!cli) return '';
+    try {
+      const d = await cli.storage.from(r.xml_nfse.bucket || 'faturamento').download(r.xml_nfse.path);
+      return d && d.data ? await d.data.text() : '';
+    } catch (e) { return ''; }
+  }
+
+  async function obterXml(r) {
+    const guardado = await lerXmlGuardado(r);
+    if (guardado) return { xml: guardado };
+    const chave = String(r.nf_chave || r.chave || '').replace(/\D/g, '');
+    const emp = empresaDaChave(chave) || (D.empresaPor && D.empresaPor(r.empresa));
+    if (!emp) return { erro: 'empresa emitente (CNPJ da chave) não está no cadastro' };
+    if (!(ERP.persistencia && ERP.persistencia.chamarNfse)) return { erro: 'sem conexão com o servidor' };
+    let resp;
+    try {
+      resp = await ERP.persistencia.chamarNfse({ acao: 'consultar', empresa: emp.id, chave: chave,
+        ambiente: r.ambiente === 'restrita' ? 'restrita' : 'producao' });
+    } catch (e) { return { erro: 'o servidor não respondeu (' + (e.message || e) + ')' }; }
+    if (!resp || !resp.nfse_xml) return { erro: (resp && resp.erro) || ('a Sefin não devolveu o XML' + (resp && resp.status ? ' (HTTP ' + resp.status + ')' : '')) };
+    const g = await guardarXml(r.id, resp.nfse_xml);
+    if (g.erro) console.warn('XML da NFS-e não guardado:', g.erro);
+    if (ERP.persistencia.sincronizar) { try { await ERP.persistencia.sincronizar(); } catch (_e) { /* tenta depois */ } }
+    return { xml: resp.nfse_xml };
+  }
+
+  function mostrarPdf(p, nome, titulo, rodape) {
+    const url = URL.createObjectURL(p.blob());
+    ERP.app.modal({
+      titulo: titulo, largo: true, fecharTxt: 'Fechar',
+      corpo: '<div class="visor"><div class="visor-barra"><span class="nome mono">' + U.esc(nome) + '</span>' +
+        '<a class="btn-sm" href="' + url + '" download="' + U.esc(nome) + '">Baixar PDF</a></div>' +
+        '<iframe src="' + url + '" title="' + U.esc(nome) + '"></iframe></div>' + (rodape ? '<div class="ajuda">' + rodape + '</div>' : '')
+    });
+  }
+
+  function mostrarDanfse(r, xml) {
+    const g = ERP.danfseNfse.gerar(xml, { cancelada: r.status === 'cancelado', substituida: r.status === 'substituido' });
+    if (g.erro) return g;
+    mostrarPdf(g.pdf, 'DANFSe-' + (g.numero || r.numero || '') + '.pdf', 'NFS-e ' + (g.numero || r.numero || '') + ' · DANFSe',
+      'DANFSe v2.0 gerado a partir do XML autorizado da nota (NT SE/CGNFS-e 008/2026). O documento fiscal é o XML; ' +
+      'a autenticidade se confere pelo QR Code ou pela chave no portal nacional.');
+    return { ok: true };
+  }
+
+  /* Sem XML: a pessoa sobe o arquivo (o que se baixa do portal). */
+  function pedirXml(r, motivo) {
+    ERP.app.modal({
+      titulo: 'NF ' + (r.numero || '') + ' · falta o XML',
+      fecharTxt: 'Fechar',
+      corpo: '<div class="ajuda">O PDF da NFS-e nacional é gerado pelo sistema a partir do <b>XML</b> da nota (o portal nacional ' +
+          'deixou de gerar o PDF). Não achei o XML desta nota' + (motivo ? ' — ' + U.esc(motivo) : '') + '.</div>' +
+        '<label for="dn-xml">Arquivo XML da nota *</label><input type="file" id="dn-xml" accept=".xml,text/xml">' +
+        '<div class="ajuda">Ele fica guardado na nota; das próximas vezes o PDF abre direto.</div>' +
+        '<div style="margin-top:8px"><button type="button" class="btn-sm" id="dn-espelho">Ver só o espelho (sem o XML)</button></div>',
+      acoes: [{ txt: 'Gerar o PDF', cls: 'btn-aprovar', fn: function () {
+        const f = U.el('dn-xml') && U.el('dn-xml').files[0];
+        if (!f) return ERP.app.aviso('Escolha o arquivo XML da nota.', 'erro');
+        const leitor = new FileReader();
+        leitor.onload = function () {
+          const xml = String(leitor.result || '');
+          guardarXml(r.id, xml).then(function (g) {
+            if (ERP.app.erroDoRetorno(g)) return;
+            ERP.app.fecharModal();
+            const m = mostrarDanfse(r, xml);
+            if (m.erro) ERP.app.aviso(m.erro, 'erro');
+            if (ERP.persistencia && ERP.persistencia.sincronizar) ERP.persistencia.sincronizar();
+          });
+        };
+        leitor.readAsText(f);
+      } }],
+      aoAbrir: function () {
+        if (U.el('dn-espelho')) U.el('dn-espelho').addEventListener('click', function () { ERP.app.fecharModal(); abrirEspelho(r, motivo); });
+      }
+    });
+  }
+
+  function abrirEspelho(r, motivo) {
+    const p = gerar(r);
+    mostrarPdf(p, 'espelho-NFSe-' + (r.numero || r.id) + '.pdf', 'NF ' + (r.numero || '') + ' · espelho',
+      'Espelho montado com os dados da nota que vieram do arquivo da prefeitura. A nota oficial continua no portal.' +
+      (motivo ? ' <b>DANFSe:</b> ' + U.esc(motivo) : ''));
+  }
+
+  /* Abre no visor. Arquivo anexado manda; nota nacional abre o DANFSe
+     gerado do XML; o resto, o espelho. */
   async function abrir(receberId) {
     const r = S.contasReceber().find(function (x) { return x.id === receberId; });
     if (!r) return ERP.app.aviso('Nota não encontrada no contas a receber.', 'erro');
@@ -160,31 +268,22 @@ ERP.espelhoNfse = (function () {
       return ERP.app.verDocumento({ bucket: r.arquivo.bucket || 'faturamento', path: r.arquivo.path,
         nome: r.arquivo.nome, titulo: 'NF ' + (r.numero || '') });
     }
-    let motivo = '';
-    if (ehNacional(r) && (S.podeMover('faturamento') || S.pode('faturar'))) {
-      ERP.app.aviso('Buscando o DANFSe oficial no portal nacional…', 'ok');
-      const b = await buscarOficial(r.id);
-      if (b.ok) return abrir(receberId);
-      motivo = b.erro;
+    if (ehNacional(r) || r.nfse_xml || r.xml_nfse) {
+      if (!r.nfse_xml && !r.xml_nfse) ERP.app.aviso('Buscando o XML da nota…', 'ok');
+      const x = await obterXml(r);
+      if (x.xml) {
+        const m = mostrarDanfse(r, x.xml);
+        if (!m.erro) return;
+        return pedirXml(r, m.erro);
+      }
+      if (S.podeMover('faturamento') || S.pode('faturar')) return pedirXml(r, x.erro);
+      return abrirEspelho(r, x.erro);
     }
-    const p = gerar(r);
-    const blob = p.blob();
-    const url = URL.createObjectURL(blob);
-    const nome = 'espelho-NFSe-' + (r.numero || r.id) + '.pdf';
-    ERP.app.modal({
-      titulo: 'NF ' + (r.numero || '') + ' · espelho',
-      largo: true,
-      fecharTxt: 'Fechar',
-      corpo: '<div class="visor"><div class="visor-barra"><span class="nome mono">' + U.esc(nome) + '</span>' +
-        '<a class="btn-sm" href="' + url + '" download="' + U.esc(nome) + '">Baixar</a></div>' +
-        '<iframe src="' + url + '" title="' + U.esc(nome) + '"></iframe></div>' +
-        '<div class="ajuda">Espelho montado com os dados da nota que vieram do arquivo da prefeitura. ' +
-        'A nota oficial continua no portal.' + (motivo ? ' <b>DANFSe oficial:</b> ' + U.esc(motivo) : '') + '</div>'
-    });
+    abrirEspelho(r, '');
   }
 
   /* Nota que tem o que mostrar: número de verdade e não previsão. */
   const temNota = r => r && ['nota', 'fatura'].indexOf(r.origem || 'nota') > -1 && r.numero && r.numero !== 'PREVISTO';
 
-  return { abrir: abrir, gerar: gerar, temNota: temNota, buscarOficial: buscarOficial, ehNacional: ehNacional };
+  return { abrir: abrir, gerar: gerar, temNota: temNota, buscarOficial: buscarOficial, ehNacional: ehNacional, obterXml: obterXml, guardarXml: guardarXml };
 })();

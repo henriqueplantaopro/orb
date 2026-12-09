@@ -1049,18 +1049,10 @@ ERP.faturamento = (function () {
       const lida = ERP.nfse.ler(r.nfse_xml || '');
       const nota = (lida.notas || [])[0] || { chave: r.chave, numero: r.numero, emissao: U.hoje() };
       const reg = S.registrarNfseNacional(i, nota, { ambiente: e.ambiente });
+      if (reg.receber && r.nfse_xml) await ERP.espelhoNfse.guardarXml(reg.receber.id, r.nfse_xml);   // v278
       res.push({ item: i, ok: true, nota: nota, ambiente: e.ambiente, xml: r.nfse_xml, aviso: reg.erro || null, alertas: r.alertas || [] });
-      /* v272: o DANFSe oficial vira o arquivo da nota. O ADN demora um
-         pouco a publicar: tenta agora e de novo em 1 minuto. Sem ele,
-         o "Ver NF" busca na hora. */
-      if (reg.receber && ERP.espelhoNfse && ERP.espelhoNfse.buscarOficial) {
-        const rid = reg.receber.id;
-        setTimeout(function () {
-          ERP.espelhoNfse.buscarOficial(rid).then(function (b) {
-            if (b && b.erro) setTimeout(function () { ERP.espelhoNfse.buscarOficial(rid); }, 60000);
-          });
-        }, 5000);
-      }
+      /* v278: a API de PDF do portal nacional foi suspensa (NT 008/2026):
+         o DANFSe é gerado pelo sistema a partir do XML guardado na nota. */
     }
     ERP.app.atualizarContadores();
     if (res.some(function (x) { return x.ok; }) && ERP.persistencia.sincronizar) {
@@ -4806,6 +4798,7 @@ ERP.faturamento = (function () {
           competencia_presumida: n.competenciaPresumida && !comps[kNota(n)],
           forcar_sem_liberacao: true, sem_base_no_principal: true
         });
+        if (rg.ok && n.xml && rg.receber) ERP.espelhoNfse.guardarXml(rg.receber.id, n.xml);   // v278: DANFSe sai do XML
         if (rg.ok) feitas++; else erros.push('NF ' + n.numero + ': ' + rg.erro);
         return;
       }
@@ -4827,6 +4820,7 @@ ERP.faturamento = (function () {
            já existe. */
         forcar_sem_liberacao: true
       });
+      if (r.ok && n.xml && r.receber) ERP.espelhoNfse.guardarXml(r.receber.id, n.xml);   // v278: DANFSe sai do XML
       if (r.ok) { feitas++; aConferir += (r.aConferir || 0); }
       else erros.push('NF ' + n.numero + ': ' + r.erro);
     });
