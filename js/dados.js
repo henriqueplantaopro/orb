@@ -2139,7 +2139,20 @@ ERP.dados = (function () {
   const clientePorDoc = doc => clientes.find(function (c) {
     return String(c.documento || '').replace(/\D/g, '') === String(doc || '').replace(/\D/g, '');
   }) || null;
-  const credor = id => credores.find(c => c.id === id) || null;
+  /* v292: busca por id com índice. Era uma varredura da lista inteira
+     a cada chamada — e a conciliação chama milhares de vezes. O índice
+     se refaz quando a lista muda de tamanho; achado que não confere
+     (id trocado) cai na varredura antiga. */
+  let idxCredor = null, idxCredorTam = -1;
+  const credor = id => {
+    if (idxCredorTam !== credores.length) {
+      idxCredor = new Map(); credores.forEach(function (c) { if (c && !idxCredor.has(c.id)) idxCredor.set(c.id, c); });
+      idxCredorTam = credores.length;
+    }
+    const c = idxCredor.get(id);
+    if (c && c.id === id) return c;
+    return credores.find(x => x.id === id) || null;
+  };
   const conta = cod => plano.find(p => p.cod === cod) || null;
   const banco = id => bancos.find(b => b.id === id) || null;
   const usuario = id => usuarios.find(u => u.id === id) || null;
