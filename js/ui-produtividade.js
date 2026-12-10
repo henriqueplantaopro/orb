@@ -1309,7 +1309,18 @@ ERP.produtividade = (function () {
       '<table style="margin:0"><thead><tr><th>Médico</th>' +
       '<th class="num">' + vocLote.Plur + '</th><th class="num">Horas</th><th class="num">Valor</th>' +
       '<th class="num">Pago</th><th>Situação</th><th>Como recebe</th><th></th></tr></thead><tbody>' +
+      /* v286: primeiro quem ainda não recebeu nada, depois os pagos em
+         parte, depois os pagos (cancelados por último); dentro de cada
+         grupo, ordem alfabética do médico. */
       parcelas.map(function (p) {
+        const pg = S.pagoDe(p.id);
+        const grupo = p.status === 'cancelado' ? 3
+          : p.status === 'pago' || (pg > 0.004 && pg >= (p.valor || 0) - 0.004) ? 2
+          : pg > 0.004 ? 1 : 0;
+        return { p: p, g: grupo, n: String(ERP.lancamento.nomeCredor(p.credor) || '') };
+      }).sort(function (a, b) {
+        return a.g - b.g || a.n.localeCompare(b.n, 'pt-BR', { sensitivity: 'base' });
+      }).map(function (x) { return x.p; }).map(function (p) {
         const itens = p.itens || [];
         const qtd = itens.reduce(function (s, i) { return s + (i.qtd || 0); }, 0);
         const min = itens.reduce(function (s, i) { return s + (i.minutos || 0); }, 0);
