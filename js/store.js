@@ -10699,6 +10699,113 @@ ERP.store = (function () {
     return { ok: true, previsao: pv, antes: antes, previsto: pv.faturamento };
   }
 
+  /* ── ATUALIZAR O FECHAMENTO SEM DESFAZER O QUE FOI PAGO (v289) ──
+
+     Caso real: no fechamento já lançado, uma médica foi paga por fora
+     e não estava no arquivo, e um médico recebeu menos do que o
+     lançado — porque o certo era menos. O arquivo corrigido não pode
+     entrar por "Substituir": substituir cancela tudo, e com pagamento
+     feito isso vira estorno e correção manual, médico a médico.
+
+     Atualizar compara médico a médico e mexe só no que mudou:
+       · quem não estava → novo título, dentro do MESMO fechamento;
+       · valor diferente → o valor do título passa a ser o do arquivo
+         (se o que já foi pago cobre o novo valor, ele fica PAGO);
+       · igual → não mexe;
+       · saiu do arquivo → sem pagamento, é cancelado; com pagamento,
+         fica e é listado para conferir.
+     Valor menor que o já pago não é aceito: isso é pago a mais, e
+     tem caminho próprio. Tudo vai para a trilha. */
+  function corrigirValorProdutividade(tituloId, novoValor, motivo, itens) {
+    if (!podeCorrigirProdutividade()) return { erro: 'Seu perfil não lança nem corrige produtividade.' };
+    const t = st.titulos.find(function (x) { return x.id === tituloId; });
+    if (!t || t.origem !== 'produtividade') return { erro: 'Lançamento de produtividade não encontrado.' };
+    novoValor = Math.round((Number(novoValor) || 0) * 100) / 100;
+    if (!(novoValor > 0)) return { erro: 'Valor novo inválido.' };
+    const vivas = st.parcelas.filter(function (p) {
+      return p.titulo_id === tituloId && ['cancelado', 'substituido'].indexOf(p.status) < 0;
+    }).sort(function (a, b) { return (a.num || 0) - (b.num || 0); });
+    if (!vivas.length) return { erro: 'Este lançamento não tem parcela em aberto.' };
+    if (vivas.some(function (p) { return !projetoVisivelProdutividade(p.centro); })) {
+      return { erro: 'Este projeto não está entre os seus.' };
+    }
+    if (vivas.some(function (p) { return emCursoDe(p.id).length; })) {
+      return { erro: 'Há pagamento deste médico em andamento (solicitado, autorizado ou enviado) — ' +
+        'termine ou desfaça o pagamento antes de mudar o valor.' };
+    }
+    const atual = Math.round(vivas.reduce(function (a, p) { return a + p.valor; }, 0) * 100) / 100;
+    const pago = Math.round(vivas.reduce(function (a, p) { return a + pagoDe(p.id); }, 0) * 100) / 100;
+    if (Math.abs(atual - novoValor) < 0.005) return { ok: true, igual: true };
+    if (novoValor < pago - 0.004) {
+      return { erro: 'O valor novo (' + U.brl(novoValor) + ') é menor do que já foi pago (' + U.brl(pago) +
+        ') — é pago a mais, e se resolve em Produtividade › Pagos a mais.', pagoAMais: true };
+    }
+    /* A diferença sai (ou entra) na última parcela que ainda comporta
+       o ajuste sem ficar abaixo do que ela própria já recebeu. */
+    let dif = Math.round((novoValor - atual) * 100) / 100;
+    for (let i = vivas.length - 1; i >= 0 && Math.abs(dif) > 0.004; i--) {
+      const p = vivas[i], minimo = pagoDe(p.id);
+      const alvo = Math.max(minimo, Math.round((p.valor + dif) * 100) / 100);
+      dif = Math.round((dif - (alvo - p.valor)) * 100) / 100;
+      p.valor = alvo;
+      recalcular(p.id);
+    }
+    if (Array.isArray(itens) && itens.length) t.itens = itens;
+    recalcularTotalTitulo(tituloId);
+    const l = st.lotesProdutividade.find(function (x) { return !x.cancelado && (x.titulo_ids || []).indexOf(tituloId) > -1; });
+    if (l) recalcularValorDoLote(l);
+    logar('produtividade', tituloId, 'corrigiu o valor do médico no fechamento',
+      (D.credor(t.credor) || {}).nome + ' · de ' + U.brl(atual) + ' para ' + U.brl(novoValor) +
+      (pago ? ' · já pago ' + U.brl(pago) : '') + ' · ' + (motivo || ''));
+    return { ok: true, de: atual, para: novoValor, pago: pago,
+      quitado: pago >= novoValor - 0.004 };
+  }
+  function recalcularValorDoLote(l) {
+    const vivos = (l.titulo_ids || []).filter(function (id) {
+      return st.parcelas.some(function (p) {
+        return p.titulo_id === id && ['cancelado', 'substituido'].indexOf(p.status) < 0;
+      });
+    });
+    l.valor = Math.round(vivos.reduce(function (a, id) {
+      const t = st.titulos.find(function (x) { return x.id === id; });
+      return a + (t ? t.valor_total || 0 : 0);
+    }, 0) * 100) / 100;
+    l.medicos = vivos.length;
+  }
+  function incluirNoFechamento(loteId, tituloIds, motivo) {
+    if (!podeCorrigirProdutividade()) return { erro: 'Seu perfil não lança nem corrige produtividade.' };
+    const l = st.lotesProdutividade.find(function (x) { return x.id === loteId; });
+    if (!l || l.cancelado) return { erro: 'Fechamento não encontrado.' };
+    if (loteForaDoPerfil(l)) return { erro: 'Este projeto não está entre os seus.' };
+    l.titulo_ids = (l.titulo_ids || []).concat((tituloIds || []).filter(function (id) {
+      return l.titulo_ids.indexOf(id) < 0;
+    }));
+    recalcularValorDoLote(l);
+    logar('produtividade', l.centro, 'incluiu médico(s) em fechamento já lançado',
+      U.fComp(l.competencia) + ' · ' + tituloIds.length + ' lançamento(s) · ' + (motivo || ''));
+    return { ok: true, lote: l };
+  }
+  /* Médico que saiu do arquivo: sem pagamento, cancela; com
+     pagamento, fica (quem decide é quem cancela lançamento). */
+  function tirarDoFechamento(tituloId, motivo) {
+    if (!podeCorrigirProdutividade()) return { erro: 'Seu perfil não lança nem corrige produtividade.' };
+    const vivas = st.parcelas.filter(function (p) {
+      return p.titulo_id === tituloId && ['cancelado', 'substituido'].indexOf(p.status) < 0;
+    });
+    if (vivas.some(function (p) { return pagamentosDe(p.id).length || emCursoDe(p.id).length; })) {
+      return { erro: 'já tem pagamento — fica no fechamento', pago: true };
+    }
+    if (vivas.some(function (p) { return !projetoVisivelProdutividade(p.centro); })) {
+      return { erro: 'Este projeto não está entre os seus.' };
+    }
+    let n = 0;
+    vivas.forEach(function (p) { const r = cancelar(p.id, 'Fora do arquivo corrigido do fechamento: ' + motivo, true); if (r.ok) n++; });
+    recalcularTotalTitulo(tituloId);
+    const l = st.lotesProdutividade.find(function (x) { return !x.cancelado && (x.titulo_ids || []).indexOf(tituloId) > -1; });
+    if (l) recalcularValorDoLote(l);
+    return n ? { ok: true } : { erro: 'Não consegui cancelar.' };
+  }
+
   function substituirFechamento(centro, competencia, motivo, forcar) {
     /* Quem lança produtividade substitui o próprio fechamento enquanto
        ninguém recebeu — é correção de lançamento, não cancelamento de
@@ -26129,7 +26236,8 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu,
+    corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,

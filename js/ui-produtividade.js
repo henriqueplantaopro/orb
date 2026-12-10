@@ -4387,8 +4387,14 @@ ERP.produtividade = (function () {
             'Quem saiu da lista deixa de receber, e quem teve o valor corrigido recebe o novo. Os ' +
             'lançamentos anteriores são cancelados e ficam no histórico.</div>' +
           '<div class="ajuda">Use <b>complemento</b> só quando o arquivo traz o que FALTOU (plantão que ' +
-            'entrou depois): ali os valores se somam.</div>',
+            'entrou depois): ali os valores se somam.</div>' +
+          '<div class="ajuda"><b>Atualizar</b> é para o fechamento que já teve pagamento: compara médico a ' +
+            'médico e mexe só no que mudou — quem não estava entra, quem teve o valor corrigido fica com o ' +
+            'valor do arquivo (se o que já recebeu cobre o novo valor, fica pago), quem é igual não muda, ' +
+            'e quem saiu do arquivo sem ter recebido é cancelado. Nada do que já foi pago é desfeito.</div>',
         acoes: [
+          { txt: 'Atualizar (mantém o que foi pago)', cls: 'btn-sm', fn: function () {
+            complementar = 'atualizar'; ERP.app.fecharModal(); gerar(); } },
           { txt: 'Já foi lançado — pular repetidos', cls: 'btn-sm', fn: function () {
             complementar = false; ERP.app.fecharModal(); gerar(); } },
           { txt: 'É complemento — somar', cls: 'btn-sm', fn: function () {
@@ -4424,6 +4430,53 @@ ERP.produtividade = (function () {
 
     let feitos = 0, repetidos = 0, erros = [];
     const tituloIds = [];
+    /* v289: modo ATUALIZAR — corrige os que existem, e só os que
+       faltam passam pelo laço de criação, entrando no fechamento que
+       já está lá. */
+    let soEstes = null, loteAlvo = null;
+    const atualizacao = { corrigidos: [], iguais: 0, quitados: 0, tirados: [], ficaram: [], recusas: [] };
+    if (complementar === 'atualizar') {
+      const vivos = S.fechamentosVivosDe(centro, comp);
+      loteAlvo = vivos.length ? vivos[0].id : null;
+      const idsVivos = [];
+      vivos.forEach(function (l) { (l.titulo_ids || []).forEach(function (id) { if (idsVivos.indexOf(id) < 0) idsVivos.push(id); }); });
+      const titulosVivos = idsVivos.map(function (id) { return S.st.titulos.find(function (x) { return x.id === id; }); }).filter(function (t) {
+        return t && S.todasParcelas().some(function (p) {
+          return p.titulo_id === t.id && ['cancelado', 'substituido'].indexOf(p.status) < 0;
+        });
+      });
+      const usados = {};
+      soEstes = {};
+      const motivo = 'arquivo corrigido ' + L.arquivo + ' (' + S.usuario().nome + ')';
+      porMedico(L).forEach(function (m) {
+        if (valorZerado(m)) return;
+        const refBase = [refPadrao(L), m.medico, m.classe].join('|');
+        const deles = titulosVivos.filter(function (t) {
+          return t.origem_ref === refBase || String(t.origem_ref || '').indexOf(refBase + '|c') === 0;
+        });
+        if (!deles.length) { soEstes[chaveNome(m.medico) + '|' + m.classe] = true; return; }
+        deles.forEach(function (t) { usados[t.id] = true; });
+        if (deles.length > 1) {
+          atualizacao.recusas.push(m.medico + ': tem ' + deles.length + ' lançamentos (complementos) — ajuste à mão');
+          return;
+        }
+        const r = S.corrigirValorProdutividade(deles[0].id, m.valor, motivo, m.itens);
+        if (r.erro) atualizacao.recusas.push(m.medico + ': ' + r.erro);
+        else if (r.igual) atualizacao.iguais++;
+        else {
+          atualizacao.corrigidos.push({ medico: m.medico, de: r.de, para: r.para, pago: r.pago, quitado: r.quitado });
+          if (r.quitado) atualizacao.quitados++;
+        }
+      });
+      titulosVivos.forEach(function (t) {
+        if (usados[t.id]) return;
+        const nome = (D.credor(t.credor) || {}).nome || t.descricao;
+        const r = S.tirarDoFechamento(t.id, motivo);
+        if (r.ok) atualizacao.tirados.push(nome);
+        else if (r.pago) atualizacao.ficaram.push(nome);
+        else atualizacao.recusas.push(nome + ': ' + r.erro);
+      });
+    }
     const paresGerados = [];   // médico → título, para aplicar os bloqueios marcados
     let valorLote = 0;
     let brutoLote = 0;   // v215: a produtividade inteira dos que entraram (custo do Resultado)
@@ -4434,6 +4487,7 @@ ERP.produtividade = (function () {
     porMedico(L).forEach(function (m) {
       /* Zerado e aceito como "fica de fora": nem cadastro, nem título. */
       if (valorZerado(m)) return;
+      if (soEstes && !soEstes[chaveNome(m.medico) + '|' + m.classe]) return;   // v289: já existia, foi corrigido acima
       const pg = L.pagto[chaveNome(m.medico)] || {};
       const credor = garantirCredor(m, pg);
       /* Fechamento COMPLEMENTAR do mesmo médico/projeto/competência é
@@ -4446,7 +4500,7 @@ ERP.produtividade = (function () {
          primeiro e descartado com "já existia" — o coordenador
          receberia os plantões e perderia a coordenação, calado. */
       const refBase = [refPadrao(L), m.medico, m.classe].join('|');
-      const ref = (S.refJaUsada(refBase) && complementar)
+      const ref = (S.refJaUsada(refBase) && (complementar === true || complementar === 'atualizar'))
         ? refBase + '|c' + S.proximoComplemento(refBase) : refBase;
       /* O REGIME VEM DO CADASTRO, que `garantirCredor` acabou de
          acertar — não da planilha. É a mesma fonte que a tela de
@@ -4510,7 +4564,16 @@ ERP.produtividade = (function () {
       else erros.push(m.medico + ': ' + r.erro);
     });
     let loteFeito = null, bloqueadosFeitos = 0;
-    if (tituloIds.length) {
+    if (tituloIds.length && loteAlvo) {
+      const ri = S.incluirNoFechamento(loteAlvo, tituloIds, 'arquivo corrigido ' + L.arquivo);
+      if (ri.erro) erros.push(ri.erro);
+      Object.keys(bloqueiosPre).forEach(function (k) {
+        const par = paresGerados.find(function (x) { return x.chave === k; });
+        if (!par) return;
+        const rb = S.bloquearPagamentoMedico(loteAlvo, { titulo_id: par.titulo_id, motivo: motivosPre[k] || '' });
+        if (rb.ok) bloqueadosFeitos++;
+      });
+    } else if (tituloIds.length) {
       /* Quem recebeu tudo à vista não gera título, mas a produtividade
          dele é custo do projeto do mesmo jeito. */
       const semDesc = (function () { const x = L.vista, y = L.desconto; L.vista = {}; L.desconto = {};
@@ -4598,7 +4661,34 @@ ERP.produtividade = (function () {
           '. Está na aba de lançamentos. Para lançar outro, escolha o arquivo acima.</div>';
       }
     }
-    if (feitos > 0 || erros.length) mostrarResultado(resumo);
+    if (complementar === 'atualizar') {
+      const a = atualizacao;
+      const mudou = feitos || a.corrigidos.length || a.tirados.length;
+      if (mudou) { lote = null; mostrarFechar(); alvoImport = null; desenharAlvo(); }
+      ERP.app.modal({
+        titulo: 'Fechamento atualizado — ' + U.fComp(comp),
+        fecharTxt: 'OK',
+        corpo:
+          (feitos ? '<div class="resumo-linha"><span>Incluído(s) no fechamento</span><span class="v">' + feitos +
+            ' médico(s) · ' + U.brl(valorLote) + '</span></div>' : '') +
+          (a.corrigidos.length ? '<div class="resumo-linha"><span>Valor corrigido</span><span class="v">' +
+            a.corrigidos.length + ' médico(s)</span></div>' +
+            '<div class="ajuda">' + a.corrigidos.map(function (c) {
+              return U.esc(c.medico) + ': ' + U.brl(c.de) + ' → ' + U.brl(c.para) +
+                (c.pago ? ' (já pago ' + U.brl(c.pago) + (c.quitado ? ' — fica PAGO' : '') + ')' : '');
+            }).join('<br>') + '</div>' : '') +
+          '<div class="resumo-linha"><span>Sem mudança</span><span class="v">' + a.iguais + ' médico(s)</span></div>' +
+          (a.tirados.length ? '<div class="resumo-linha"><span>Saíram do arquivo e foram cancelados</span><span class="v">' +
+            a.tirados.length + '</span></div><div class="ajuda">' + a.tirados.map(U.esc).join(' · ') + '</div>' : '') +
+          (a.ficaram.length ? '<div class="aviso">Saíram do arquivo mas <b>já receberam</b> — ficaram no ' +
+            'fechamento, confira: ' + a.ficaram.map(U.esc).join(' · ') + '</div>' : '') +
+          (a.recusas.concat(erros).length ? '<div class="aviso" style="border-left-color:var(--red)">' +
+            a.recusas.concat(erros).map(U.esc).join('<br>') + '</div>' : '') +
+          (feitos ? '<div class="ajuda">Quem foi pago por fora entra aberto no contas a pagar — a ' +
+            'conciliação do extrato liga o pagamento a ele.</div>' : '')
+      });
+      ERP.contas.render(); ERP.app.atualizarContadores(); atualizarAlerta(); renderLotes && renderLotes();
+    } else if (feitos > 0 || erros.length) mostrarResultado(resumo);
     else {
       ERP.app.aviso(repetidos ? repetidos + ' já existiam e foram ignorados — nada novo para lançar.'
         : 'Nada para lançar.', 'erro');
