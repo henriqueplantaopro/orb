@@ -596,7 +596,9 @@ ERP.store = (function () {
     if (['previsto', 'substituido'].indexOf(par.status) > -1 &&
         !pago && !emCursoDe(pid).length) return;
     if (fecharSeZerada(par)) return;
-    if (pago >= par.valor - 0.004 && par.valor > 0) par.status = 'pago';
+    /* v290: valor ZERADO com pagamento (repasse que não era devido e
+       virou pago a mais) continua PAGO — sem isto caía em "parcial". */
+    if (pago >= par.valor - 0.004 && (par.valor > 0 || pago > 0.004)) par.status = 'pago';
     else if (enviadosDe(pid).length) par.status = 'enviado';
     else if (autorizadosDe(pid).length) par.status = 'autorizado';
     else if (aguardandoDe(pid).length) par.status = 'aguardando';
@@ -10721,7 +10723,7 @@ ERP.store = (function () {
     const t = st.titulos.find(function (x) { return x.id === tituloId; });
     if (!t || t.origem !== 'produtividade') return { erro: 'Lançamento de produtividade não encontrado.' };
     novoValor = Math.round((Number(novoValor) || 0) * 100) / 100;
-    if (!(novoValor > 0)) return { erro: 'Valor novo inválido.' };
+    if (!(novoValor >= 0) || !isFinite(novoValor)) return { erro: 'Valor novo inválido.' };
     const vivas = st.parcelas.filter(function (p) {
       return p.titulo_id === tituloId && ['cancelado', 'substituido'].indexOf(p.status) < 0;
     }).sort(function (a, b) { return (a.num || 0) - (b.num || 0); });
@@ -10736,19 +10738,33 @@ ERP.store = (function () {
     const atual = Math.round(vivas.reduce(function (a, p) { return a + p.valor; }, 0) * 100) / 100;
     const pago = Math.round(vivas.reduce(function (a, p) { return a + pagoDe(p.id); }, 0) * 100) / 100;
     if (Math.abs(atual - novoValor) < 0.005) return { ok: true, igual: true };
-    if (novoValor < pago - 0.004) {
-      return { erro: 'O valor novo (' + U.brl(novoValor) + ') é menor do que já foi pago (' + U.brl(pago) +
-        ') — é pago a mais, e se resolve em Produtividade › Pagos a mais.', pagoAMais: true };
-    }
+    /* v290: abaixo do que já foi pago — o médico recebeu o que não
+       era devido. O valor do título passa a ser o certo e a diferença
+       vira PAGO A MAIS aguardando devolução (a entrada dele, quando
+       vier, é conciliada contra essa pendência). Valor zero vale:
+       é o médico que não deveria ter recebido nada. */
+    let excesso = 0;
+    if (novoValor < pago - 0.004) excesso = Math.round((pago - novoValor) * 100) / 100;
     /* A diferença sai (ou entra) na última parcela que ainda comporta
        o ajuste sem ficar abaixo do que ela própria já recebeu. */
     let dif = Math.round((novoValor - atual) * 100) / 100;
     for (let i = vivas.length - 1; i >= 0 && Math.abs(dif) > 0.004; i--) {
-      const p = vivas[i], minimo = pagoDe(p.id);
+      const p = vivas[i], minimo = excesso ? 0 : pagoDe(p.id);
       const alvo = Math.max(minimo, Math.round((p.valor + dif) * 100) / 100);
       dif = Math.round((dif - (alvo - p.valor)) * 100) / 100;
       p.valor = alvo;
       recalcular(p.id);
+    }
+    if (excesso) {
+      /* a pendência fica na parcela que mais recebeu */
+      const alvoP = vivas.slice().sort(function (a, b) { return pagoDe(b.id) - pagoDe(a.id); })[0];
+      alvoP.pagos_a_mais = (alvoP.pagos_a_mais || []).concat([{
+        id: novoId('pam'), valor: excesso, linha: null, data: U.hoje(), banco: null,
+        status: 'devolucao', devolvido: 0, devolucoes: [], origem: 'correcao_fechamento',
+        obs: 'Fechamento corrigido para ' + U.brl(novoValor) + ' depois de pago ' + U.brl(pago) + (motivo ? ' · ' + motivo : ''),
+        criado_em: new Date().toISOString(), criado_por: (usuario() || {}).nome || ''
+      }]);
+      vivas.forEach(function (p) { recalcular(p.id); });
     }
     if (Array.isArray(itens) && itens.length) t.itens = itens;
     recalcularTotalTitulo(tituloId);
@@ -10757,8 +10773,22 @@ ERP.store = (function () {
     logar('produtividade', tituloId, 'corrigiu o valor do médico no fechamento',
       (D.credor(t.credor) || {}).nome + ' · de ' + U.brl(atual) + ' para ' + U.brl(novoValor) +
       (pago ? ' · já pago ' + U.brl(pago) : '') + ' · ' + (motivo || ''));
-    return { ok: true, de: atual, para: novoValor, pago: pago,
+    return { ok: true, de: atual, para: novoValor, pago: pago, pagoAMais: excesso,
       quitado: pago >= novoValor - 0.004 };
+  }
+  function acertarLoteDoTitulo(tituloId) {
+    const l = st.lotesProdutividade.find(function (x) { return !x.cancelado && (x.titulo_ids || []).indexOf(tituloId) > -1; });
+    if (l) recalcularValorDoLote(l);
+  }
+  /* Para a busca de devolução: títulos com pagamento feito, que
+     ainda têm o que devolver. */
+  function titulosPagosParaDevolucao() {
+    return st.parcelas.filter(function (p) {
+      if (['cancelado', 'substituido', 'previsto'].indexOf(p.status) > -1) return false;
+      const pago = pagoDe(p.id);
+      const dev = (p.pagos_a_mais || []).reduce(function (a, e) { return a + (e.devolvido || 0); }, 0);
+      return pago - dev > 0.004;
+    });
   }
   function recalcularValorDoLote(l) {
     const vivos = (l.titulo_ids || []).filter(function (id) {
@@ -16611,6 +16641,43 @@ ERP.store = (function () {
       l.conciliado_em = new Date(); l.conciliado_por = usuario().nome;
       logar('extrato', l.id, 'conciliou devolução de pago a mais', U.brl(v));
       return { ok: true };
+    } else if (alvo.tipo === 'devolucao_titulo') {
+      /* v290: DEVOLUÇÃO DE UM TÍTULO JÁ PAGO. O médico recebeu, a
+         conciliação já foi feita, e depois se soube que não era
+         devido — ele devolveu. A entrada é amarrada ao título pago:
+         o valor devido do título cai pelo que voltou (o custo do
+         projeto fica certo) e fica registrado de onde veio o dinheiro.
+         Se o título já tinha pago a mais aguardando devolução, a
+         entrada abate dele. */
+      const p = parcela(alvo.id);
+      if (!p) return { erro: 'Título não encontrado.' };
+      if (!(l.entrada > 0)) return { erro: 'Devolução é uma ENTRADA no extrato.' };
+      const v = Math.round(Math.abs(l.valor) * 100) / 100;
+      const aberto = (p.pagos_a_mais || []).find(function (e) { return restantePagoAMais(e) > 0.004; });
+      if (aberto) return conciliar(linhaId, { tipo: 'devolucao', id: aberto.id });
+      const pago = Math.round(pagoDe(p.id) * 100) / 100;
+      const jaDevolvido = (p.pagos_a_mais || []).reduce(function (a, e) { return a + (e.devolvido || 0); }, 0);
+      if (!(pago > 0.004)) return { erro: 'Este título não tem pagamento — devolução só de título pago.' };
+      if (v > pago - jaDevolvido + 0.05) {
+        return { erro: 'A entrada (' + U.brl(v) + ') passa do que foi pago neste título (' +
+          U.brl(pago - jaDevolvido) + ').' };
+      }
+      const motivo = String(alvo.motivo || '').trim();
+      if (!motivo) return { erro: 'Diga o motivo da devolução (ex.: médico não deveria ter recebido).' };
+      const reduz = Math.min(v, p.valor);
+      const e = { id: novoId('pam'), valor: v, linha: null, data: l.data, banco: l.banco,
+        status: 'resolvido', devolvido: v, devolucoes: [{ linha: l.id, data: l.data, valor: v }],
+        origem: 'devolucao_titulo', reduziu: reduz, obs: motivo,
+        criado_em: new Date().toISOString(), criado_por: (usuario() || {}).nome || '',
+        resolvido_em: new Date().toISOString() };
+      p.pagos_a_mais = (p.pagos_a_mais || []).concat([e]);
+      p.valor = Math.round((p.valor - reduz) * 100) / 100;
+      recalcular(p.id); recalcularTotalTitulo(p.titulo_id); acertarLoteDoTitulo(p.titulo_id);
+      logar('conta_pagar', p.id, 'devolução de título pago', U.brl(v) + ' · ' + U.fData(l.data) + ' · ' + motivo);
+      l.situacao = 'conciliado'; l.alvo_tipo = 'devolucao'; l.alvo_id = e.id;
+      l.conciliado_em = new Date(); l.conciliado_por = usuario().nome;
+      logar('extrato', l.id, 'conciliou devolução de título pago', U.brl(v));
+      return { ok: true };
     } else if (alvo.tipo === 'receber') {
       /* A conta do extrato é a conta do crédito: é a única hora em que
          o sistema sabe com certeza onde o dinheiro entrou. */
@@ -17749,6 +17816,14 @@ ERP.store = (function () {
   function soltarPagoAMaisDaLinha(l, aplicar) {
     if (l.alvo_tipo === 'devolucao') {
       const ach = pagoAMaisPorId(l.alvo_id);
+      /* v290: devolução lançada direto no título pago — desfazer volta
+         o valor do título e apaga o registro que ela criou. */
+      if (ach && aplicar && ach.e.origem === 'devolucao_titulo') {
+        ach.p.pagos_a_mais = (ach.p.pagos_a_mais || []).filter(function (x) { return x.id !== ach.e.id; });
+        ach.p.valor = Math.round((ach.p.valor + (ach.e.reduziu || 0)) * 100) / 100;
+        recalcular(ach.p.id); recalcularTotalTitulo(ach.p.titulo_id); acertarLoteDoTitulo(ach.p.titulo_id);
+        return null;
+      }
       if (ach && aplicar) {
         const d = (ach.e.devolucoes || []).find(function (x) { return x.linha === l.id; });
         ach.e.devolucoes = (ach.e.devolucoes || []).filter(function (x) { return x.linha !== l.id; });
@@ -26237,7 +26312,7 @@ ERP.store = (function () {
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
     classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu,
-    corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, titulosPagosParaDevolucao, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
