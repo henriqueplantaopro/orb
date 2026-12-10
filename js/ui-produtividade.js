@@ -3076,6 +3076,7 @@ ERP.produtividade = (function () {
 
     const grupos = {};   // medico|setor|tipo
     const medicos = {};  // nome -> { crm, total }
+    const ignoradas = [];   // v288: linhas com número no lugar do tipo
     let medico = null, crm = '';
     /* O mapa de colunas do bloco em que estamos. Começa vazio: nada é
        lido como plantão antes de um cabeçalho dizer onde cada coisa
@@ -3212,6 +3213,20 @@ ERP.produtividade = (function () {
         return;
       }
       if (!medico || !b || !c || !cols) return;                   // linha de total do bloco
+      /* ── TIPO QUE É NÚMERO NÃO É PLANTÃO (v288) ─────────────
+
+         No bloco da Daniela (GHC, out/2026) o valor do plantão foi
+         digitado à mão por cima da fórmula, e sobraram linhas com
+         contas soltas: na coluna Tipo, "82.88194444444444"; na de
+         valor, metade disso. O leitor tomou cada uma como um plantão
+         e a médica de R$ 1.250,00 saiu com R$ 1.537,72. Tipo de
+         plantão é texto ("Fim de Semana Diurno", "Noturno 12h");
+         célula só com número ali é resto de cálculo. A linha fica de
+         fora e a tela lista o que foi deixado, para conferir. */
+      if (cols.tipo > -1 && (typeof linha[cols.tipo] === 'number' || /^-?\s*[\d.,]+\s*$/.test(c))) {
+        ignoradas.push({ medico: medico, setor: b, tipo: c, valor: valorDaLinha() });
+        return;
+      }
       const min = cols.duracao > -1 ? minutos(linha[cols.duracao]) : 0;
       const val = valorDaLinha();
       /* ── LINHA COM VALOR E SEM HORÁRIO É COORDENAÇÃO ───────
@@ -3470,6 +3485,7 @@ ERP.produtividade = (function () {
       /* Quais abas entraram — a tela mostra, e sem isso uma aba
          inteira some do fechamento sem ninguém notar. */
       abasPlantoes: abas.abasPlantoes || [],
+      ignoradas: ignoradas,
       periodo_ausente: periodoAusente,
       soma: somaLancar, somaFin: Math.round((somaFin - fora) * 100) / 100, totalArquivo: totalArquivo
     };
@@ -3855,6 +3871,16 @@ ERP.produtividade = (function () {
         ? '<div class="aviso" style="margin:10px 0"><b>' + L.fora_do_mes + ' procedimento(s) com data fora de ' +
           U.fComp(L.competencia) + '.</b> Eles entram neste fechamento como vieram — confira com quem fechou ' +
           'se pertencem mesmo a este mês.</div>'
+        : '') +
+      ((L.ignoradas || []).length
+        ? '<div class="aviso" style="margin:10px 0"><b>' + L.ignoradas.length + ' linha(s) deixada(s) de fora:</b> ' +
+          'a coluna Tipo tinha um número, não um tipo de plantão — costuma ser resto de fórmula ' +
+          'depois de um valor digitado à mão. Confira no arquivo:<br>' +
+          L.ignoradas.slice(0, 12).map(function (x) {
+            return U.esc(x.medico) + ' · ' + U.esc(x.setor) + ' · tipo "' + U.esc(x.tipo) + '"' +
+              (x.valor ? ' · ' + U.brl(x.valor) : '');
+          }).join('<br>') + (L.ignoradas.length > 12 ? '<br>… e mais ' + (L.ignoradas.length - 12) : '') +
+          '</div>'
         : '') +
       (L.periodo_ausente
         ? '<div class="aviso" style="margin:10px 0"><b>Não reconheci a competência no arquivo.</b> ' +
