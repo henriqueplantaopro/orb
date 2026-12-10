@@ -901,6 +901,16 @@ ERP.contas = (function () {
     };
 
     const anexo = S.anexoDaParcela(p);
+    const listaDocs = function () {
+      const ds = S.documentosDoTitulo(p.titulo_id) || [];
+      return ds.length
+        ? ds.map(function (d) {
+            return '<div class="resumo-linha"><span>' + U.esc(({ boleto: 'Boleto', nf: 'Nota fiscal', recibo: 'Recibo',
+                contrato: 'Contrato / pedido', outro: 'Outro' })[d.tipo] || d.tipo || 'Documento') + ' · ' + U.esc(d.nome) + '</span>' +
+              '<span class="v"><button class="btn-sm" data-doc-ver="' + U.esc(d.id) + '">Abrir</button></span></div>';
+          }).join('')
+        : '<div class="ajuda">Nenhum outro documento.</div>';
+    };
     ERP.app.modal({
       titulo: 'Nota fiscal · ' + U.esc(S.descricaoVisivel(p)),
       fecharTxt: 'Fechar',
@@ -921,20 +931,14 @@ ERP.contas = (function () {
             '<button class="btn-sm" id="nf-baixar" title="Baixa o arquivo exatamente como foi anexado">Baixar</button> ' +
             '<button class="btn-sm btn-cancelar" id="nf-remover">Remover</button></span></div>'
           : anexo
-            ? '<div class="ajuda erro">' + U.esc(anexo.nome) + ' — lançado antes da v179, quando o lançamento ' +
-              'guardava só o nome do arquivo. Anexe o arquivo de novo abaixo.</div>'
+            ? '<div class="ajuda erro">' + U.esc(anexo.nome) + ' — só o NOME deste arquivo ficou gravado; o arquivo ' +
+              'não chegou ao servidor. Anexe o arquivo de novo abaixo.</div>'
             : '<div class="ajuda">Nenhum arquivo anexado.</div>') +
         '<input type="file" id="nf-arq" accept=".pdf,.xml,.jpg,.jpeg,.png" style="border:none;padding:0;margin-top:6px">' +
         '<div id="nf-ret-box"></div>' +
         /* v272: os outros documentos do título — boleto, recibo… */
         '<label style="margin-top:12px">Outros documentos</label>' +
-        ((S.documentosDoTitulo(p.titulo_id) || []).length
-          ? S.documentosDoTitulo(p.titulo_id).map(function (d) {
-              return '<div class="resumo-linha"><span>' + U.esc(({ boleto: 'Boleto', nf: 'Nota fiscal', recibo: 'Recibo',
-                  contrato: 'Contrato / pedido', outro: 'Outro' })[d.tipo] || d.tipo || 'Documento') + ' · ' + U.esc(d.nome) + '</span>' +
-                '<span class="v"><button class="btn-sm" data-doc-ver="' + U.esc(d.id) + '">Abrir</button></span></div>';
-            }).join('')
-          : '<div class="ajuda">Nenhum outro documento.</div>') +
+        '<div id="nf-docs-lista">' + listaDocs() + '</div>' +
         '<div class="row2" style="align-items:end;margin-top:6px"><div><select id="nf-doc-tipo">' +
           '<option value="boleto">Boleto</option><option value="nf">Nota fiscal (PDF)</option><option value="recibo">Recibo</option>' +
           '<option value="contrato">Contrato / pedido</option><option value="outro">Outro</option></select></div>' +
@@ -975,7 +979,8 @@ ERP.contas = (function () {
         });
       } }],
       aoAbrir: function () {
-        document.querySelectorAll('[data-doc-ver]').forEach(function (b) {
+        const ligarDocs = function () { document.querySelectorAll('[data-doc-ver]').forEach(function (b) {
+          if (b.dataset.ligado) return; b.dataset.ligado = '1';
           b.addEventListener('click', function () {
             const d = S.documentosDoTitulo(p.titulo_id).find(function (x) { return x.id === b.dataset.docVer; });
             if (!d) return;
@@ -985,7 +990,8 @@ ERP.contas = (function () {
               window.open(URL.createObjectURL(r.blob), '_blank');
             });
           });
-        });
+        }); };
+        ligarDocs();
         if (U.el('nf-doc-arq')) U.el('nf-doc-arq').addEventListener('change', async function () {
           const tipo = U.val('nf-doc-tipo') || 'outro';
           const fs = Array.prototype.slice.call(this.files || []);
@@ -995,8 +1001,15 @@ ERP.contas = (function () {
             const r = S.anexarDocumentoTitulo(p.titulo_id, Object.assign({ tipo: tipo }, g.anexo));
             if (ERP.app.erroDoRetorno(r)) return;
           }
-          ERP.app.fecharModal(); abrirNF(id, aoSalvar);
-          ERP.app.aviso(fs.length + ' documento(s) anexado(s).', 'ok');
+          /* v297: a lista se refaz NO LUGAR. Fechar e reabrir a tela
+             jogava fora o que ainda não tinha sido salvo — a NF
+             escolhida no campo de cima, o número e a chave lidos
+             dela. Quem anexava a NF e depois um boleto perdia a NF. */
+          this.value = '';
+          if (U.el('nf-docs-lista')) { U.el('nf-docs-lista').innerHTML = listaDocs(); ligarDocs(); }
+          ERP.app.aviso(fs.length + ' documento(s) anexado(s).' +
+            (U.el('nf-arq') && U.el('nf-arq').files && U.el('nf-arq').files.length
+              ? ' A nota fiscal escolhida acima só fica gravada quando você clicar em Salvar.' : ''), 'ok');
         });
         if (U.el('nf-abrir')) U.el('nf-abrir').addEventListener('click', function () { verNota(p); });
         if (U.el('nf-baixar')) U.el('nf-baixar').addEventListener('click', function () { ERP.notasPagar.baixarOriginal(p); });

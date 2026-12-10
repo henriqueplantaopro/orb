@@ -1,0 +1,87 @@
+O QUE MUDOU NESTA VERSAO:
+
+   POR QUE O PIX DO COORDENADOR NAO FICAVA. Nao era a planilha. O
+   arquivo do SAMU esta certo: o leitor reconhece o David, a chave, o
+   CPF e os R$ 2.000,00, e os tres totais fecham em R$ 301.200,00.
+   Eram tres silencios somados.
+
+   PRIMEIRO SILENCIO, e o que resolve o caso: quem lanca produtividade
+   nao tinha permissao no banco para gravar o que a tela dela produz.
+   A importacao escreve em TRES modulos - o lote em Produtividade, o
+   cadastro do medico em Cadastros, o titulo e a parcela em
+   Financeiro. O perfil de Gerencia de produtividade tem alteracao
+   so no primeiro. O sistema tem a valvula certa no navegador (que
+   deixa a produtividade criar o repasse sem poder lancar conta a
+   pagar avulsa); o banco nao tinha valvula nenhuma. O navegador
+   dizia sim e o banco dizia nao.
+
+   SEGUNDO SILENCIO, que escondeu o primeiro: ALTERACAO recusada pelo
+   banco nao devolve erro. Criar recusado grita; alterar recusado
+   devolve "zero linha" e mais nada. Medido num Postgres de verdade
+   com esta mesma seguranca: o comando que completa a chave PIX
+   devolveu UPDATE 0, sem erro, e o campo continuou vazio. A
+   importacao preenchia o cadastro na memoria, o banco ignorava, a
+   tela dava por gravado, e o F5 trazia o cadastro vazio. E a
+   gravacao em lote ainda pedia ao banco para NAO dizer o que havia
+   gravado - era o silencio contratado. E a mesma falha que a v163
+   corrigiu na EXCLUSAO, no outro verbo.
+
+   TERCEIRO: a tela acusava falta onde nao havia. A coluna do credor
+   na previa lia so o cadastro e dizia "completa cadastro - chave
+   PIX" para quem tem a chave no ARQUIVO, uma linha abaixo na mesma
+   tela. Foi esse aviso que mandou alguem reorganizar a planilha.
+   Agora a conta e uma so: cadastro, arquivo e o que foi digitado
+   agora. Falta e so o que, somando as tres fontes, continua
+   faltando.
+
+   O MESMO VALE PARA O PESSOAL: a folha cria titulo e parcela, e o
+   perfil de DP tambem nao tem Financeiro. Mesma causa, consertada
+   junto - e a ficha do funcionario, onde mora a conta bancaria de
+   quem recebe a folha, passou a ser conferida do mesmo jeito.
+
+   DADOS BANCARIOS A MAO, com botao vermelho. Quando falta como
+   pagar o profissional, aparece o botao na linha dele - na previa da
+   importacao e no lancamento ja feito. Aceita PIX (com o tipo da
+   chave aferido pela propria chave) OU banco, agencia e conta, que
+   e o caso de quem nao recebe por PIX. Os tres campos da
+   transferencia sao cobrados juntos: faltando um, o banco recusa a
+   remessa inteira, nao so a linha. Tudo fica na trilha com o valor
+   anterior.
+
+   BLOQUEAR E LIBERAR NO DETALHE DO LANCAMENTO. Bloquear so existia
+   no instante da importacao - quem descobre o contrato pendente no
+   dia seguinte nao tinha onde segurar o pagamento. Agora os dois
+   estao na linha do medico, com motivo obrigatorio nos dois lados.
+   E a tela se atualiza na hora: liberar funcionava e a lista
+   continuava dizendo "bloqueado" ate alguem trocar de aba.
+
+   DETALHE VAZIO DIZ POR QUE ESTA VAZIO. Lancamento cujos titulos nao
+   estao carregados mostrava uma tabela em branco. "Vazio" era duas
+   coisas opostas - o repasse nao chegou ao banco, ou chegou e o seu
+   perfil nao ve o modulo Financeiro - e nenhuma delas se descobre
+   olhando mais forte para a tabela.
+
+   REIMPORTAR ARQUIVO CORRIGIDO VOLTA A OFERECER SUBSTITUIR. A
+   conferencia de "ja lancado" procurava uma chave que deixou de
+   existir na v162 (quando coordenacao e plantao passaram a ser dois
+   titulos). Nenhum medico era reconhecido, a pergunta sobre
+   substituir o fechamento anterior nao aparecia, e o arquivo novo
+   era recusado medico por medico como duplicado.
+
+   ESTEIRA: SITUACAO "SEM FATURAMENTO". Projeto que num mes nao
+   fatura - mutirao que nao houve, mes que o orgao nao autorizou,
+   contrato entre renovacoes - ficava como "Previsto" para sempre,
+   igual a quem esta atrasado. O botao "Nao tem faturamento" esta na
+   linha, pede o motivo e tira a competencia da lista de pendencias;
+   a classificacao nova aparece na barra de filtros e tem volta
+   ("Voltar a faturar"). Em grupo de nota unica, vale para as
+   especialidades todas. Os dois rotulos da aba Cobertura estavam
+   dizendo o contrario do que sao e foram trocados: "nada lancado
+   ainda" para o mes em branco, "sem faturamento neste mes" para a
+   decisao.
+
+   DEPOIS DE RODAR O SQL: os quatro fechamentos de outubro lancados
+   pela gerencia provavelmente estao no banco so pelo cabecalho, sem
+   os medicos. Abra o detalhe de cada um: se a lista vier com a
+   explicacao em vermelho, cancele o lancamento e importe o arquivo
+   de novo - agora grava.

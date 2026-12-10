@@ -465,6 +465,12 @@ ERP.lancamento = (function () {
     const arq = e.target.files && e.target.files[0];
     if (!arq) return;
     arquivoEscolhido = arq; anexoGuardado = null;
+    /* v297: a leitura é assíncrona (o PDF passa pelo pdf.js e demora).
+       Escolhendo dois arquivos em seguida, a leitura do PRIMEIRO podia
+       terminar depois e trocar a nota pela dele — com o nome de um
+       arquivo que não era o escolhido, que então não subia: ficava a
+       chave e só o NOME do arquivo. Leitura velha agora é descartada. */
+    const aindaEste = function () { return arquivoEscolhido === arq; };
     if (/\.pdf$/i.test(arq.name)) {
       nfAtual = { arquivo: arq.name };
       U.setVal('l-origem', 'nota_fiscal');
@@ -472,13 +478,14 @@ ERP.lancamento = (function () {
       const lp = new FileReader();
       lp.onload = function () {
         ERP.danfe.ler(new Uint8Array(lp.result), { cnpjEmpresa: (D.bancos[0] || {}).cnpj })
-          .then(function (r) { aplicarPDF(r, arq.name); });
+          .then(function (r) { if (aindaEste()) aplicarPDF(r, arq.name); });
       };
       lp.readAsArrayBuffer(arq);
       return;
     }
     const leitor = new FileReader();
     leitor.onload = function () {
+      if (!aindaEste()) return;
       try { aplicarNF(lerXML(leitor.result), arq.name); }
       catch (err) { ERP.app.aviso('Não consegui ler este XML como NF-e.', 'erro'); }
     };
@@ -795,7 +802,10 @@ ERP.lancamento = (function () {
       });
       return;
     }
-    if (nfAtual && arquivoEscolhido && arquivoEscolhido.name === nfAtual.arquivo && !anexoGuardado) {
+    /* v297: o arquivo escolhido SEMPRE sobe — antes só subia se o nome
+       batesse com o da nota lida, e quando não batia o título nascia
+       com a chave e só o nome do arquivo, sem o arquivo. */
+    if (arquivoEscolhido && !anexoGuardado) {
       ERP.notasPagar.guardar(arquivoEscolhido).then(function (g) {
         if (g.erro) return ERP.app.aviso(g.erro + ' Nada foi lançado — tente de novo.', 'erro');
         anexoGuardado = g.anexo;
@@ -853,7 +863,9 @@ ERP.lancamento = (function () {
       municipio_iss: nfAtual ? (nfAtual.municipio_iss || '') : '',
       codigo_barras: barrasLido ? barrasLido.codigoBarras : null,
       linha_digitavel: barrasLido ? (barrasLido.linhaDigitavel || '') : null,
-      arquivo: anexoGuardado || (nfAtual ? nfAtual.arquivo : null),
+      /* Só arquivo que está no servidor (ou guardado no registro, no
+         modo local). Nome solto não é anexo. */
+      arquivo: anexoGuardado || (nfAtual && nfAtual.arquivo && typeof nfAtual.arquivo === 'object' ? nfAtual.arquivo : null),
       documentos: docsExtras.map(function (d) {
         return Object.assign({ tipo: d.tipo }, d.anexo); }),
       obs: U.val('l-obs')
