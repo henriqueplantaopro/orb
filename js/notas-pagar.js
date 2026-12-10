@@ -72,8 +72,8 @@ ERP.notasPagar = (function () {
   async function conteudo(an) {
     if (!an) return { erro: 'Sem arquivo anexado.' };
     if (an.so_nome) {
-      return { erro: '"' + an.nome + '" foi lançado antes da v179, quando o lançamento guardava só o nome ' +
-        'do arquivo. Anexe de novo pela Nota fiscal do título.' };
+      return { erro: 'Do arquivo "' + an.nome + '" só o NOME ficou gravado — o arquivo não chegou ao servidor. ' +
+        'Anexe de novo pela Nota fiscal do título.' };
     }
     if (an.dados) {
       try { return { blob: blobDoDataURL(an.dados) }; }
