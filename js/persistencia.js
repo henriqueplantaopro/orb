@@ -1505,6 +1505,13 @@ ERP.persistencia = (function () {
   }
 
   function diferencas() {
+    const t0 = performance.now();
+    try { return diferencasAgora(); } finally {
+      const ms = performance.now() - t0;
+      if (ms > 250) console.info('[ORB desempenho] comparação para gravar: ' + Math.round(ms) + 'ms');
+    }
+  }
+  function diferencasAgora() {
     const st = ERP.store.st;
     const mudou = [];
     const fora = degradadas.map(function (d) { return d.nome; });
@@ -2131,10 +2138,25 @@ ERP.persistencia = (function () {
 
   function falhasGravacao() { return falhasDaSessao.slice(); }
 
+  /* v294: AGENDAR É CHAMADO A CADA FUNÇÃO DO STORE — e um redesenho
+     de tela chama o store dezenas de milhares de vezes (saldo, pode,
+     nome…). Cada chamada desmontava e remontava um temporizador. Agora
+     só marca a hora do último toque; o temporizador, um só, confere
+     ao vencer se houve toque nos últimos 400ms e, se houve, espera o
+     resto. Mesmo efeito (grava 400ms depois do último movimento), sem
+     o custo. */
+  let ultimoToque = 0;
   function agendar() {
     if (!ligado) return;
-    if (agendado) clearTimeout(agendado);
-    agendado = setTimeout(function () { agendado = null; sincronizar(); }, ESPERA);
+    ultimoToque = Date.now();
+    if (agendado) return;
+    const vencer = function () {
+      const falta = ESPERA - (Date.now() - ultimoToque);
+      if (falta > 5) { agendado = setTimeout(vencer, falta); return; }
+      agendado = null;
+      sincronizar();
+    };
+    agendado = setTimeout(vencer, ESPERA);
   }
 
   /* HÁ ALTERAÇÃO ESPERANDO PARA SER GRAVADA?

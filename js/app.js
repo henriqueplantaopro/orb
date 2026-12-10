@@ -356,7 +356,21 @@ ERP.app = (function () {
     }
   }
 
-  function abrirModulo(id) {
+  /* v294: medir o que demora. Tela que passa de meio segundo para
+     desenhar deixa um aviso no console ("[ORB desempenho] …"): é o
+     que permite achar a lentidão com os dados de verdade. */
+  function medir(nome, fn) {
+    return function () {
+      const t0 = performance.now();
+      try { return fn.apply(this, arguments); } finally {
+        const ms = performance.now() - t0;
+        if (ms > 500) console.info('[ORB desempenho] ' + nome + (arguments[0] ? ' ' + arguments[0] : '') + ': ' + Math.round(ms) + 'ms');
+      }
+    };
+  }
+  function abrirModulo(id) { return medido_abrirModulo.apply(this, arguments); }
+  const medido_abrirModulo = medir('abrir módulo', function () { return abrirModuloAgora.apply(this, arguments); });
+  function abrirModuloAgora(id) {
     moduloAberto = id;
     /* Trocar de módulo é um bom momento para buscar o que mudou:
        a pessoa está mudando de assunto, e meio segundo de espera
@@ -477,7 +491,9 @@ ERP.app = (function () {
     }
   }
 
-  function abrirAba(nome) {
+  function abrirAba(nome) { return medido_abrirAba.apply(this, arguments); }
+  const medido_abrirAba = medir('abrir aba', function () { return abrirAbaAgora.apply(this, arguments); });
+  function abrirAbaAgora(nome) {
     if (restrito() && nome !== 'contas') nome = 'contas';
     const botao = U.el('sub-abas').querySelector('[data-aba="' + nome + '"]');
     if (botao) mostrarArea(botao.dataset.area);
@@ -838,7 +854,9 @@ ERP.app = (function () {
      ficava mostrando o estado anterior — trocar de aba e voltar
      "consertava", o que é pior que um erro claro: a pessoa vê dois
      números diferentes para a mesma coisa e não sabe qual vale. */
-  function redesenhar() {
+  function redesenhar() { return medido_redesenhar.apply(this, arguments); }
+  const medido_redesenhar = medir('redesenhar tela', function () { return redesenharAgora.apply(this, arguments); });
+  function redesenharAgora() {
     /* v283: as permissões dos botões também — no login, o app monta
        ANTES de saber quem entrou, e o "+ Novo lançamento" ficava
        travado com o estado de outro usuário (perfil que não enxerga
