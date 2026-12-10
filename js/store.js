@@ -15087,6 +15087,22 @@ ERP.store = (function () {
       .filter(function (w) { return w && /^[\x20-\x7e]+$/.test(w); }).join(' ');
   }
 
+  /* Dois históricos do mesmo lançamento escritos de jeitos diferentes:
+     começam iguais e o trecho em comum é a maior parte do mais curto
+     ("…REMET.GRUPO HOSPITA" × "…REMET.GRUPO H. C. S"). Dois PIX de
+     pessoas diferentes ("PIX RECEBIDO FULANO" × "PIX RECEBIDO
+     BELTRANO") só têm em comum o começo genérico — não passam. */
+  function historicosParecidos(a, b) {
+    a = String(a || '').replace(/[^A-Z0-9]/g, '');
+    b = String(b || '').replace(/[^A-Z0-9]/g, '');
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const menor = Math.min(a.length, b.length);
+    let i = 0;
+    while (i < menor && a[i] === b[i]) i++;
+    return i >= 12 && i >= menor * 0.75;
+  }
+
   function importarExtrato(bancoId, lido, nomeArquivo) {
     if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
     if (!bancoId) return { erro: 'Escolha a conta bancária.' };
@@ -15185,16 +15201,50 @@ ERP.store = (function () {
     guardarAgendados(bancoId);
     let novos = 0, repetidos = 0, saldosIgnorados = 0, futuros = 0, manuaisConfirmadas = 0;
     const datas = [];
-    lido.lancamentos.forEach(function (l) {
+    /* v295: o MESMO lançamento com histórico e FITID diferentes.
+       Um recebimento de 09/12 de R$ 1.769.175,55 entrou duas vezes:
+       um arquivo trouxe "TRANSF ELET DISPON REMET.GRUPO HOSPITA" e o
+       outro "TRANSF ELET DISPON REMET.GRUPO H. C. S" — o banco abrevia
+       o nome do remetente de jeitos diferentes conforme o formato, e
+       o FITID muda a cada exportação. Nenhuma das duas chaves batia.
+       Agora, depois das chaves exatas, uma linha do arquivo com a
+       mesma data e o mesmo valor de uma linha que já está na conta é
+       a mesma quando os históricos começam iguais (a maior parte do
+       texto em comum). Cada linha do sistema continua explicando uma
+       só: dois lançamentos iguais no mesmo arquivo seguem sendo dois. */
+    const porDiaValor = {};
+    st.linhas.forEach(function (x) {
+      if (x.banco !== bancoId || agendadoGuardado(x) || ehLinhaManual(x)) return;
+      const k = x.data + '|' + centavos(x.valor);
+      (porDiaValor[k] = porDiaValor[k] || []).push(x);
+    });
+    const duplicadasProvaveis = [];
+    /* 1ª passada: as chaves exatas primeiro, para a comparação
+       aproximada de uma linha não roubar a linha do sistema que é
+       exatamente a de outra do mesmo arquivo. */
+    const exata = lido.lancamentos.map(function (l) {
+      if (ehLinhaDeSaldo(l.memo) || (l.data && l.data > corte)) return null;
+      return tirar(jaTem.fit[porFitid(l)]) || tirar(jaTem.ass[assinatura(l)]) || null;
+    });
+    lido.lancamentos.forEach(function (l, i) {
       if (ehLinhaDeSaldo(l.memo)) { saldosIgnorados++; return; }
       if (l.data && l.data > corte) { futuros++; return; }
-      if (tirar(jaTem.fit[porFitid(l)]) || tirar(jaTem.ass[assinatura(l)])) { repetidos++; return; }
+      if (exata[i]) { repetidos++; return; }
       const manual = tirar(jaTem.man[l.data + '|' + centavos(l.valor)]);
       if (manual) {
         const m = st.linhas.find(function (x) { return x.id === manual; });
         m.confirmada_no_arquivo = nomeArquivo || 'arquivo';
         m.memo_banco = l.memo;
         repetidos++; manuaisConfirmadas++; return;
+      }
+      const hl = historicoComparavel(l.memo);
+      const parecida = (porDiaValor[l.data + '|' + centavos(l.valor)] || []).find(function (x) {
+        return !usadas.has(x.id) && historicosParecidos(hl, historicoComparavel(x.memo));
+      });
+      if (parecida) {
+        usadas.add(parecida.id);
+        duplicadasProvaveis.push({ data: l.data, valor: l.valor, memo: l.memo, memo_sistema: parecida.memo });
+        repetidos++; return;
       }
       const chave = bancoId + '|' + (l.fitid || '') + '|' + l.data + '|' + centavos(l.valor);
       if (l.data) datas.push(l.data);
@@ -15223,6 +15273,7 @@ ERP.store = (function () {
        conferência de saldo caía com dois cliques. */
     if (!novos) {
       return { ok: true, novos: 0, repetidos: repetidos, saldos_ignorados: saldosIgnorados, futuros: futuros, manuais_confirmadas: manuaisConfirmadas, extrato: null,
+        duplicadas_provaveis: duplicadasProvaveis,
         aviso: 'Este extrato já tinha sido importado: nenhum lançamento novo. ' +
           'A conferência de saldo anterior continua valendo.' };
     }
@@ -15231,7 +15282,7 @@ ERP.store = (function () {
       novos + ' lançamento(s)' + (repetidos ? ', ' + repetidos + ' já existiam' : '') +
       ' · ' + (D.banco ? '' : '') + U.fData(lido.periodo.ini));
     return { ok: true, novos: novos, repetidos: repetidos, saldos_ignorados: saldosIgnorados, futuros: futuros,
-      manuais_confirmadas: manuaisConfirmadas, extrato: ext };
+      manuais_confirmadas: manuaisConfirmadas, duplicadas_provaveis: duplicadasProvaveis, extrato: ext };
   }
 
   /* ── AGENDAMENTO DO BANCO NÃO É MOVIMENTO (v223) ────────
@@ -18361,7 +18412,11 @@ ERP.store = (function () {
       else { alvo.fornecedor = null; alvo.conta = null; }
     }
     alvo.itens = itens.map(function (i) {
-      return { centro: i.centro, valor: Math.round((i.valor || 0) * 100) / 100 };
+      const it = { centro: i.centro, valor: Math.round((i.valor || 0) * 100) / 100 };
+      /* v295: no contrato de fornecedor a linha guarda a parte do
+         rateio (%) — o valor de cada mês vem da programação. */
+      if (parte === 'fornecedor' && Number(i.pct) > 0) it.pct = Math.round(Number(i.pct) * 100) / 100;
+      return it;
     });
     alvo.valor_mensal = Math.round(alvo.itens.reduce(function (s2, i) { return s2 + i.valor; }, 0) * 100) / 100;
     alvo.pagamentos_variaveis = !!d.pagamentos_variaveis;
@@ -19024,9 +19079,21 @@ ERP.store = (function () {
        quanto cada projeto pesa. No cronograma variável o valor de
        cada parcela vem do cronograma, e as linhas servem só para a
        proporção — está dito na tela. */
-    const base = (c.itens || []).filter(function (i) { return i.centro && i.valor > 0; });
-    if (!base.length) return { erro: 'O contrato não tem linha de projeto com valor — sem isso não há rateio.' };
-    const somaItens = base.reduce(function (s2, i) { return s2 + i.valor; }, 0);
+    /* v295: o peso de cada linha é o % do rateio quando existe; senão
+       o valor da linha (contratos antigos). Um centro só vale 100%,
+       com ou sem valor — era aqui que o contrato com parcelas
+       variadas e sem "valor mensal" parava: "não tem linha de
+       projeto com valor". */
+    const peso = function (i) { return Number(i.pct) > 0 ? Number(i.pct) : (Number(i.valor) || 0); };
+    const comCentro = (c.itens || []).filter(function (i) { return i.centro; });
+    let base = comCentro.filter(function (i) { return peso(i) > 0; });
+    if (!base.length && comCentro.length === 1) base = [Object.assign({}, comCentro[0], { pct: 100 })];
+    if (!base.length) {
+      return { erro: comCentro.length
+        ? 'Informe o % de cada centro de custo do contrato — sem isso não há rateio.'
+        : 'O contrato não tem centro de custo — edite e escolha ao menos um.' };
+    }
+    const somaItens = base.reduce(function (s2, i) { return s2 + peso(i); }, 0);
     let acum = 0;
     const rateio = base.map(function (i, ix) {
       /* A sobra de centavos do percentual vai na última linha, como
@@ -19034,7 +19101,7 @@ ERP.store = (function () {
          e não 99,99. */
       const pct = ix === base.length - 1
         ? Math.round((100 - acum) * 100) / 100
-        : Math.round((i.valor / somaItens) * 10000) / 100;
+        : Math.round((peso(i) / somaItens) * 10000) / 100;
       acum = Math.round((acum + pct) * 100) / 100;
       return { centro: i.centro, pct: pct };
     });

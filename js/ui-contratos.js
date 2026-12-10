@@ -135,7 +135,7 @@ ERP.contratos = (function () {
       '<b>Contas a pagar</b> · ' +
       (cron.length
         ? (c.pagamentos_variaveis
-            ? 'cronograma digitado — ' + cron.length + ' parcela(s), ' + U.brl(total)
+            ? 'cronograma do contrato — ' + cron.length + ' parcela(s), ' + U.brl(total)
             : 'previsão mensal — ' + cron.length + ' parcela(s) ' +
               (c.vigencia_fim
                 ? 'até ' + U.fData(c.vigencia_fim)
@@ -437,7 +437,15 @@ ERP.contratos = (function () {
      porque é a mesma história: lista editável que a tela monta e
      o store valida. */
   let parcelas = [];
-  let montagem = {};   // v287: valores do "Montar parcelas" enquanto o formulário está aberto
+  /* v295: COMO O CONTRATO PAGA — três jeitos, escolhidos numa caixa:
+     'fixas'    parcelas iguais e mensais: 1ª data, última data (ou
+                quantidade) e o valor de cada uma;
+     'entrada'  entrada + parcelas iguais: entrada e data, valor e
+                quantidade das parcelas e o 1º vencimento;
+     'variadas' valores e datas sem regra, um a um.
+     O valor de cada mês vem DAQUI, não mais do "valor mensal" das
+     linhas de centro de custo — elas passam a dizer só o rateio (%). */
+  let prog = { modo: 'fixas' };
 
   /* Cliente ou projeto que ainda não existe se cadastra daqui, sem
      perder o que já foi digitado: o formulário é guardado, o cadastro
@@ -467,8 +475,8 @@ ERP.contratos = (function () {
       aviso_rescisao_dias: U.val('ct-aviso'), garantia: U.val('ct-garantia'),
       contato_cobranca: U.val('ct-contato'),
       observacao: U.val('ct-obs'), itens: itens.slice(),
-      pagamentos_variaveis: U.el('ct-var') ? U.el('ct-var').checked : false,
-      parcelas_previstas: parcelas.slice(),
+      _prog: (lerProg(), Object.assign({}, prog)),
+      parcelas_previstas: (lerParcelas(), parcelas.slice()),
       encerrado: U.el('ct-enc') ? U.el('ct-enc').checked : false
     };
   }
@@ -506,12 +514,25 @@ ERP.contratos = (function () {
     const c = rascunho ? Object.assign({}, base || {}, rascunho) : base;
     itensFornecedor = fornec;
     itens = (c && c.itens && c.itens.length)
-      ? c.itens.map(function (i) { return { centro: i.centro, valor: i.valor }; })
+      ? c.itens.map(function (i) { return { centro: i.centro, valor: i.valor, pct: i.pct }; })
       : [{ centro: '', valor: 0 }];
-    montagem = {};
+    if (fornec) {
+      /* O rateio em %: contrato antigo só tem valor por linha — a
+         proporção sai dele. Uma linha só é 100%. */
+      const soma = itens.reduce(function (s0, i) { return s0 + (Number(i.valor) || 0); }, 0);
+      let acum = 0;
+      itens.forEach(function (i, ix) {
+        if (i.pct > 0) return;
+        if (itens.length === 1) { i.pct = 100; return; }
+        i.pct = !(soma > 0) ? 0 : (ix === itens.length - 1 ? Math.round((100 - acum) * 100) / 100
+          : Math.round((Number(i.valor) || 0) / soma * 10000) / 100);
+        acum += i.pct;
+      });
+    }
     parcelas = (c && c.parcelas_previstas && c.parcelas_previstas.length)
       ? c.parcelas_previstas.map(function (p) { return { venc: p.venc, valor: p.valor, obs: p.obs || '' }; })
       : [];
+    prog = (rascunho && rascunho._prog) ? Object.assign({}, rascunho._prog) : inferirProg(c);
 
     ERP.app.modal({
       titulo: (id ? 'Contrato ' + (c ? c.numero : '') : 'Novo contrato') +
@@ -654,7 +675,7 @@ ERP.contratos = (function () {
           '<div><label>Contato do cliente para cobrança</label><input id="ct-contato" placeholder="nome / e-mail / telefone" value="' +
             U.esc(c ? (c.contato_cobranca || '') : '') + '"></div></div>' +
         '<h2 style="font-size:12px;margin:14px 0 6px">' +
-          (fornec ? 'Centro de custo e valor mensal' : 'Projeto deste contrato e valor mensal') +
+          (fornec ? 'Centro de custo e rateio (%)' : 'Projeto deste contrato e valor mensal') +
           (S.podeCadastrarClienteProjeto()
             ? '<button class="btn-ghost" id="ct-novo-pj" type="button" style="float:right;padding:0">' +
               '+ cadastrar projeto</button>' : '') + '</h2>' +
@@ -664,12 +685,15 @@ ERP.contratos = (function () {
            tem o seu próprio caminho. */
         (fornec
           ? '<h2 style="font-size:12px;margin:14px 0 6px">Programação de pagamento</h2>' +
-            '<label style="display:flex;gap:7px;align-items:flex-start;font-weight:400">' +
-              '<input type="checkbox" id="ct-var" style="width:auto;margin-top:3px"' +
-              (c && c.pagamentos_variaveis ? ' checked' : '') + '> ' +
-              '<span>Pagamentos variáveis — entrada + parcelas, ou datas e valores um a um<br>' +
-              '<span class="sub">Sem marcar, o sistema prevê uma parcela por mês dentro da vigência, ' +
-              'no dia de vencimento combinado, pelo valor mensal das linhas de projeto.</span></span></label>' +
+            '<div class="ct-modos" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px">' +
+              [['fixas', 'Parcelas fixas e mensais', 'mesmo valor todo mês'],
+               ['entrada', 'Entrada + parcelas iguais', 'entrada e depois parcelas do mesmo valor'],
+               ['variadas', 'Pagamentos variados', 'datas e valores sem regra, um a um']].map(function (o) {
+                return '<label class="cartao" style="display:flex;gap:7px;align-items:flex-start;font-weight:400;padding:8px;cursor:pointer;margin:0">' +
+                  '<input type="radio" name="ct-modo" value="' + o[0] + '" style="width:auto;margin-top:3px"' +
+                  (prog.modo === o[0] ? ' checked' : '') + '> <span><b>' + o[1] + '</b><br><span class="sub">' + o[2] + '</span></span></label>';
+              }).join('') +
+            '</div>' +
             '<div id="ct-cron"></div>'
           : '') +
         /* v280: os documentos sobem no próprio cadastro (antes só
@@ -692,9 +716,30 @@ ERP.contratos = (function () {
         : []).concat([{ txt: idEmEdicao ? 'Salvar' : 'Cadastrar', cls: 'btn-aprovar', fn: function () {
         lerItens();
         lerParcelas();
+        let progG = null;
+        if (fornec) {
+          lerProg();
+          progG = gerarDoModo();
+          if (progG.erro) return ERP.app.aviso(progG.erro, 'erro');
+          /* O valor de cada linha de centro de custo vem do rateio
+             sobre o valor de referência do mês; a sobra de centavos
+             vai na última linha. */
+          const comCentro = itens.filter(function (i) { return i.centro; });
+          if (comCentro.length === 1 && !(comCentro[0].pct > 0)) comCentro[0].pct = 100;
+          const somaPct = Math.round(comCentro.reduce(function (s0, i) { return s0 + (Number(i.pct) || 0); }, 0) * 100) / 100;
+          if (comCentro.length && somaPct !== 100) {
+            return ERP.app.aviso('O rateio entre os centros de custo soma ' + U.num(somaPct) + '% — tem de dar 100%.', 'erro');
+          }
+          let acumV = 0;
+          comCentro.forEach(function (i, ix) {
+            i.valor = ix === comCentro.length - 1 ? Math.round((progG.ref - acumV) * 100) / 100
+              : Math.round(progG.ref * i.pct) / 100;
+            acumV = Math.round((acumV + i.valor) * 100) / 100;
+          });
+        }
         const r = S.salvarContrato({
-          pagamentos_variaveis: U.el('ct-var') ? U.el('ct-var').checked : false,
-          parcelas_previstas: parcelas,
+          pagamentos_variaveis: fornec ? true : false,
+          parcelas_previstas: fornec ? progG.parcelas : [],
           id: idEmEdicao, numero: U.val('ct-num'), tipo: U.val('ct-tipo'),
           processo: U.val('ct-proc'),
           /* parte vem da aba (contrato novo) ou do próprio contrato */
@@ -754,13 +799,22 @@ ERP.contratos = (function () {
       aoAbrir: function () {
         renderItens();
         renderCronograma();
-        if (U.el('ct-var')) {
-          U.el('ct-var').addEventListener('change', function () {
-            lerParcelas();
-            if (this.checked && !parcelas.length) parcelas = [{ venc: '', valor: 0, obs: '' }];
+        document.querySelectorAll('input[name="ct-modo"]').forEach(function (rd) {
+          rd.addEventListener('change', function () {
+            lerProg(); lerParcelas();
+            const antes = prog.modo;
+            /* Passar para "variados" leva junto o que já estava
+               montado: dá para partir das parcelas e ajustar uma ou
+               outra. */
+            if (this.value === 'variadas' && antes !== 'variadas') {
+              const g = gerarDoModo();
+              if (!g.erro && g.parcelas.length) parcelas = g.parcelas.map(function (p) { return Object.assign({}, p); });
+            }
+            prog.modo = this.value;
+            if (prog.modo === 'variadas' && !parcelas.length) parcelas = [{ venc: '', valor: 0, obs: '' }];
             renderCronograma();
           });
-        }
+        });
         if (rascunho) {
           [['ct-dia-venc', 'dia_vencimento'], ['ct-prazo', 'prazo_dias'], ['ct-dia-nf', 'dia_entrega_nf'],
            ['ct-multa', 'multa_atraso_pct'], ['ct-juros', 'juros_mes_pct'], ['ct-corr', 'correcao_atraso'],
@@ -791,6 +845,7 @@ ERP.contratos = (function () {
   function renderItens() {
     const box = U.el('ct-itens');
     const total = itens.reduce(function (s, i) { return s + (i.valor || 0); }, 0);
+    const totalPct = Math.round(itens.reduce(function (s, i) { return s + (Number(i.pct) || 0); }, 0) * 100) / 100;
     const porUni = {};
     /* Projeto INATIVO que já está no contrato continua na lista (com
        a marca): antes ele não aparecia no select, e salvar o contrato
@@ -848,12 +903,19 @@ ERP.contratos = (function () {
                 U.esc(c.curto) + (c.codigo ? ' · ' + U.esc(c.codigo) : '') + (c.ativo ? '' : ' (inativo)') + '</option>';
             }).join('') + '</optgroup>';
           }).join('') + '</select>' +
-        '<input class="num" data-i="' + ix + '" data-c="valor" inputmode="decimal" value="' + U.num(i.valor) + '">' +
+        (itensFornecedor
+          /* v295: no contrato de fornecedor a linha diz só a parte
+             do centro de custo (%); o valor sai da programação. */
+          ? '<input class="num" data-i="' + ix + '" data-c="pct" inputmode="decimal" title="% do rateio" value="' + U.num(i.pct || 0) + '">'
+          : '<input class="num" data-i="' + ix + '" data-c="valor" inputmode="decimal" value="' + U.num(i.valor) + '">') +
         '<button class="btn-ghost" data-rem="' + ix + '" type="button">✕</button>' +
       '</div>';
     }).join('') +
     '<div class="rateio-pe"><button class="btn-sm" id="ct-add-item" type="button">+ outra linha</button>' +
-      '<span class="soma">' + U.brl(total) + ' / mês</span></div>';
+      (itensFornecedor
+        ? '<span class="soma"' + (totalPct === 100 || itens.length === 1 ? '' : ' style="color:#b42318"') + '>' +
+          (itens.length === 1 ? '100% neste centro' : U.num(totalPct) + '% de 100%') + '</span></div>'
+        : '<span class="soma">' + U.brl(total) + ' / mês</span></div>');
 
     box.querySelectorAll('select,input').forEach(function (e) {
       e.addEventListener('change', function () {
@@ -936,7 +998,7 @@ ERP.contratos = (function () {
 
     U.el('ct-add-item').addEventListener('click', function () {
       lerItens();
-      itens.push({ centro: '', valor: 0 });
+      itens.push({ centro: '', valor: 0, pct: 0 });
       renderItens();
     });
   }
@@ -946,105 +1008,172 @@ ERP.contratos = (function () {
      paga a cada 20 dias com as primeiras parcelas maiores — e para
      esse não há regra que o sistema deduza: quem lê o contrato
      digita. */
+  /* Qual dos três jeitos um contrato já salvo usa: o cronograma
+     guardado diz. Parcelas mensais do mesmo valor → fixas; a primeira
+     marcada "Entrada" e as demais iguais e mensais → entrada; o resto
+     → variados. Contrato antigo sem cronograma (mensal pela vigência)
+     → fixas, com o valor mensal e o dia de vencimento dele. */
+  function inferirProg(c) {
+    const p = { modo: 'fixas' };
+    if (!c) return p;
+    const lista = (c.parcelas_previstas || []).filter(function (x) { return x.venc; })
+      .slice().sort(function (a, b) { return String(a.venc).localeCompare(String(b.venc)); });
+    const mensais = function (ls) {
+      return ls.every(function (x, i) {
+        return i === 0 || (x.valor === ls[0].valor && x.venc === U.addMeses(ls[0].venc, i));
+      });
+    };
+    if (!c.pagamentos_variaveis) {
+      const cron = S.cronogramaContrato(c);
+      if (cron.length) { p.primeira = cron[0].venc; p.n = cron.length; p.valor = cron[0].valor; }
+      return p;
+    }
+    if (!lista.length) return { modo: 'variadas' };
+    if (lista.length >= 1 && mensais(lista)) {
+      return { modo: 'fixas', primeira: lista[0].venc, n: lista.length, valor: lista[0].valor };
+    }
+    if (lista.length >= 2 && /^entrada/i.test(lista[0].obs || '') && mensais(lista.slice(1))) {
+      return { modo: 'entrada', entrada: lista[0].valor, dtEntrada: lista[0].venc,
+        valorParc: lista[1].valor, nParc: lista.length - 1, primeiroParc: lista[1].venc };
+    }
+    return { modo: 'variadas' };
+  }
+
+  function lerProg() {
+    const r = document.querySelector('input[name="ct-modo"]:checked');
+    if (r) prog.modo = r.value;
+    const v = function (id) { return U.el(id) ? U.val(id) : undefined; };
+    if (prog.modo === 'fixas' && U.el('cpf-primeira')) {
+      prog.primeira = v('cpf-primeira'); prog.ultima = v('cpf-ultima');
+      prog.n = parseInt(v('cpf-n'), 10) || 0; prog.valor = U.parseValor(v('cpf-valor'));
+    }
+    if (prog.modo === 'entrada' && U.el('cpe-entrada')) {
+      prog.entrada = U.parseValor(v('cpe-entrada')); prog.dtEntrada = v('cpe-dt-entrada');
+      prog.valorParc = U.parseValor(v('cpe-valor')); prog.nParc = parseInt(v('cpe-n'), 10) || 0;
+      prog.primeiroParc = v('cpe-1venc');
+    }
+    return prog;
+  }
+
+  /* As parcelas que o jeito escolhido produz, e o valor de
+     referência do mês (base do rateio e do "valor mensal" da lista). */
+  function gerarDoModo() {
+    const x = prog;
+    const r2 = function (n) { return Math.round((Number(n) || 0) * 100) / 100; };
+    if (x.modo === 'fixas') {
+      if (!x.primeira) return { erro: 'Informe a data da primeira parcela.' };
+      if (!(x.valor > 0)) return { erro: 'Informe o valor de cada parcela.' };
+      if (x.ultima && x.ultima < x.primeira) return { erro: 'A última parcela está antes da primeira.' };
+      /* Sem última data nem quantidade: até o fim da vigência. */
+      const fim = x.ultima || (x.n ? '' : U.val('ct-fim'));
+      if (!x.n && !fim) return { erro: 'Informe a data da última parcela ou a quantidade de parcelas.' };
+      const ls = [];
+      for (let i = 0; i < 600; i++) {
+        const venc = U.addMeses(x.primeira, i);
+        if (x.n ? i >= x.n : venc > fim) break;
+        ls.push({ venc: venc, valor: r2(x.valor), obs: '' });
+      }
+      if (!ls.length) return { erro: 'Nenhuma parcela entre a primeira e a última data.' };
+      ls.forEach(function (p, i) { p.obs = 'Parcela ' + (i + 1) + '/' + ls.length; });
+      return { parcelas: ls, ref: r2(x.valor) };
+    }
+    if (x.modo === 'entrada') {
+      if (!(x.entrada > 0)) return { erro: 'Informe o valor da entrada.' };
+      if (!x.dtEntrada) return { erro: 'Informe a data da entrada.' };
+      if (!(x.valorParc > 0)) return { erro: 'Informe o valor de cada parcela depois da entrada.' };
+      if (!(x.nParc >= 1)) return { erro: 'Informe a quantidade de parcelas depois da entrada.' };
+      if (!x.primeiroParc) return { erro: 'Informe o vencimento da primeira parcela depois da entrada.' };
+      const ls = [{ venc: x.dtEntrada, valor: r2(x.entrada), obs: 'Entrada' }];
+      for (let i = 0; i < x.nParc; i++) {
+        ls.push({ venc: U.addMeses(x.primeiroParc, i), valor: r2(x.valorParc), obs: 'Parcela ' + (i + 1) + '/' + x.nParc });
+      }
+      return { parcelas: ls, ref: r2(x.valorParc) };
+    }
+    lerParcelas();
+    const ls = parcelas.filter(function (p) { return p.venc || Number(p.valor) > 0; })
+      .map(function (p) { return { venc: p.venc, valor: r2(p.valor), obs: p.obs || '' }; });
+    if (!ls.length) return { erro: 'Informe ao menos uma parcela com data e valor.' };
+    const tot = ls.reduce(function (s0, p) { return s0 + p.valor; }, 0);
+    /* Sem valor mensal de verdade: a média das parcelas é a referência. */
+    return { parcelas: ls, ref: r2(tot / ls.length) };
+  }
+
+  /* ── programação de pagamento ───────────────────────────
+     Os campos do jeito escolhido e, embaixo, as parcelas que ele
+     produz. Nos variados a tabela é editável linha a linha. */
   function renderCronograma() {
     const box = U.el('ct-cron');
     if (!box) return;
-    const ligado = U.el('ct-var') && U.el('ct-var').checked;
-    if (!ligado) { box.innerHTML = ''; return; }
-    const total = parcelas.reduce(function (s, p) { return s + (Number(p.valor) || 0); }, 0);
-    /* v287: montar o cronograma de uma vez — valor total, entrada e
-       número de parcelas; o sistema dilui o restante mês a mês (o
-       centavo que sobra da divisão vai na última). Contrato de dois
-       anos não pode custar 26 digitações. As linhas geradas continuam
-       editáveis embaixo. */
-    const m = montagem;
-    box.innerHTML =
-      '<div class="cartao" style="padding:10px;margin:6px 0;background:#fafbfc">' +
-        '<div style="font-weight:600;margin-bottom:6px">Montar parcelas automaticamente</div>' +
-        '<div class="grade-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">' +
-          '<div><label>Valor total do contrato</label><input class="num" inputmode="decimal" id="ctm-total" value="' + (m.total ? U.num(m.total) : '') + '"></div>' +
-          '<div><label>Entrada (valor)</label><input class="num" inputmode="decimal" id="ctm-entrada" value="' + (m.entrada ? U.num(m.entrada) : '') + '" placeholder="0,00 = sem entrada"></div>' +
-          '<div><label>Data da entrada</label><input type="date" id="ctm-dt-entrada" value="' + (m.dtEntrada || '') + '"></div>' +
-          '<div><label>Nº de parcelas do restante</label><input type="number" min="1" max="360" id="ctm-n" value="' + (m.n || '') + '"></div>' +
-          '<div><label>1º vencimento</label><input type="date" id="ctm-1venc" value="' + (m.primeiro || '') + '"></div>' +
-          '<div><label>Intervalo</label><select id="ctm-int">' +
-            [['1', 'mensal'], ['2', 'bimestral'], ['3', 'trimestral'], ['6', 'semestral'], ['12', 'anual']].map(function (o) {
-              return '<option value="' + o[0] + '"' + (String(m.intervalo || 1) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
-            }).join('') + '</select></div>' +
-        '</div>' +
-        '<div id="ctm-resumo" class="sub" style="margin:6px 0"></div>' +
-        '<button class="btn-sm" type="button" id="ctm-gerar">Gerar parcelas</button>' +
-      '</div>' +
-      '<table style="margin:6px 0"><thead><tr>' +
-      '<th style="width:140px">Vencimento</th><th class="num" style="width:140px">Valor</th>' +
-      '<th>Observação</th><th style="width:34px"></th></tr></thead><tbody>' +
-      parcelas.map(function (p, i) {
-        return '<tr>' +
-          '<td><input type="date" data-p="venc" data-i="' + i + '" value="' + (p.venc || '') + '"></td>' +
-          '<td><input class="num" inputmode="decimal" data-p="valor" data-i="' + i + '" value="' +
-            U.num(p.valor || 0) + '"></td>' +
-          '<td><input data-p="obs" data-i="' + i + '" placeholder="entrada, medição 1…" value="' +
-            U.esc(p.obs || '') + '"></td>' +
-          '<td><button type="button" class="btn-sm btn-cancelar" data-p-rem="' + i + '">×</button></td></tr>';
-      }).join('') +
-      '<tr class="total"><td>' + parcelas.length + ' parcela(s)</td>' +
-      '<td class="num">' + U.brl(total) + '</td><td colspan="2"></td></tr>' +
-      '</tbody></table>' +
-      '<div class="ap-acoes"><button class="btn-sm" type="button" id="ct-add-parc">+ parcela</button>' +
-      '<span class="sub">As linhas de projeto acima definem o RATEIO por projeto; ' +
-      'o cronograma define as datas e os valores.</span></div>';
+    const x = prog;
+    const campo = function (rot, id, val, tipo, extra) {
+      return '<div><label for="' + id + '">' + rot + '</label><input id="' + id + '"' +
+        (tipo === 'data' ? ' type="date"' : tipo === 'int' ? ' type="number" min="1" max="600"' : ' class="num" inputmode="decimal"') +
+        ' value="' + (val === undefined || val === null || val === 0 || val === '' ? '' : (tipo === 'valor' ? U.num(val) : U.esc(String(val)))) + '"' +
+        (extra || '') + '></div>';
+    };
+    const grade = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">';
+    if (x.modo === 'fixas') {
+      box.innerHTML = grade +
+          campo('Data da 1ª parcela', 'cpf-primeira', x.primeira, 'data') +
+          campo('Data da última parcela', 'cpf-ultima', x.ultima, 'data') +
+          campo('ou quantidade de parcelas', 'cpf-n', x.n, 'int') +
+          campo('Valor de cada parcela', 'cpf-valor', x.valor, 'valor') +
+        '</div><div class="sub" style="margin:4px 0">Preencha a última data <b>ou</b> a quantidade. ' +
+        'Sem nenhuma das duas, as parcelas vão até o fim da vigência.</div>' +
+        '<div id="ct-prev"></div>';
+    } else if (x.modo === 'entrada') {
+      box.innerHTML = grade +
+          campo('Valor da entrada', 'cpe-entrada', x.entrada, 'valor') +
+          campo('Data da entrada', 'cpe-dt-entrada', x.dtEntrada, 'data') +
+          campo('Valor de cada parcela', 'cpe-valor', x.valorParc, 'valor') +
+          campo('Quantidade de parcelas', 'cpe-n', x.nParc, 'int') +
+          campo('1º vencimento das parcelas', 'cpe-1venc', x.primeiroParc, 'data') +
+        '</div><div id="ct-prev"></div>';
+    } else {
+      const total = parcelas.reduce(function (s, p) { return s + (Number(p.valor) || 0); }, 0);
+      box.innerHTML =
+        '<table style="margin:6px 0"><thead><tr>' +
+        '<th style="width:140px">Vencimento</th><th class="num" style="width:140px">Valor</th>' +
+        '<th>Observação</th><th style="width:34px"></th></tr></thead><tbody>' +
+        parcelas.map(function (p, i) {
+          return '<tr>' +
+            '<td><input type="date" data-p="venc" data-i="' + i + '" value="' + (p.venc || '') + '"></td>' +
+            '<td><input class="num" inputmode="decimal" data-p="valor" data-i="' + i + '" value="' +
+              U.num(p.valor || 0) + '"></td>' +
+            '<td><input data-p="obs" data-i="' + i + '" placeholder="entrada, medição 1…" value="' +
+              U.esc(p.obs || '') + '"></td>' +
+            '<td><button type="button" class="btn-sm btn-cancelar" data-p-rem="' + i + '">×</button></td></tr>';
+        }).join('') +
+        '<tr class="total"><td>' + parcelas.length + ' parcela(s)</td>' +
+        '<td class="num">' + U.brl(total) + '</td><td colspan="2"></td></tr>' +
+        '</tbody></table>' +
+        '<div class="ap-acoes"><button class="btn-sm" type="button" id="ct-add-parc">+ parcela</button></div>';
+    }
 
-    const lerMontagem = function () {
-      montagem = {
-        total: U.parseValor(U.val('ctm-total')), entrada: U.parseValor(U.val('ctm-entrada')),
-        dtEntrada: U.val('ctm-dt-entrada'), n: parseInt(U.val('ctm-n'), 10) || 0,
-        primeiro: U.val('ctm-1venc'), intervalo: parseInt(U.val('ctm-int'), 10) || 1
-      };
-      return montagem;
+    /* Prévia do que vai ser previsto, atualizada a cada digitação. */
+    const previa = function () {
+      const alvo = U.el('ct-prev');
+      if (!alvo) return;
+      lerProg();
+      const g = gerarDoModo();
+      if (g.erro) { alvo.innerHTML = '<div class="sub" style="margin:6px 0">' + U.esc(g.erro) + '</div>'; return; }
+      const tot = g.parcelas.reduce(function (s0, p) { return s0 + p.valor; }, 0);
+      const mostrar = g.parcelas.length > 8 ? g.parcelas.slice(0, 3).concat([null]).concat(g.parcelas.slice(-2)) : g.parcelas;
+      alvo.innerHTML = '<table style="margin:6px 0"><thead><tr><th style="width:140px">Vencimento</th>' +
+        '<th class="num" style="width:140px">Valor</th><th>Observação</th></tr></thead><tbody>' +
+        mostrar.map(function (p) {
+          return p ? '<tr><td>' + U.fData(p.venc) + '</td><td class="num">' + U.num(p.valor) + '</td><td>' + U.esc(p.obs) + '</td></tr>'
+            : '<tr><td colspan="3" class="sub">… ' + (g.parcelas.length - 5) + ' parcela(s) iguais …</td></tr>';
+        }).join('') +
+        '<tr class="total"><td>' + g.parcelas.length + ' parcela(s)</td><td class="num">' + U.brl(tot) + '</td><td>' +
+        U.fData(g.parcelas[0].venc) + ' a ' + U.fData(g.parcelas[g.parcelas.length - 1].venc) + '</td></tr></tbody></table>';
     };
-    const resumir = function () {
-      const x = lerMontagem(), resto = Math.round((x.total - x.entrada) * 100) / 100;
-      let txt = '';
-      if (x.total > 0 && resto > 0 && x.n > 0) {
-        const cada = Math.floor(resto / x.n * 100) / 100;
-        const ultima = Math.round((resto - cada * (x.n - 1)) * 100) / 100;
-        const fim = x.primeiro ? U.addMeses(x.primeiro, (x.n - 1) * x.intervalo) : '';
-        txt = (x.entrada > 0 ? 'Entrada de ' + U.brl(x.entrada) + (x.dtEntrada ? ' em ' + U.fData(x.dtEntrada) : '') + ' + ' : '') +
-          x.n + ' parcela(s) de ' + U.brl(cada) + (ultima !== cada ? ' (a última de ' + U.brl(ultima) + ')' : '') +
-          ' = restante de ' + U.brl(resto) + (fim ? ' · de ' + U.fData(x.primeiro) + ' a ' + U.fData(fim) : '');
-      } else if (x.total > 0 && resto <= 0) {
-        txt = 'A entrada é igual ou maior que o total — não sobra nada para parcelar.';
-      }
-      U.el('ctm-resumo').textContent = txt;
-    };
-    ['ctm-total', 'ctm-entrada', 'ctm-dt-entrada', 'ctm-n', 'ctm-1venc', 'ctm-int'].forEach(function (id) {
-      U.el(id).addEventListener('input', resumir);
-      U.el(id).addEventListener('change', resumir);
+    box.querySelectorAll('input').forEach(function (inp) {
+      if (inp.dataset.p) return;
+      inp.addEventListener('input', previa);
+      inp.addEventListener('change', previa);
     });
-    resumir();
-    U.el('ctm-gerar').addEventListener('click', function () {
-      const x = lerMontagem();
-      const resto = Math.round((x.total - x.entrada) * 100) / 100;
-      if (!(x.total > 0)) return ERP.app.aviso('Informe o valor total do contrato.', 'erro');
-      if (x.entrada < 0) return ERP.app.aviso('A entrada não pode ser negativa.', 'erro');
-      if (x.entrada > 0 && !x.dtEntrada) return ERP.app.aviso('Informe a data da entrada.', 'erro');
-      if (!(resto > 0)) return ERP.app.aviso('A entrada é igual ou maior que o total — não sobra nada para parcelar.', 'erro');
-      if (!(x.n >= 1)) return ERP.app.aviso('Informe o número de parcelas do restante.', 'erro');
-      if (!x.primeiro) return ERP.app.aviso('Informe o 1º vencimento das parcelas.', 'erro');
-      lerParcelas();
-      const temAlgo = parcelas.some(function (p) { return p.venc || p.valor; });
-      if (temAlgo && !window.confirm('Substituir as ' + parcelas.length + ' linha(s) do cronograma pelas parcelas montadas?')) return;
-      const cada = Math.floor(resto / x.n * 100) / 100;
-      const novas = [];
-      if (x.entrada > 0) novas.push({ venc: x.dtEntrada, valor: x.entrada, obs: 'Entrada' });
-      for (let i = 0; i < x.n; i++) {
-        const valor = i === x.n - 1 ? Math.round((resto - cada * (x.n - 1)) * 100) / 100 : cada;
-        novas.push({ venc: U.addMeses(x.primeiro, i * x.intervalo), valor: valor, obs: 'Parcela ' + (i + 1) + '/' + x.n });
-      }
-      parcelas = novas;
-      renderCronograma();
-      ERP.app.aviso(novas.length + ' linha(s) montadas — confira e salve o contrato.');
-    });
+    previa();
 
     box.querySelectorAll('[data-p-rem]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -1053,15 +1182,12 @@ ERP.contratos = (function () {
         renderCronograma();
       });
     });
-    /* O total só faz sentido se acompanhar a digitação. */
     box.querySelectorAll('[data-p="valor"]').forEach(function (inp) {
       inp.addEventListener('change', function () { lerParcelas(); renderCronograma(); });
     });
-    U.el('ct-add-parc').addEventListener('click', function () {
+    if (U.el('ct-add-parc')) U.el('ct-add-parc').addEventListener('click', function () {
       lerParcelas();
-      /* A próxima linha nasce no mesmo intervalo das duas últimas —
-         contrato a cada 20 dias não deveria custar 20 digitações de
-         data. Com uma linha só, soma 30 dias. */
+      /* A próxima linha nasce no mesmo intervalo das duas últimas. */
       const n = parcelas.length;
       let prox = '';
       if (n >= 2 && parcelas[n - 1].venc && parcelas[n - 2].venc) {
@@ -1132,7 +1258,7 @@ ERP.contratos = (function () {
       '<div class="resumo-linha"><span>Fornecedor</span><span class="v">' +
         U.esc((D.credor(c.fornecedor) || {}).nome || '—') + '</span></div>' +
       '<div class="resumo-linha"><span>Programação</span><span class="v">' +
-        (c.pagamentos_variaveis ? 'cronograma digitado' : 'mensal pela vigência') + '</span></div>' +
+        (c.pagamentos_variaveis ? 'cronograma do contrato' : 'mensal pela vigência') + '</span></div>' +
       '<div class="resumo-linha"><span><b>Vai lançar</b></span><span class="v"><b>' +
         geradas.length + ' parcela(s) · ' + U.brl(total) + '</b></span></div>' +
       (fora.length
@@ -1227,6 +1353,10 @@ ERP.contratos = (function () {
     box.querySelectorAll('[data-c="valor"]').forEach(function (s) {
       const i = +s.dataset.i;
       if (itens[i]) itens[i].valor = U.parseValor(s.value);
+    });
+    box.querySelectorAll('[data-c="pct"]').forEach(function (s) {
+      const i = +s.dataset.i;
+      if (itens[i]) itens[i].pct = U.parseValor(s.value);
     });
   }
 
@@ -1349,5 +1479,5 @@ ERP.contratos = (function () {
     });
   }
 
-  return { montar: montar, render: render };
+  return { montar: montar, render: render, editar: editar };
 })();
