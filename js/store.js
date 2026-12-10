@@ -154,6 +154,9 @@ ERP.store = (function () {
     seq: 1
   };
   const novoId = p => p + (st.seq++);
+  /* v292: um comparador só — `localeCompare` com opções cria um novo a cada chamada, e as ordenações
+     da conciliação chamam milhares de vezes. */
+  const COLLATOR_PT = new Intl.Collator('pt-BR', { sensitivity: 'base' });
 
   /* ── permissões ─────────────────────────────────────────
      assistente lança e dá baixa; diretoria e sócio aprovam,
@@ -502,10 +505,21 @@ ERP.store = (function () {
      pessoa que não existe mais com aquele nome. O nome fica junto
      porque é o que se lê na tela — mas quem responde pelo evento é o
      id. */
+  /* Contador da sessão (dois eventos no mesmo milissegundo não
+     repetem) + relógio e acaso (duas sessões não repetem). */
+  let contEvento = 0;
+  const idEvento = () => 'ev' + Date.now().toString(36) + (++contEvento).toString(36) +
+    Math.random().toString(36).slice(2, 8);
   function logar(entidade, id, acao, detalhe) {
     const u = usuario() || {};
+    /* v292: o id do evento NÃO usa a sequência compartilhada. Eventos
+       registrados na abertura (antes de o bloco de ids chegar do
+       banco) nasciam com o mesmo número em toda sessão — o banco
+       recusava com 409 (app_id repetido), o console enchia de erro e
+       o evento novo era descartado como "já enviado". Tempo + acaso
+       não repete. */
     st.eventos.push({
-      id: novoId('ev'), entidade, entidade_id: id, acao,
+      id: idEvento(), entidade, entidade_id: id, acao,
       usuario_id: u.id || null, usuario: u.nome || '—',
       detalhe: detalhe || '', em: new Date()
     });
@@ -15645,14 +15659,100 @@ ERP.store = (function () {
     return { ok: true, valor: saldo };
   }
 
+  /* ── v292: ÍNDICE DA CONCILIAÇÃO ─────────────────────────
+     A aba levava 20+ segundos para abrir: para CADA linha do extrato,
+     `candidatos` varria todos os pagamentos, todas as parcelas (e,
+     para cada candidata, todas as parcelas de novo atrás de gêmeas e
+     concorrentes), comparando o nome do médico com o histórico parcela
+     por parcela. Com 1.000 linhas e 25.000 parcelas, eram dezenas de
+     milhões de comparações. O índice é montado UMA vez por
+     classificação: parcelas em aberto ordenadas por valor e agrupadas
+     por credor, pagamentos por conta+valor, recebíveis por valor, e as
+     palavras dos nomes dos médicos para achar só quem o histórico cita.
+     O resultado é o mesmo; só não se procura onde não pode estar. */
+  let idxConc = null;
+  const centsKey = v => Math.round((Number(v) || 0) * 100);
+  function montarIndiceConc() {
+    const ix = { abertas: [], porCredor: new Map(), prodPorCredor: new Map(), vocab: new Map(), prefixos: new Map(),
+      pgBancoCents: new Map(), pgCents: new Map(), recAbertos: [], recCents: new Map() };
+    const SIT_PG = ['liquidado', 'enviado', 'autorizado', 'aguardando'];
+    st.parcelas.forEach(function (p, i) {
+      if (['aberto', 'parcial', 'previsto'].indexOf(p.status) < 0) return;
+      const e = { p: p, v: saldoDe(p) || p.valor, i: i };
+      ix.abertas.push(e);
+      if (!ix.porCredor.has(p.credor)) ix.porCredor.set(p.credor, []);
+      ix.porCredor.get(p.credor).push(e);
+      if (p.origem === 'produtividade' && p.valor > 0) {
+        if (!ix.prodPorCredor.has(p.credor)) ix.prodPorCredor.set(p.credor, []);
+        ix.prodPorCredor.get(p.credor).push(e);
+      }
+    });
+    ix.abertas.sort(function (a, b) { return a.v - b.v; });
+    ix.prodPorCredor.forEach(function (lista, cr) {
+      const nome = semAcento((D.credor(cr) || {}).nome || '');
+      if (!nome) return;
+      palavrasDe(nome).forEach(function (w) {
+        if (!ix.vocab.has(w)) ix.vocab.set(w, new Set());
+        ix.vocab.get(w).add(cr);
+        for (let k = 4; k <= w.length; k++) {
+          const pre = w.slice(0, k);
+          if (!ix.prefixos.has(pre)) ix.prefixos.set(pre, new Set());
+          ix.prefixos.get(pre).add(w);
+        }
+      });
+    });
+    st.pagamentos.forEach(function (pg) {
+      if (pg.estornado) return;
+      const c = centsKey(pg.valor + pg.juros + pg.multa);
+      if (!ix.pgCents.has(c)) ix.pgCents.set(c, []);
+      ix.pgCents.get(c).push(pg);
+      if (SIT_PG.indexOf(pg.situacao) < 0) return;
+      const k = pg.banco + '|' + c;
+      if (!ix.pgBancoCents.has(k)) ix.pgBancoCents.set(k, []);
+      ix.pgBancoCents.get(k).push(pg);
+    });
+    st.receber.forEach(function (r) {
+      if (['previsto', 'faturado'].indexOf(r.status) < 0) return;
+      ix.recAbertos.push(r);
+      const c = centsKey(r.valor_liquido);
+      ix.recCents.set(c, (ix.recCents.get(c) || 0) + 1);
+    });
+    return ix;
+  }
+  /* Parcelas em aberto que podem ser candidatas: as do valor (dentro
+     do teto) e as de produtividade de médico que o histórico cita —
+     na ordem original, como era a varredura completa. */
+  function parcelasCandidatas(ix, l, alvo, teto) {
+    const achou = new Map();
+    const a = ix.abertas;
+    let lo = 0, hi = a.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (a[m].v < alvo - teto - 0.01) lo = m + 1; else hi = m; }
+    for (let i = lo; i < a.length && a[i].v <= alvo + teto + 0.01; i++) achou.set(a[i].i, a[i]);
+    const textos = [semAcento(l.contraparte || ''), semAcento(l.memo || '')].filter(Boolean);
+    if (textos.length && ix.vocab.size) {
+      const credores = new Set();
+      ix.vocab.forEach(function (crs, w) {
+        if (textos.some(function (y) { return y.indexOf(w) > -1; })) crs.forEach(function (c) { credores.add(c); });
+      });
+      /* nome cortado no fim do histórico: "DANIELA GOMES DE SOUZ" */
+      textos.forEach(function (y) {
+        for (let k = 4; k <= Math.min(y.length, 40); k++) {
+          const ws = ix.prefixos.get(y.slice(-k));
+          if (ws) ws.forEach(function (w) { ix.vocab.get(w).forEach(function (c) { credores.add(c); }); });
+        }
+      });
+      credores.forEach(function (c) { (ix.prodPorCredor.get(c) || []).forEach(function (e) { achou.set(e.i, e); }); });
+    }
+    return Array.from(achou.values()).sort(function (x, y) { return x.i - y.i; }).map(function (e) { return e.p; });
+  }
+
   function candidatos(l) {
+    const ix = idxConc || montarIndiceConc();
     const alvo = Math.abs(l.valor);
     /* Título a receber que é o único daquele valor exato na janela:
        sem nome do cliente no extrato, é isso que sustenta o vínculo. */
-    const unicoValor = r => st.receber.filter(function (o) {
-      return o.id !== r.id && ['previsto', 'faturado'].indexOf(o.status) > -1 &&
-        Math.abs(o.valor_liquido - alvo) <= 0.005;
-    }).length === 0;
+    const unicoValor = r => ((ix.recCents.get(centsKey(alvo)) || 0) -
+      (centsKey(r.valor_liquido) === centsKey(alvo) ? 1 : 0)) === 0;
     const perto = (v) => Math.abs(v - alvo) <= Math.max(0.05, alvo * 0.0001);
     const dias = d2 => Math.abs(U.diasEntre(l.data, d2 || l.data));
     /* De onde é o título — projeto (e o código de reconhecimento que
@@ -15678,10 +15778,7 @@ ERP.store = (function () {
          caminho oferecido é lançar como despesa e duplicar o
          desembolso. Valor e favorecido identificam o pagamento; a
          conta diz se é esta saída. */
-      st.pagamentos.filter(function (pg) {
-        return !pg.estornado && pg.banco === l.banco &&
-          ['liquidado', 'enviado', 'autorizado', 'aguardando'].indexOf(pg.situacao) > -1;
-      }).forEach(function (pg) {
+      (ix.pgBancoCents.get(l.banco + '|' + centsKey(alvo)) || []).forEach(function (pg) {
         const p = parcela(pg.parcela_id);
         if (!p) return;
         const total = Math.round((pg.valor + pg.juros + pg.multa) * 100) / 100;
@@ -15726,10 +15823,8 @@ ERP.store = (function () {
            sem nome legível nenhum, exige unicidade E data próxima. */
         const nomeLinha = nomeDaLinha(l);
         const temNome = nomeLinha.replace(/[^A-Za-zÀ-ÿ]/g, '').length >= 4;
-        const disputa = st.pagamentos.filter(function (o) {
-          return !o.estornado && o.id !== pg.id &&
-            Math.abs(Math.round((o.valor + o.juros + o.multa) * 100) / 100 - alvo) <= 0.005 &&
-            Math.abs(U.diasEntre(l.data, o.data || l.data)) <= 10;
+        const disputa = (ix.pgCents.get(centsKey(alvo)) || []).filter(function (o) {
+          return o.id !== pg.id && Math.abs(U.diasEntre(l.data, o.data || l.data)) <= 10;
         }).length;
         /* Dois nomes próprios sem NENHUMA palavra em comum não é
            candidato — é coincidência de valor com outra pessoa. Um PIX
@@ -15792,9 +15887,7 @@ ERP.store = (function () {
          lote do lado. Agora a diferença tem teto, e o que passa do
          teto não é candidato: é outra coisa. */
       const TETO = Math.max(1, alvo * 0.02);       // 2% ou R$ 1, o que for maior
-      st.parcelas.filter(function (p) {
-        return ['aberto', 'parcial', 'previsto'].indexOf(p.status) > -1;
-      }).forEach(function (p) {
+      parcelasCandidatas(ix, l, alvo, TETO).forEach(function (p) {
         /* Valor primeiro: é a conta barata e descarta quase tudo. O
            nome só é comparado para quem já passou no teto. */
         const v = saldoDe(p) || p.valor;
@@ -15848,10 +15941,10 @@ ERP.store = (function () {
            havendo concorrente, a antecipação é a única leitura
            possível — e vira vínculo concreto. */
         const outraComp = U.compDe(p.venc || l.data) !== U.compDe(l.data);
-        const concorrente = outraComp && st.parcelas.some(function (o) {
-          return o.id !== p.id && o.credor === p.credor &&
-            ['aberto', 'parcial', 'previsto'].indexOf(o.status) > -1 &&
-            Math.abs((saldoDe(o) || o.valor) - alvo) <= 0.05 &&
+        const doCredor = ix.porCredor.get(p.credor) || [];
+        const concorrente = outraComp && doCredor.some(function (e) {
+          const o = e.p;
+          return o.id !== p.id && Math.abs(e.v - alvo) <= 0.05 &&
             U.compDe(o.venc || '') === U.compDe(l.data);
         });
         const outroMes = outraComp && concorrente;
@@ -15861,11 +15954,10 @@ ERP.store = (function () {
            CERTEZA com o de novembro, e a aprovação em lote quitava o mês
            errado. Havendo o gêmeo, nenhum dos dois é certeza: vai para os
            possíveis, com a competência à vista, e quem concilia escolhe. */
-        const gemeos = st.parcelas.filter(function (o) {
-          return o.id !== p.id && o.credor === p.credor && (o.comp || '') !== (p.comp || '') &&
-            ['aberto', 'parcial', 'previsto'].indexOf(o.status) > -1 &&
-            Math.abs((saldoDe(o) || o.valor) - v) <= 0.05;
-        }).map(function (o) { return o.comp; }).filter(Boolean);
+        const gemeos = doCredor.filter(function (e) {
+          const o = e.p;
+          return o.id !== p.id && (o.comp || '') !== (p.comp || '') && Math.abs(e.v - v) <= 0.05;
+        }).map(function (e) { return e.p.comp; }).filter(Boolean);
         const cp = centroDaParcela(p) || {};
         out.push({
           tipo: 'parcela', id: p.id, nome: nome, valor: v, data: p.venc, competencia: p.comp || '', centro: cp.id || '',
@@ -15968,20 +16060,16 @@ ERP.store = (function () {
          dar certeza. Pagamento entre o líquido e o bruto do título (a
          retenção real foi menor que a prevista) conta como distância
          zero, não "quase o valor" — é a mesma lógica de receberBaixa. */
-      st.receber.filter(function (r) {
-        return ['previsto', 'faturado'].indexOf(r.status) > -1;
-      }).forEach(function (r) {
+      ix.recAbertos.forEach(function (r) {
         const bruto = r.valor_bruto || r.valor_liquido;
         const dentroFaixa = alvo >= r.valor_liquido - 0.05 && alvo <= bruto + 0.05;
         const dif = dentroFaixa ? 0 : Math.min(Math.abs(r.valor_liquido - alvo), Math.abs(bruto - alvo));
         if (dif / (alvo || 1) > 0.15) return;
         const cr = D.centro(r.centro) || {};
-        out.push({
+        const cRec = {
           tipo: 'receber', id: r.id, nome: r.cliente_nome, competencia: r.competencia || '', centro: r.centro || '',
           valor: r.valor_liquido, valorBruto: r.valor_bruto, data: r.vencimento,
           projeto: cr.curto || cr.nome || '', codigo_hospital: cr.codigo_hospital || '',
-          detalhe: (r.status === 'previsto' ? 'previsto' : 'faturado') + ' · NF ' + r.numero +
-            ' · líquido ' + U.brl(r.valor_liquido) + ' · bruto ' + U.brl(r.valor_bruto),
           /* Recebimento adiantado é ainda mais comum que atrasado: o
              cliente paga quando quer. Vencimento distante não tira a
              certeza — quem sustenta é o valor: exato, dentro da faixa
@@ -15994,7 +16082,15 @@ ERP.store = (function () {
                 (r.vencimento > l.data ? ', recebido antes' : ', recebido depois')
               : ''),
           diferenca: Math.round((alvo - r.valor_liquido) * 100) / 100
-        });
+        };
+        /* v292: o texto do detalhe só é montado se alguém for ler —
+           centenas de recebíveis por linha, e só os primeiros
+           aparecem na tela. */
+        Object.defineProperty(cRec, 'detalhe', { enumerable: true, configurable: true, get: function () {
+          return (r.status === 'previsto' ? 'previsto' : 'faturado') + ' · NF ' + r.numero +
+            ' · líquido ' + U.brl(r.valor_liquido) + ' · bruto ' + U.brl(r.valor_bruto);
+        } });
+        out.push(cRec);
       });
     }
 
@@ -16066,6 +16162,10 @@ ERP.store = (function () {
     return res;
   }
   function classificarLinhasAgora(bancoId) {
+    idxConc = montarIndiceConc();
+    try { return classificarLinhasComIndice(bancoId); } finally { idxConc = null; }
+  }
+  function classificarLinhasComIndice(bancoId) {
     const pend = linhasExtrato({ banco: bancoId, situacao: 'pendente' });
     const concretos = [], possiveis = [], sem = [];
     pend.forEach(function (l) {
@@ -16424,7 +16524,7 @@ ERP.store = (function () {
          produtividade, que vem em ordem alfabética — a situação já
          está no selo de cada linha e nos contadores do bloco. */
       f.itens.sort(function (a, b) {
-        return String(a.medico).localeCompare(String(b.medico), 'pt-BR', { sensitivity: 'base' }) ||
+        return COLLATOR_PT.compare(String(a.medico), String(b.medico)) ||
                (ORDEM_PROD[a.situacao] || 0) - (ORDEM_PROD[b.situacao] || 0);
       });
       const soma = arr => Math.round(arr.reduce(function (s2, i) { return s2 + i.valor; }, 0) * 100) / 100;
