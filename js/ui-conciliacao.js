@@ -128,6 +128,9 @@ ERP.conciliacao = (function () {
       (r.saldos_ignorados ? ', ' + r.saldos_ignorados + ' linha(s) de saldo ignorada(s) (não são movimento)' : '') +
       (r.futuros ? ', ' + r.futuros + ' agendamento(s) do banco ficaram de fora — data depois do dia em que o arquivo foi gerado (entram no extrato do dia em que acontecerem)' : '') +
       (r.manuais_confirmadas ? ', ' + r.manuais_confirmadas + ' linha(s) incluída(s) à mão confirmada(s) pelo arquivo' : '') +
+      ((r.duplicadas_provaveis || []).length ? '. Destas, ' + r.duplicadas_provaveis.length + ' vieram com o histórico escrito de outro jeito e NÃO entraram de novo (mesma data e valor): ' +
+        r.duplicadas_provaveis.slice(0, 3).map(function (d) { return U.fData(d.data) + ' ' + U.brl(d.valor) + ' "' + d.memo + '" = "' + d.memo_sistema + '"'; }).join('; ') +
+        (r.duplicadas_provaveis.length > 3 ? '…' : '') : '') +
       '. Saldo do extrato: ' + U.brl(lido.saldo.valor) + '.' +
       (lido.aviso_conta ? ' ' + lido.aviso_conta : ''),
       lido.aviso_conta ? 'erro' : 'ok');
