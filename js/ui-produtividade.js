@@ -4390,8 +4390,9 @@ ERP.produtividade = (function () {
             'entrou depois): ali os valores se somam.</div>' +
           '<div class="ajuda"><b>Atualizar</b> é para o fechamento que já teve pagamento: compara médico a ' +
             'médico e mexe só no que mudou — quem não estava entra, quem teve o valor corrigido fica com o ' +
-            'valor do arquivo (se o que já recebeu cobre o novo valor, fica pago), quem é igual não muda, ' +
-            'e quem saiu do arquivo sem ter recebido é cancelado. Nada do que já foi pago é desfeito.</div>',
+            'valor do arquivo (se o que já recebeu cobre o novo valor, fica pago; se recebeu MAIS, a diferença vira ' +
+            'pago a mais aguardando devolução), quem é igual não muda, e quem saiu do arquivo é cancelado — ou, se ' +
+            'já recebeu, fica com valor zero e o que recebeu aguardando devolução. Nada do que foi pago é desfeito.</div>',
         acoes: [
           { txt: 'Atualizar (mantém o que foi pago)', cls: 'btn-sm', fn: function () {
             complementar = 'atualizar'; ERP.app.fecharModal(); gerar(); } },
@@ -4464,7 +4465,8 @@ ERP.produtividade = (function () {
         if (r.erro) atualizacao.recusas.push(m.medico + ': ' + r.erro);
         else if (r.igual) atualizacao.iguais++;
         else {
-          atualizacao.corrigidos.push({ medico: m.medico, de: r.de, para: r.para, pago: r.pago, quitado: r.quitado });
+          atualizacao.corrigidos.push({ medico: m.medico, de: r.de, para: r.para, pago: r.pago,
+            quitado: r.quitado && !r.pagoAMais, pagoAMais: r.pagoAMais });
           if (r.quitado) atualizacao.quitados++;
         }
       });
@@ -4473,7 +4475,15 @@ ERP.produtividade = (function () {
         const nome = (D.credor(t.credor) || {}).nome || t.descricao;
         const r = S.tirarDoFechamento(t.id, motivo);
         if (r.ok) atualizacao.tirados.push(nome);
-        else if (r.pago) atualizacao.ficaram.push(nome);
+        else if (r.pago) {
+          /* v290: saiu do arquivo mas já recebeu — não era devido. O
+             valor dele vai a zero e o que recebeu vira pago a mais
+             aguardando devolução. */
+          const rz = S.corrigirValorProdutividade(t.id, 0, motivo + ' — fora do arquivo corrigido');
+          if (rz.erro) atualizacao.recusas.push(nome + ': ' + rz.erro);
+          else if (rz.igual) atualizacao.iguais++;
+          else atualizacao.corrigidos.push({ medico: nome, de: rz.de, para: 0, pago: rz.pago, quitado: false, pagoAMais: rz.pagoAMais });
+        }
         else atualizacao.recusas.push(nome + ': ' + r.erro);
       });
     }
@@ -4675,13 +4685,16 @@ ERP.produtividade = (function () {
             a.corrigidos.length + ' médico(s)</span></div>' +
             '<div class="ajuda">' + a.corrigidos.map(function (c) {
               return U.esc(c.medico) + ': ' + U.brl(c.de) + ' → ' + U.brl(c.para) +
-                (c.pago ? ' (já pago ' + U.brl(c.pago) + (c.quitado ? ' — fica PAGO' : '') + ')' : '');
+                (c.pago ? ' (já pago ' + U.brl(c.pago) + (c.pagoAMais ? ' — <b>pago a mais de ' + U.brl(c.pagoAMais) +
+                  ', aguardando devolução</b>' : c.quitado ? ' — fica PAGO' : '') + ')' : '');
             }).join('<br>') + '</div>' : '') +
           '<div class="resumo-linha"><span>Sem mudança</span><span class="v">' + a.iguais + ' médico(s)</span></div>' +
           (a.tirados.length ? '<div class="resumo-linha"><span>Saíram do arquivo e foram cancelados</span><span class="v">' +
             a.tirados.length + '</span></div><div class="ajuda">' + a.tirados.map(U.esc).join(' · ') + '</div>' : '') +
-          (a.ficaram.length ? '<div class="aviso">Saíram do arquivo mas <b>já receberam</b> — ficaram no ' +
-            'fechamento, confira: ' + a.ficaram.map(U.esc).join(' · ') + '</div>' : '') +
+          (a.corrigidos.some(function (c) { return c.pagoAMais; })
+            ? '<div class="aviso">Quem recebeu mais do que o valor corrigido ficou com <b>pago a mais aguardando ' +
+              'devolução</b> (Produtividade › Pagos a mais). Quando o dinheiro voltar, na Conciliação use ' +
+              '"Buscar título" na entrada e escolha "Devolução".</div>' : '') +
           (a.recusas.concat(erros).length ? '<div class="aviso" style="border-left-color:var(--red)">' +
             a.recusas.concat(erros).map(U.esc).join('<br>') + '</div>' : '') +
           (feitos ? '<div class="ajuda">Quem foi pago por fora entra aberto no contas a pagar — a ' +

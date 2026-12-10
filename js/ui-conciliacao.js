@@ -1522,11 +1522,40 @@ ERP.conciliacao = (function () {
   function buscar(id) {
     const l = S.linhasExtrato().find(function (x) { return x.id === id; });
     const entrada = l.entrada > 0;
+    /* v290: numa ENTRADA, além do contas a receber, dá para procurar
+       a DEVOLUÇÃO aguardada (pago a mais) e o TÍTULO JÁ PAGO que está
+       sendo devolvido — o médico que recebeu e não devia. */
+    let modo = 'receber';
     const lista = entrada
       ? S.contasReceber().filter(function (r) {
           return ['previsto', 'faturado'].indexOf(r.status) > -1; })
       : S.todasParcelas().filter(function (p) {
           return ['aberto', 'parcial', 'previsto'].indexOf(p.status) > -1; });
+    const centroTxt = function (p) {
+      const c = D.centro((p.rateio || [])[0] ? p.rateio[0].centro : p.centro) || {};
+      return { centro: c.curto || '', codigo: c.codigo_hospital || '' };
+    };
+    const linhasDevolucao = function (qual) {
+      const compL = U.compDe(l.data);
+      const lst = qual === 'pam'
+        ? S.pagosAMais({ abertos: true }).map(function (x) {
+            const ct = centroTxt(x.parcela);
+            return { id: x.id, tipo: 'devolucao', nome: x.medico, doc: 'pago a mais', valor: x.resta,
+              data: x.data, competencia: x.competencia, centro: ct.centro, codigo: ct.codigo };
+          })
+        : S.titulosPagosParaDevolucao().map(function (p) {
+            const ct = centroTxt(p);
+            const dev = (p.pagos_a_mais || []).reduce(function (a, e) { return a + (e.devolvido || 0); }, 0);
+            return { id: p.id, tipo: 'devolucao_titulo', nome: ERP.lancamento.nomeCredor(p.credor),
+              doc: (p.doc || '') + ' pago', valor: Math.round((S.pagoDe(p.id) - dev) * 100) / 100,
+              data: p.pago_em || p.venc, competencia: p.comp, centro: ct.centro, codigo: ct.codigo };
+          });
+      return lst.map(function (o) {
+        o.dif = Math.round((Math.abs(l.valor) - o.valor) * 100) / 100;
+        o.outroMes = false;
+        return o;
+      }).sort(function (a, b) { return Math.abs(a.dif) - Math.abs(b.dif); });
+    };
 
     /* O que o motor já reconheceu vem no topo, com o pagamento nosso
        já baixado incluído — é ele que resolve a linha, e era ele que
@@ -1542,7 +1571,7 @@ ERP.conciliacao = (function () {
     const multi = {};   // id do título → saldo, marcados pra vincular juntos
     const alvoLinha = Math.round(Math.abs(l.valor) * 100) / 100;
 
-    const linhas = lista.map(function (x) {
+    let linhas = lista.map(function (x) {
       const o = entrada
         ? { id: x.id, tipo: 'receber', nome: x.cliente_nome, doc: 'NF ' + x.numero,
             valor: x.valor_liquido, valorBruto: x.valor_bruto, data: x.vencimento,
@@ -1564,8 +1593,16 @@ ERP.conciliacao = (function () {
              Math.abs(a.dif) - Math.abs(b.dif);
     });
 
+    const linhasReceber = linhas;
     const desenha = (busca) => {
       const f = (busca || '').toUpperCase();
+      if (entrada) {
+        linhas = modo === 'receber' ? linhasReceber : linhasDevolucao(modo);
+        const seg = U.el('bs-modo');
+        if (seg) seg.querySelectorAll('button').forEach(function (b) {
+          b.className = 'btn-sm' + (b.dataset.modo === modo ? ' btn-aprovar' : '');
+        });
+      }
       const vis = linhas.filter(function (x) {
         return !f || (x.nome + ' ' + x.doc + ' ' + x.centro + ' ' + x.codigo + ' ' + (x.competencia ? U.fComp(x.competencia) : '')).toUpperCase().indexOf(f) > -1;
       }).slice(0, 60);
@@ -1598,7 +1635,7 @@ ERP.conciliacao = (function () {
               (Object.keys(multi).length >= 1 && Math.abs(somaMulti - alvoLinha) >= 0.01
                 ? ' <button class="btn-sm" id="bs-multi-dif">Vincular com diferença…</button>' : '') + '</div>'
           : '') +
-        (sugeridos.length && !busca
+        (sugeridos.length && !busca && modo === 'receber'
           ? '<div class="ajuda">Reconhecidos pelo sistema para esta linha:</div>' +
             '<table><tbody>' + sugeridos.map(function (c) {
               return '<tr><td class="desc">' + nomeCandidato(c) +
@@ -1612,7 +1649,7 @@ ERP.conciliacao = (function () {
             }).join('') + '</tbody></table>' +
             '<div class="ajuda" style="margin-top:10px">Ou escolha à mão:</div>'
           : '') +
-        '<table><thead><tr>' + (entrada ? '' : '<th></th>') + '<th>' + (entrada ? 'Cliente' : 'Fornecedor') +
+        '<table><thead><tr>' + (entrada ? '' : '<th></th>') + '<th>' + (entrada ? (modo === 'receber' ? 'Cliente' : 'Médico / fornecedor') : 'Fornecedor') +
         '</th><th>Doc</th><th>Projeto</th><th>Comp.</th><th class="num">Valor</th><th class="num">Diferença</th>' +
         '<th>Vencimento</th><th></th></tr></thead><tbody>' +
         (vis.length ? vis.map(function (x) {
@@ -1706,6 +1743,21 @@ ERP.conciliacao = (function () {
               !confirm('Esta parcela vence em outra competência. Vincular aqui dá baixa ' +
                        'no mês errado. Confirmar mesmo assim?')) return;
           const tipo = this.dataset.tipo, alvo = this.dataset.bs;
+          if (tipo === 'devolucao_titulo') {
+            return ERP.app.modal({
+              titulo: 'Devolução de título pago',
+              corpo: '<div class="ajuda">A entrada de <b>' + U.brl(Math.abs(l.valor)) + '</b> fica amarrada a este ' +
+                  'título como DEVOLUÇÃO: o valor devido do título cai pelo que voltou e o histórico guarda ' +
+                  'de onde veio. Se for produtividade, o fechamento é refeito com o valor novo.</div>' +
+                '<label for="dv-motivo">Motivo *</label><input id="dv-motivo" placeholder="ex.: médico não deveria ter recebido — devolveu">',
+              acoes: [{ txt: 'Conciliar devolução', cls: 'btn-aprovar', fn: function () {
+                const r = S.conciliar(id, { tipo: 'devolucao_titulo', id: alvo, motivo: U.val('dv-motivo') });
+                if (ERP.app.erroDoRetorno(r)) return;
+                ERP.app.fecharModal(); abertaLinha = null; render();
+                ERP.app.aviso('Devolução conciliada.', 'ok');
+              } }]
+            });
+          }
           /* Recebimento abaixo do líquido esperado não tem resposta certa
              sozinho — pode ser glosa/multa (quita) ou só faltou completar
              (segue aberto). Quem concilia decide, e a chamada se repete
@@ -1731,6 +1783,12 @@ ERP.conciliacao = (function () {
       titulo: 'Buscar título · ' + U.brl(Math.abs(l.valor)) + ' em ' + U.fData(l.data),
       corpo:
         '<div class="resumo-linha"><span>Histórico</span><span class="v">' + U.esc(l.memo) + '</span></div>' +
+        (l.entrada > 0
+          ? '<div id="bs-modo" class="ap-acoes" style="margin:6px 0">' +
+              '<button class="btn-sm btn-aprovar" data-modo="receber">Contas a receber</button>' +
+              '<button class="btn-sm" data-modo="pam">Buscar devolução (pago a mais)</button>' +
+              '<button class="btn-sm" data-modo="pago">Buscar título pago (devolução)</button></div>'
+          : '') +
         '<label>Filtrar</label><input id="bs-busca" placeholder="nome, documento ou projeto">' +
         '<div id="bs-lista" style="max-height:340px;overflow:auto;margin-top:8px"></div>' +
         '<div class="ajuda">A lista vem ordenada pela proximidade do valor. Não achou? ' +
@@ -1741,6 +1799,9 @@ ERP.conciliacao = (function () {
       aoAbrir: function () {
         desenha('');
         U.el('bs-busca').addEventListener('input', function () { desenha(this.value); });
+        if (U.el('bs-modo')) U.el('bs-modo').querySelectorAll('button').forEach(function (b) {
+          b.addEventListener('click', function () { modo = this.dataset.modo; desenha(U.val('bs-busca')); });
+        });
       }
     });
   }
