@@ -16242,6 +16242,31 @@ ERP.store = (function () {
      tarifas bancárias, que aparecem picadas no extrato. */
   /* Entrada do extrato que não é baixa de nota. Cria o título no contas
      a receber já recebido, na data do extrato, e concilia a linha. */
+  /* v293: aporte (entrada) ou retirada (saída) de sócio pela
+     conciliação. Natureza 10.02 / 10.01 — não operacional. */
+  function lancarSocioDoExtrato(linhaId, d) {
+    const l = st.linhas.find(function (x) { return x.id === linhaId; });
+    if (!l) return { erro: 'Linha não encontrada.' };
+    if (l.situacao !== 'pendente') return { erro: 'Esta linha já foi tratada.' };
+    const entrada = l.entrada > 0;
+    const conta = entrada ? '10.02' : '10.01';
+    if (!D.plano.some(function (x) { return x.cod === conta; })) {
+      return { erro: 'A natureza ' + conta + ' (' + (entrada ? 'Aportes' : 'Retiradas') + ' de sócios) não está no plano de contas — cadastre em Cadastros › Naturezas.' };
+    }
+    let cr = d.socio ? D.credor(d.socio) : null;
+    if (!cr && String(d.nome || '').trim()) cr = D.credor(credorPorNome(String(d.nome).trim(), conta));
+    if (!cr) return { erro: 'Escolha o sócio (ou digite o nome).' };
+    const desc = (entrada ? 'Aporte de sócio — ' : 'Retirada de sócio — ') + cr.nome + (d.obs ? ' · ' + d.obs : '');
+    if (entrada) {
+      const r = lancarReceitaDoExtrato(linhaId, { conta: conta, centro: 'cc900', descricao: desc });
+      if (r.erro) return r;
+      r.receber.cliente_nome = cr.nome;
+      r.receber.socio = cr.id;
+      return r;
+    }
+    if (!pode('lancar')) return { erro: 'Seu perfil não lança pagamento.' };
+    return classificarLinha(linhaId, { conta: conta, credor: cr.id, centro: 'cc900', descricao: desc, nf_dispensada: true });
+  }
   function lancarReceitaDoExtrato(linhaId, d) {
     if (!pode('faturar') && !pode('lancar')) {
       return { erro: 'Seu perfil não lança receita.' };
@@ -17581,7 +17606,8 @@ ERP.store = (function () {
      médico, todo o resto cadastra fornecedor. Uma linha só, usada em
      todo lugar que cadastra um credor na hora — assim não tem como um
      lugar decidir médico e outro decidir fornecedor pro mesmo caso. */
-  const tipoCredorPorConta = conta => conta === '3.01' ? 'medico' : 'fornecedor';
+  const tipoCredorPorConta = conta => conta === '3.01' ? 'medico'
+    : /^10\./.test(conta || '') ? 'socio' : 'fornecedor';
 
   /* Acha o credor por nome já digitado (ou confirmado numa tela); se
      não existir, cadastra na hora — com o tipo certo pra natureza
@@ -26412,7 +26438,7 @@ ERP.store = (function () {
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
     classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu,
-    corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, titulosPagosParaDevolucao, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, titulosPagosParaDevolucao, lancarSocioDoExtrato, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
