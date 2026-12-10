@@ -499,7 +499,11 @@ ERP.conciliacao = (function () {
           '<td class="num sub">—</td>'
         : ladoSistema(i.alvo, vExtrato) + difCelula(vExtrato, i.alvo)) +
       '<td class="sub">' + U.esc((i.porAplicacao ? 'histórico do banco' : i.porRegra ? 'regra: ' + i.regra.chave : i.alvo.motivo || '').slice(0, 50)) + '</td>' +
-      '<td class="acoes"><button class="btn-sm" data-cn-buscar="' + l.id + '">Trocar</button>' + botaoLancarNovo(l) + '</td></tr>';
+      /* v291: o vínculo sugerido pode estar errado justamente por ser
+         dinheiro entre empresas do grupo — mútuo tem de estar à mão
+         aqui também, não só na linha sem vínculo. */
+      '<td class="acoes"><button class="btn-sm" data-cn-buscar="' + l.id + '">Trocar</button>' + botaoLancarNovo(l) +
+        '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>' + '</td></tr>';
   }
   /* v268: o vínculo que o sistema sugeriu pode não ter título nenhum
      de verdade por trás (coincidência de valor, regra velha). Dá para
@@ -719,6 +723,7 @@ ERP.conciliacao = (function () {
             acoes += '<button class="btn-sm btn-aprovar" data-cn-um="' + l.id + '" title="Concilia com o que está na coluna No sistema">Conciliar</button>';
           }
           acoes += '<button class="btn-sm" data-cn-buscar="' + l.id + '">Buscar título</button>';
+          acoes += '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>';
           if (x.classe === 'sem') {
             acoes += l.saida > 0 ? '<button class="btn-sm" data-cn-lanc="' + l.id + '">Lançar</button>'
               : '<button class="btn-sm" data-cn-rec="' + l.id + '">Lançar como receita</button>';
@@ -1794,11 +1799,14 @@ ERP.conciliacao = (function () {
         '<div class="ajuda">A lista vem ordenada pela proximidade do valor. Não achou? ' +
         (l.entrada > 0
           ? 'Feche e use "Ignorar" — ou lance a nota antes.'
-          : 'Feche e use "Lançar como despesa": o título nasce já pago.') + '</div>',
+          : 'Feche e use "Lançar como despesa": o título nasce já pago.') +
+        ' Dinheiro de outra empresa do grupo ou de outra conta? ' +
+        '<button class="btn-sm" id="bs-mutuo" type="button">Transferência / mútuo</button></div>',
       acoes: [],
       aoAbrir: function () {
         desenha('');
         U.el('bs-busca').addEventListener('input', function () { desenha(this.value); });
+        U.el('bs-mutuo').addEventListener('click', function () { ERP.app.fecharModal(); mutuo(id); });
         if (U.el('bs-modo')) U.el('bs-modo').querySelectorAll('button').forEach(function (b) {
           b.addEventListener('click', function () { modo = this.dataset.modo; desenha(U.val('bs-busca')); });
         });
