@@ -9,13 +9,23 @@ ERP.relatorios = (function () {
   function montar() {
     U.el('rel-tipo').addEventListener('change', function () { atual = this.value; render(); });
     U.el('rel-exportar').addEventListener('click', () => {
-      const t = document.querySelector('#rel-saida table');
-      const dados = ERP.exportar.deTabela(t);
-      if (!dados || !dados.linhas.length) return ERP.app.aviso('Nada para exportar neste relatório.', 'erro');
+      /* v294: os relatórios com exportação própria vão direto para
+         ela — cada um confere se tem o que exportar. Antes passavam
+         pela conferência da PRIMEIRA tabela da tela: na movimentação
+         bancária essa é a da primeira conta, e quando ela não teve
+         movimento no dia o sistema dizia "nada para exportar" com as
+         outras contas cheias na tela. */
       if (atual === 'faturamento') return exportarFaturamento();
       if (atual === 'aPagarReceber' || atual === 'pagasRecebidas') return exportarPeriodo();
       if (atual === 'mutuos') return exportarMutuos();
       if (atual === 'movBancaria') return exportarMovBancaria();
+      /* Nos outros, a tabela com mais linhas é a do relatório. */
+      let dados = null;
+      document.querySelectorAll('#rel-saida table').forEach(function (t) {
+        const d = ERP.exportar.deTabela(t);
+        if (d && d.linhas.length && (!dados || d.linhas.length > dados.linhas.length)) dados = d;
+      });
+      if (!dados || !dados.linhas.length) return ERP.app.aviso('Nada para exportar neste relatório.', 'erro');
       /* LEGENDA EM TODO RELATÓRIO: nome, empresa e período. Os dois
          relatórios de contas já tinham; os outros saíam como uma
          tabela solta, e quem recebia não sabia de que empresa nem de
@@ -1159,7 +1169,11 @@ ERP.relatorios = (function () {
     const out = [];
     c.linhas.forEach(function (l) {
       if (l.nao_soma) return;
-      const rel = l.rel || [];
+      /* v294: linha ainda não conciliada sai também, como na tela —
+         antes só entrava no Excel o que tinha título amarrado. */
+      const rel = l.rel && l.rel.length ? l.rel
+        : [{ tipo: l.entrada ? 'Entrada' : 'Saída', principal: l.entrada || l.saida, valor: l.entrada || l.saida, juros: 0,
+             contraparte: '', descricao: l.situacao === 'pendente' ? 'não conciliada' : '' }];
       rel.forEach(function (r, i) {
         out.push(Object.assign({}, r, {
           classificacao: l.tipo + (l.manual ? ' (incluída à mão)' : ''),
