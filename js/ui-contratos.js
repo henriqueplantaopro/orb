@@ -437,6 +437,7 @@ ERP.contratos = (function () {
      porque é a mesma história: lista editável que a tela monta e
      o store valida. */
   let parcelas = [];
+  let montagem = {};   // v287: valores do "Montar parcelas" enquanto o formulário está aberto
 
   /* Cliente ou projeto que ainda não existe se cadastra daqui, sem
      perder o que já foi digitado: o formulário é guardado, o cadastro
@@ -507,6 +508,7 @@ ERP.contratos = (function () {
     itens = (c && c.itens && c.itens.length)
       ? c.itens.map(function (i) { return { centro: i.centro, valor: i.valor }; })
       : [{ centro: '', valor: 0 }];
+    montagem = {};
     parcelas = (c && c.parcelas_previstas && c.parcelas_previstas.length)
       ? c.parcelas_previstas.map(function (p) { return { venc: p.venc, valor: p.valor, obs: p.obs || '' }; })
       : [];
@@ -665,7 +667,7 @@ ERP.contratos = (function () {
             '<label style="display:flex;gap:7px;align-items:flex-start;font-weight:400">' +
               '<input type="checkbox" id="ct-var" style="width:auto;margin-top:3px"' +
               (c && c.pagamentos_variaveis ? ' checked' : '') + '> ' +
-              '<span>Pagamentos variáveis — datas e valores digitados um a um<br>' +
+              '<span>Pagamentos variáveis — entrada + parcelas, ou datas e valores um a um<br>' +
               '<span class="sub">Sem marcar, o sistema prevê uma parcela por mês dentro da vigência, ' +
               'no dia de vencimento combinado, pelo valor mensal das linhas de projeto.</span></span></label>' +
             '<div id="ct-cron"></div>'
@@ -950,7 +952,29 @@ ERP.contratos = (function () {
     const ligado = U.el('ct-var') && U.el('ct-var').checked;
     if (!ligado) { box.innerHTML = ''; return; }
     const total = parcelas.reduce(function (s, p) { return s + (Number(p.valor) || 0); }, 0);
+    /* v287: montar o cronograma de uma vez — valor total, entrada e
+       número de parcelas; o sistema dilui o restante mês a mês (o
+       centavo que sobra da divisão vai na última). Contrato de dois
+       anos não pode custar 26 digitações. As linhas geradas continuam
+       editáveis embaixo. */
+    const m = montagem;
     box.innerHTML =
+      '<div class="cartao" style="padding:10px;margin:6px 0;background:#fafbfc">' +
+        '<div style="font-weight:600;margin-bottom:6px">Montar parcelas automaticamente</div>' +
+        '<div class="grade-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">' +
+          '<div><label>Valor total do contrato</label><input class="num" inputmode="decimal" id="ctm-total" value="' + (m.total ? U.num(m.total) : '') + '"></div>' +
+          '<div><label>Entrada (valor)</label><input class="num" inputmode="decimal" id="ctm-entrada" value="' + (m.entrada ? U.num(m.entrada) : '') + '" placeholder="0,00 = sem entrada"></div>' +
+          '<div><label>Data da entrada</label><input type="date" id="ctm-dt-entrada" value="' + (m.dtEntrada || '') + '"></div>' +
+          '<div><label>Nº de parcelas do restante</label><input type="number" min="1" max="360" id="ctm-n" value="' + (m.n || '') + '"></div>' +
+          '<div><label>1º vencimento</label><input type="date" id="ctm-1venc" value="' + (m.primeiro || '') + '"></div>' +
+          '<div><label>Intervalo</label><select id="ctm-int">' +
+            [['1', 'mensal'], ['2', 'bimestral'], ['3', 'trimestral'], ['6', 'semestral'], ['12', 'anual']].map(function (o) {
+              return '<option value="' + o[0] + '"' + (String(m.intervalo || 1) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+            }).join('') + '</select></div>' +
+        '</div>' +
+        '<div id="ctm-resumo" class="sub" style="margin:6px 0"></div>' +
+        '<button class="btn-sm" type="button" id="ctm-gerar">Gerar parcelas</button>' +
+      '</div>' +
       '<table style="margin:6px 0"><thead><tr>' +
       '<th style="width:140px">Vencimento</th><th class="num" style="width:140px">Valor</th>' +
       '<th>Observação</th><th style="width:34px"></th></tr></thead><tbody>' +
@@ -969,6 +993,58 @@ ERP.contratos = (function () {
       '<div class="ap-acoes"><button class="btn-sm" type="button" id="ct-add-parc">+ parcela</button>' +
       '<span class="sub">As linhas de projeto acima definem o RATEIO por projeto; ' +
       'o cronograma define as datas e os valores.</span></div>';
+
+    const lerMontagem = function () {
+      montagem = {
+        total: U.parseValor(U.val('ctm-total')), entrada: U.parseValor(U.val('ctm-entrada')),
+        dtEntrada: U.val('ctm-dt-entrada'), n: parseInt(U.val('ctm-n'), 10) || 0,
+        primeiro: U.val('ctm-1venc'), intervalo: parseInt(U.val('ctm-int'), 10) || 1
+      };
+      return montagem;
+    };
+    const resumir = function () {
+      const x = lerMontagem(), resto = Math.round((x.total - x.entrada) * 100) / 100;
+      let txt = '';
+      if (x.total > 0 && resto > 0 && x.n > 0) {
+        const cada = Math.floor(resto / x.n * 100) / 100;
+        const ultima = Math.round((resto - cada * (x.n - 1)) * 100) / 100;
+        const fim = x.primeiro ? U.addMeses(x.primeiro, (x.n - 1) * x.intervalo) : '';
+        txt = (x.entrada > 0 ? 'Entrada de ' + U.brl(x.entrada) + (x.dtEntrada ? ' em ' + U.fData(x.dtEntrada) : '') + ' + ' : '') +
+          x.n + ' parcela(s) de ' + U.brl(cada) + (ultima !== cada ? ' (a última de ' + U.brl(ultima) + ')' : '') +
+          ' = restante de ' + U.brl(resto) + (fim ? ' · de ' + U.fData(x.primeiro) + ' a ' + U.fData(fim) : '');
+      } else if (x.total > 0 && resto <= 0) {
+        txt = 'A entrada é igual ou maior que o total — não sobra nada para parcelar.';
+      }
+      U.el('ctm-resumo').textContent = txt;
+    };
+    ['ctm-total', 'ctm-entrada', 'ctm-dt-entrada', 'ctm-n', 'ctm-1venc', 'ctm-int'].forEach(function (id) {
+      U.el(id).addEventListener('input', resumir);
+      U.el(id).addEventListener('change', resumir);
+    });
+    resumir();
+    U.el('ctm-gerar').addEventListener('click', function () {
+      const x = lerMontagem();
+      const resto = Math.round((x.total - x.entrada) * 100) / 100;
+      if (!(x.total > 0)) return ERP.app.aviso('Informe o valor total do contrato.', 'erro');
+      if (x.entrada < 0) return ERP.app.aviso('A entrada não pode ser negativa.', 'erro');
+      if (x.entrada > 0 && !x.dtEntrada) return ERP.app.aviso('Informe a data da entrada.', 'erro');
+      if (!(resto > 0)) return ERP.app.aviso('A entrada é igual ou maior que o total — não sobra nada para parcelar.', 'erro');
+      if (!(x.n >= 1)) return ERP.app.aviso('Informe o número de parcelas do restante.', 'erro');
+      if (!x.primeiro) return ERP.app.aviso('Informe o 1º vencimento das parcelas.', 'erro');
+      lerParcelas();
+      const temAlgo = parcelas.some(function (p) { return p.venc || p.valor; });
+      if (temAlgo && !window.confirm('Substituir as ' + parcelas.length + ' linha(s) do cronograma pelas parcelas montadas?')) return;
+      const cada = Math.floor(resto / x.n * 100) / 100;
+      const novas = [];
+      if (x.entrada > 0) novas.push({ venc: x.dtEntrada, valor: x.entrada, obs: 'Entrada' });
+      for (let i = 0; i < x.n; i++) {
+        const valor = i === x.n - 1 ? Math.round((resto - cada * (x.n - 1)) * 100) / 100 : cada;
+        novas.push({ venc: U.addMeses(x.primeiro, i * x.intervalo), valor: valor, obs: 'Parcela ' + (i + 1) + '/' + x.n });
+      }
+      parcelas = novas;
+      renderCronograma();
+      ERP.app.aviso(novas.length + ' linha(s) montadas — confira e salve o contrato.');
+    });
 
     box.querySelectorAll('[data-p-rem]').forEach(function (b) {
       b.addEventListener('click', function () {
