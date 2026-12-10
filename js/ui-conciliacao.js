@@ -295,6 +295,50 @@ ERP.conciliacao = (function () {
      empresa é transferência entre contas (o dinheiro só mudou de
      banco); para conta de OUTRA empresa do grupo é mútuo — quem
      mandou vira credora. A conta escolhida decide qual é (v199). */
+  /* v293: APORTE e RETIRADA DE SÓCIO. Dinheiro do sócio entrando na
+     empresa (aporte) ou saindo para ele (retirada) não é receita nem
+     despesa da operação: vai para a natureza 10 — Aportes e retiradas,
+     que o DRE trata como não operacional. */
+  const botaoSocio = l => '<button class="btn-sm" data-cn-socio="' + l.id + '" title="' +
+    (l.entrada > 0 ? 'Dinheiro do sócio entrando na empresa' : 'Dinheiro saindo da empresa para o sócio') + '">' +
+    (l.entrada > 0 ? 'Aporte de sócio' : 'Retirada de sócio') + '</button>';
+  function socio(id) {
+    const l = S.linhasExtrato({}).find(function (x) { return x.id === id; });
+    if (!l) return;
+    const entrada = l.entrada > 0;
+    const socios = D.credores.filter(function (c) { return c.tipo === 'socio' && c.ativo !== false; });
+    ERP.app.modal({
+      titulo: (entrada ? 'Aporte de sócio' : 'Retirada de sócio') + ' · ' + U.brl(Math.abs(l.valor)),
+      corpo:
+        '<div class="resumo-linha"><span>Histórico</span><span class="v">' + U.esc(l.memo) + '</span></div>' +
+        '<div class="ajuda">' + (entrada
+          ? 'Dinheiro do sócio <b>entrando</b> na empresa. Não é receita: vai para a natureza 10.02 — Aportes de sócios.'
+          : 'Dinheiro <b>saindo</b> da empresa para o sócio. Não é despesa: vai para a natureza 10.01 — Retiradas de sócios.') +
+          ' Nasce ' + (entrada ? 'recebido' : 'pago') + ' na data do extrato e entra no fluxo realizado.</div>' +
+        '<label for="sc-socio">Sócio *</label><select id="sc-socio"><option value="">escolha…</option>' +
+          socios.map(function (c) { return '<option value="' + c.id + '">' + U.esc(c.nome) + '</option>'; }).join('') +
+          '<option value="__novo">outro (digitar o nome)</option></select>' +
+        '<div id="sc-novo-box" style="display:none"><label for="sc-nome">Nome do sócio *</label><input id="sc-nome" value="' +
+          U.esc((S.nomeDaLinha(l) || '').slice(0, 60)) + '"></div>' +
+        '<label for="sc-obs">Observação (opcional)</label><input id="sc-obs">',
+      aoAbrir: function () {
+        U.el('sc-socio').addEventListener('change', function () {
+          U.el('sc-novo-box').style.display = this.value === '__novo' ? '' : 'none';
+        });
+      },
+      acoes: [{ txt: 'Lançar e conciliar', cls: 'btn-aprovar', fn: function () {
+        const v = U.val('sc-socio');
+        const r = S.lancarSocioDoExtrato(id, {
+          socio: v && v !== '__novo' ? v : null,
+          nome: v === '__novo' ? U.val('sc-nome') : '',
+          obs: U.val('sc-obs')
+        });
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal(); abertaLinha = null; render();
+        ERP.app.aviso((entrada ? 'Aporte' : 'Retirada') + ' de sócio lançado e conciliado.', 'ok');
+      } }]
+    });
+  }
   function mutuo(id) {
     const l = S.linhasExtrato({}).find(function (x) { return x.id === id; });
     if (!l) return;
@@ -503,7 +547,7 @@ ERP.conciliacao = (function () {
          dinheiro entre empresas do grupo — mútuo tem de estar à mão
          aqui também, não só na linha sem vínculo. */
       '<td class="acoes"><button class="btn-sm" data-cn-buscar="' + l.id + '">Trocar</button>' + botaoLancarNovo(l) +
-        '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>' + '</td></tr>';
+        '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>' + botaoSocio(l) + '</td></tr>';
   }
   /* v268: o vínculo que o sistema sugeriu pode não ter título nenhum
      de verdade por trás (coincidência de valor, regra velha). Dá para
@@ -723,7 +767,7 @@ ERP.conciliacao = (function () {
             acoes += '<button class="btn-sm btn-aprovar" data-cn-um="' + l.id + '" title="Concilia com o que está na coluna No sistema">Conciliar</button>';
           }
           acoes += '<button class="btn-sm" data-cn-buscar="' + l.id + '">Buscar título</button>';
-          acoes += '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>';
+          acoes += '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>' + botaoSocio(l);
           if (x.classe === 'sem') {
             acoes += l.saida > 0 ? '<button class="btn-sm" data-cn-lanc="' + l.id + '">Lançar</button>'
               : '<button class="btn-sm" data-cn-rec="' + l.id + '">Lançar como receita</button>';
@@ -762,7 +806,7 @@ ERP.conciliacao = (function () {
             (l.saida > 0
               ? '<button class="btn-sm" data-cn-lanc="' + l.id + '">Lançar</button>'
               : '<button class="btn-sm" data-cn-rec="' + l.id + '">Lançar como receita</button>') +
-            '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>' +
+            '<button class="btn-sm" data-cn-mutuo="' + l.id + '" title="Transferência entre contas da mesma empresa ou mútuo entre empresas do grupo">Transferência / mútuo</button>' + botaoSocio(l) +
             botaoAplic(l) +
             '<button class="btn-sm" data-cn-buscar="' + l.id + '">Buscar título</button>' +
             (/^MANUAL-/.test(l.fitid || '') ? '<button class="btn-sm btn-cancelar" data-cn-desfaz-man="' + l.id + '">Desfazer inclusão</button>' : '') +
@@ -1418,7 +1462,7 @@ ERP.conciliacao = (function () {
         (l.saida > 0
           ? '<button class="btn-sm" data-cn-lanc="' + l.id + '">Lançar como despesa</button>'
           : '<button class="btn-sm" data-cn-rec="' + l.id + '">Lançar como receita</button>') +
-        '<button class="btn-sm" data-cn-mutuo="' + l.id + '">Transferência / mútuo</button>' + botaoAplic(l) +
+        '<button class="btn-sm" data-cn-mutuo="' + l.id + '">Transferência / mútuo</button>' + botaoSocio(l) + botaoAplic(l) +
         '<button class="btn-sm btn-cancelar" data-cn-ign="' + l.id + '">Ignorar</button>' +
       '</div></td></tr>';
   }
@@ -1801,12 +1845,14 @@ ERP.conciliacao = (function () {
           ? 'Feche e use "Ignorar" — ou lance a nota antes.'
           : 'Feche e use "Lançar como despesa": o título nasce já pago.') +
         ' Dinheiro de outra empresa do grupo ou de outra conta? ' +
-        '<button class="btn-sm" id="bs-mutuo" type="button">Transferência / mútuo</button></div>',
+        '<button class="btn-sm" id="bs-mutuo" type="button">Transferência / mútuo</button> ' +
+        '<button class="btn-sm" id="bs-socio" type="button">' + (l.entrada > 0 ? 'Aporte de sócio' : 'Retirada de sócio') + '</button></div>',
       acoes: [],
       aoAbrir: function () {
         desenha('');
         U.el('bs-busca').addEventListener('input', function () { desenha(this.value); });
         U.el('bs-mutuo').addEventListener('click', function () { ERP.app.fecharModal(); mutuo(id); });
+        U.el('bs-socio').addEventListener('click', function () { ERP.app.fecharModal(); socio(id); });
         if (U.el('bs-modo')) U.el('bs-modo').querySelectorAll('button').forEach(function (b) {
           b.addEventListener('click', function () { modo = this.dataset.modo; desenha(U.val('bs-busca')); });
         });
@@ -2353,6 +2399,9 @@ ERP.conciliacao = (function () {
     if (U.el('cn-extratos')) {
       U.el('cn-extratos').addEventListener('toggle', function () { extratosAbertos = this.open; });
     }
+    box.querySelectorAll('[data-cn-socio]').forEach(function (b) {
+      b.addEventListener('click', function (e) { e.stopPropagation(); socio(this.dataset.cnSocio); });
+    });
     box.querySelectorAll('[data-cn-mutuo]').forEach(function (b) {
       b.addEventListener('click', function (e) { e.stopPropagation(); mutuo(this.dataset.cnMutuo); });
     });
