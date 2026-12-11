@@ -26,8 +26,39 @@ ERP.notasPagar = (function () {
     });
   }
 
+  /* v298: CÓPIA NA MEMÓRIA no momento em que o arquivo é escolhido.
+     O navegador não guarda o arquivo, guarda um ponteiro para ele no
+     disco. Se entre escolher e clicar em Lançar o arquivo muda —
+     download ainda terminando, renomeado, movido, sincronizado pelo
+     OneDrive, reescrito pelo antivírus — o Chrome não consegue mais
+     ler e o envio morre no meio, sem chegar ao servidor: "failed to
+     fetch". Foi o boleto "…Inter_Empresas_7-8.pdf": quatro tentativas,
+     o servidor autorizou as quatro e nenhuma trouxe o arquivo. Lendo
+     o conteúdo na hora da escolha, o que sobe é a cópia, e se o
+     arquivo já não puder ser lido a pessoa sabe NA HORA, com o nome. */
+  async function congelar(file) {
+    if (!file) return { file: null };
+    if (file._naMemoria) return { file: file };
+    try {
+      const buf = await file.arrayBuffer();
+      const copia = new File([buf], file.name, { type: file.type || '', lastModified: file.lastModified || Date.now() });
+      copia._naMemoria = true;
+      return { file: copia };
+    } catch (e) {
+      return { erro: 'Não consegui ler "' + file.name + '" no seu computador — ele mudou depois de escolhido ' +
+        '(download ainda terminando, arquivo renomeado, movido ou aberto por outro programa). ' +
+        'Tire da lista e escolha o arquivo de novo.' };
+    }
+  }
+
+  const esperar = function (ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); };
+  const ehQuedaDeRede = function (m) { return /failed to fetch|networkerror|network request failed|load failed|err_/i.test(String(m || '')); };
+
   async function guardar(file, prefixo) {
     if (!file) return { anexo: null };
+    const cg = await congelar(file);
+    if (cg.erro) return { erro: cg.erro };
+    file = cg.file;
     const cli = cliente();
     if (!cli) {
       try { return { anexo: { nome: file.name, dados: await lerComoDataURL(file) } }; }
@@ -41,12 +72,27 @@ ERP.notasPagar = (function () {
        deixa o DP ler e gravar só os próprios arquivos. */
     const caminho = (prefixo ? String(prefixo).replace(/[^\w\-]/g, '') + '/' : '') + U.hoje().slice(0, 7) + '/' + Date.now() + '-' +
       Math.random().toString(36).slice(2, 6) + '-' + limpo;
-    try {
-      const r = await cli.storage.from(BALDE)
-        .upload(caminho, file, { contentType: file.type || 'application/octet-stream' });
-      if (r.error) return { erro: 'O arquivo não foi para o servidor: ' + r.error.message };
-    } catch (e) {
-      return { erro: 'O arquivo não foi para o servidor: ' + (e.message || e) };
+    /* Queda de conexão no meio do envio: tenta mais duas vezes antes
+       de desistir. Recusa do servidor (permissão, tamanho) não se
+       repete — repetir não muda a resposta. */
+    let ultima = '';
+    for (let tentativa = 1; tentativa <= 3; tentativa++) {
+      try {
+        const r = await cli.storage.from(BALDE)
+          .upload(caminho, file, { contentType: file.type || 'application/octet-stream' });
+        if (!r.error) { ultima = ''; break; }
+        ultima = r.error.message || String(r.error);
+      } catch (e) {
+        ultima = (e && e.message) || String(e);
+      }
+      if (!ehQuedaDeRede(ultima)) break;
+      if (tentativa < 3) await esperar(1500 * tentativa);
+    }
+    if (ultima) {
+      return { erro: ehQuedaDeRede(ultima)
+        ? 'O arquivo "' + file.name + '" não chegou ao servidor — a conexão caiu no envio (3 tentativas). ' +
+          'Confira a internet; se só este arquivo falha, abra-o no computador para ver se não está corrompido.'
+        : 'O arquivo "' + file.name + '" não foi para o servidor: ' + ultima };
     }
     return { anexo: { nome: file.name, path: caminho, tamanho: file.size, tipo_arquivo: file.type || '' } };
   }
@@ -318,6 +364,6 @@ ERP.notasPagar = (function () {
     if (U.el('bn-fornecedor')) U.el('bn-fornecedor').addEventListener('input', render);
   }
 
-  return { BALDE: BALDE, guardar: guardar, conteudo: conteudo, baixarOriginal: baixarOriginal,
+  return { BALDE: BALDE, guardar: guardar, congelar: congelar, conteudo: conteudo, baixarOriginal: baixarOriginal,
     procurar: procurar, render: render, montar: montar, baixarLote: baixarLote };
 })();

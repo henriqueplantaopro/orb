@@ -159,11 +159,22 @@ ERP.lancamento = (function () {
       regerar();
     });
     U.el('l-nf').addEventListener('change', importarArquivo);
-    U.el('l-doc-arq').addEventListener('change', function () {
+    U.el('l-doc-arq').addEventListener('change', async function () {
       const tipo = U.val('l-doc-tipo') || 'outro';
-      Array.prototype.forEach.call(this.files || [], function (f) { docsExtras.push({ tipo: tipo, file: f }); });
+      const fs = Array.prototype.slice.call(this.files || []);
       this.value = '';
+      /* v298: cópia na memória já na escolha — ver notasPagar.congelar */
+      const ruins = [];
+      for (let i = 0; i < fs.length; i++) {
+        const c = await ERP.notasPagar.congelar(fs[i]);
+        if (c.erro) { ruins.push(fs[i].name); continue; }
+        docsExtras.push({ tipo: tipo, file: c.file });
+      }
       desenharDocsExtras();
+      if (ruins.length) {
+        ERP.app.aviso('Não consegui ler ' + ruins.map(function (n) { return '"' + n + '"'; }).join(', ') +
+          ' — o arquivo mudou ou ainda estava baixando. Escolha de novo.', 'erro');
+      }
     });
     U.el('l-novo-credor').addEventListener('click', function () {
       abrirCadastroRapido(U.val('l-credor'), function (id, nome) { U.setVal('l-credor', nome); });
@@ -465,12 +476,19 @@ ERP.lancamento = (function () {
     const arq = e.target.files && e.target.files[0];
     if (!arq) return;
     arquivoEscolhido = arq; anexoGuardado = null;
+    /* v298: troca pela cópia na memória assim que ela fica pronta */
+    ERP.notasPagar.congelar(arq).then(function (c) {
+      if (arquivoEscolhido !== arq) return;
+      if (c.erro) return ERP.app.aviso(c.erro, 'erro');
+      arquivoEscolhido = c.file;
+      arquivoEscolhido._origem = arq;
+    });
     /* v297: a leitura é assíncrona (o PDF passa pelo pdf.js e demora).
        Escolhendo dois arquivos em seguida, a leitura do PRIMEIRO podia
        terminar depois e trocar a nota pela dele — com o nome de um
        arquivo que não era o escolhido, que então não subia: ficava a
        chave e só o NOME do arquivo. Leitura velha agora é descartada. */
-    const aindaEste = function () { return arquivoEscolhido === arq; };
+    const aindaEste = function () { return arquivoEscolhido === arq || (arquivoEscolhido && arquivoEscolhido._origem === arq); };
     if (/\.pdf$/i.test(arq.name)) {
       nfAtual = { arquivo: arq.name };
       U.setVal('l-origem', 'nota_fiscal');
