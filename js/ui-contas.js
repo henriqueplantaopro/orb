@@ -83,7 +83,7 @@ ERP.contas = (function () {
     return doc.length > 12 ? doc.slice(0, 12) + '…' : doc;
   }
 
-  const CAMPOS_FILTRO = ['flt-comp', 'flt-centro', 'flt-conta', 'flt-status', 'flt-anexo', 'flt-credor',
+  const CAMPOS_FILTRO = ['flt-comp', 'flt-centro', 'flt-conta', 'flt-status', 'flt-anexo', 'flt-credor', 'flt-origem', 'flt-por',
     'flt-de', 'flt-ate', 'flt-baixa-de', 'flt-baixa-ate', 'flt-busca'];
 
   /* "Selecionar todos" marca tudo o que dá para marcar e ignora o resto —
@@ -109,7 +109,7 @@ ERP.contas = (function () {
     const btn = U.el('flt-avancada');
     if (!btn) return;
     const caixa = U.el('flt-mais');
-    const usado = ['flt-credor', 'flt-busca', 'flt-comp', 'flt-centro', 'flt-conta', 'flt-anexo']
+    const usado = ['flt-credor', 'flt-busca', 'flt-comp', 'flt-centro', 'flt-conta', 'flt-anexo', 'flt-origem', 'flt-por']
       .some(function (id) { return U.val(id); });
     if (usado) { caixa.style.display = ''; btn.setAttribute('aria-expanded', 'true'); }
     btn.addEventListener('click', function () {
@@ -122,6 +122,8 @@ ERP.contas = (function () {
 
   function montar() {
     ligarPesquisaAvancada();
+    opcoesOrigem();
+    if (U.el('flt-avancada')) U.el('flt-avancada').addEventListener('click', opcoesOrigem);
     U.el('flt-centro').innerHTML = '<option value="">Todos os centros</option>' +
       D.centros.map(c => '<option value="' + c.id + '">' + U.esc(c.codigo + ' · ' + c.nome) + (c.ativo ? '' : ' (encerrado)') + '</option>').join('');
     U.el('flt-conta').innerHTML = '<option value="">Todas as contas</option>' +
@@ -162,7 +164,7 @@ ERP.contas = (function () {
     U.el('chk-todas').addEventListener('change', function () {
       selecionadas.clear();
       if (this.checked) {
-        const lista = S.listar(filtros());
+        const lista = listarFiltrado();
         const podem = lista.filter(podeSelecionar);
         podem.forEach(function (p) { selecionadas.add(p.id); });
         const fora = lista.length - podem.length;
@@ -244,6 +246,49 @@ ERP.contas = (function () {
     aplicarPadraoDeVencimento();
     selecionadas.clear();
     render();
+  }
+
+  /* v306: origem do título (contrato, produtividade, folha…) e quem
+     lançou — filtrados aqui, por cima da lista do store. Na origem
+     "Contrato" dá para escolher o contrato. */
+  function listarFiltrado() {
+    const o = U.el('flt-origem') ? U.val('flt-origem') : '';
+    const por = U.el('flt-por') ? U.val('flt-por') : '';
+    const lista = S.listar(filtros());
+    if (!o && !por) return lista;
+    return lista.filter(function (p) {
+      const x = S.origemDoTitulo(p);
+      if (o) {
+        if (o.indexOf('contrato:') === 0) { if (x.contrato_id !== o.slice(9)) return false; }
+        else if (x.grupo !== o) return false;
+      }
+      return !por || x.por === por;
+    });
+  }
+  function opcoesOrigem() {
+    const sel = U.el('flt-origem'), selPor = U.el('flt-por');
+    if (!sel) return;
+    const vO = sel.value, vP = selPor ? selPor.value : '';
+    const grupos = {}, pessoas = {}, contratos = {};
+    S.todasParcelas().forEach(function (p) {
+      const x = S.origemDoTitulo(p);
+      grupos[x.grupo] = true;
+      if (x.por) pessoas[x.por] = true;
+      if (x.contrato_id) contratos[x.contrato_id] = x.detalhe || x.contrato_id;
+    });
+    sel.innerHTML = '<option value="">Todas</option>' +
+      Object.keys(grupos).sort(function (a, b) { return (S.NOME_GRUPO_ORIGEM[a] || a).localeCompare(S.NOME_GRUPO_ORIGEM[b] || b, 'pt-BR'); })
+        .map(function (g) { return '<option value="' + g + '">' + U.esc(S.NOME_GRUPO_ORIGEM[g] || g) + '</option>'; }).join('') +
+      (Object.keys(contratos).length ? '<optgroup label="Contrato específico">' + Object.keys(contratos)
+        .sort(function (a, b) { return String(contratos[a]).localeCompare(String(contratos[b]), 'pt-BR', { numeric: true }); })
+        .map(function (id) { return '<option value="contrato:' + U.esc(id) + '">Contrato ' + U.esc(contratos[id]) + '</option>'; }).join('') +
+        '</optgroup>' : '');
+    sel.value = vO;
+    if (selPor) {
+      selPor.innerHTML = '<option value="">Todos</option>' + Object.keys(pessoas).sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); })
+        .map(function (n) { return '<option value="' + U.esc(n) + '">' + U.esc(n) + '</option>'; }).join('');
+      selPor.value = vP;
+    }
   }
 
   const filtros = () => ({
@@ -350,7 +395,7 @@ ERP.contas = (function () {
 
   function render() {
     preencherFiltroCredor();
-    const lista = S.listar(filtros());
+    const lista = listarFiltrado();
     if (mostrando > PAGINA && mostrando > lista.length) mostrando = PAGINA;
     U.el('chk-todas').disabled = false;   // nunca desabilita: marca o que dá
     if (!selecionadas.size) U.el('chk-todas').checked = false;
@@ -569,7 +614,14 @@ ERP.contas = (function () {
           })() + '</td>' +
         '<td class="mono" title="' + U.esc(p.doc || '') + '">' + U.esc(refCurta(p.doc)) +
           (p.total > 1 ? ' <span class="sub">' + p.num + '/' + p.total + '</span>' : '') + '</td>' +
-        '<td class="desc" title="' + U.esc(titulo) + '">' + U.esc(S.descricaoVisivel(p)) + '</td>' +
+        '<td class="desc" title="' + U.esc(titulo) + '">' + U.esc(S.descricaoVisivel(p)) +
+          (function () {
+            /* v306: de onde veio e quem lançou */
+            const x = S.origemDoTitulo(p);
+            if (x.grupo === 'previsao') return '';
+            return '<div class="sub" data-origem="' + x.grupo + '">' + U.esc(x.rotulo + (x.detalhe ? ' ' + x.detalhe : '')) +
+              (x.por ? ' · ' + U.esc(x.por) : '') + '</div>';
+          })() + '</td>' +
         /* A coluna de situação era a mais larga da tabela e empurrava
            os botões para fora da tela. O detalhe do que falta foi para
            o title (aparece ao passar o mouse) e para a ficha do
@@ -1199,7 +1251,7 @@ ERP.contas = (function () {
   }
 
   function selecionarVencidas() {
-    const alvo = S.listar(filtros()).filter(function (p) {
+    const alvo = listarFiltrado().filter(function (p) {
       return podeSelecionar(p) && p.venc <= U.hoje();
     });
     alvo.forEach(function (p) { selecionadas.add(p.id); });
@@ -2294,7 +2346,7 @@ ERP.contas = (function () {
   }
 
   function exportar() {
-    const lista = S.listar(filtros());
+    const lista = listarFiltrado();
     if (!lista.length) return ERP.app.aviso('Nada para exportar com esses filtros.', 'erro');
     const linhas = [];
     lista.forEach(function (p) {
