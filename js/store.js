@@ -4950,6 +4950,15 @@ ERP.store = (function () {
       pai.produtividade = Math.round((pai.produtividade + v) * 100) / 100;
       (pai.composicao = pai.composicao || []).push({ centro: c.id, projeto: c, valor: v, situacao: situacaoProdutividadeDe(c.id, competencia) });
     });
+    /* v303: setor INATIVO sem nada no mês (nem faturamento, nem
+       produtividade) não entra — só poluía a tela com uma linha zerada
+       (a Coronariana). Inativo com movimento continua: dinheiro não
+       some por causa do cadastro. */
+    const vazioInativo = function (x) {
+      return (x.projeto || {}).ativo === false && !(x.valor > 0) && !(x.produtividade > 0) && !(x.faturado > 0) &&
+        !fechamentosVivosDe(x.centro, competencia).length;
+    };
+    for (let i = fica.length - 1; i >= 0; i--) if (vazioInativo(fica[i])) fica.splice(i, 1);
     fica.forEach(function (x) {
       if (!x.composicao) return;
       x.lucro = Math.round((x.valor - x.produtividade - x.impostos) * 100) / 100;
