@@ -344,6 +344,9 @@ ERP.faturamento = (function () {
      dos dois. */
   let resComp = U.hoje().slice(0, 7), resCentro = '', resStatus = '';
   const resAbertos = new Set();
+  /* v303: a composição (quem só paga e entra neste faturamento) fica
+     recolhida; um clique na etiqueta "compõem" abre. */
+  const resCompAbertos = new Set();
   /* Filtro de status do faturamento do Resultado (v176). "Já
      faturado" junta faturado e recebido (em parte ou todo): o que
      recebeu também foi faturado, e é isso que a pergunta quer. */
@@ -493,7 +496,15 @@ ERP.faturamento = (function () {
             const f = soma(ls, 'faturamento'), lu = soma(ls, 'lucro');
             /* v302: quem só paga e compõe este faturamento, em linhas
                de apoio logo abaixo — o custo já está somado acima. */
-            const linhasComposicao = function (comp, recuo) {
+            const etiquetaComp = function (comp, chave) {
+              if (!(comp || []).length) return '';
+              const tot = comp.reduce(function (t, x) { return t + (x.valor || 0); }, 0);
+              const ab = resCompAbertos.has(chave);
+              return '<div class="sub"><a href="#" data-res-comp="' + U.esc(chave) + '">' + (ab ? '▾ ' : '▸ ') +
+                comp.length + ' produtividade(s) compõe(m) este faturamento · ' + U.brl(tot) + '</a></div>';
+            };
+            const linhasComposicao = function (comp, recuo, chave) {
+              if (!resCompAbertos.has(chave)) return '';
               return (comp || []).map(function (x) {
                 return '<tr class="res-compoe"><td class="desc sub" style="padding-left:' + recuo + 'px">↳ ' +
                     U.esc((x.projeto && (x.projeto.curto || x.projeto.nome)) || x.centro) +
@@ -519,6 +530,7 @@ ERP.faturamento = (function () {
                     U.esc(l.projeto.curto || l.projeto.nome) +
                     (l.eh_grupo ? '<div class="sub">nota única · ' + (l.especialidades || []).length + ' setores — clique para ' +
                       (abertoR ? 'recolher' : 'ver cada setor') + '</div>' : '') +
+                    (!abertoR ? etiquetaComp(l.composicao, 'l|' + (chR || l.centro)) : '') +
                     (l.so_paga ? '<div class="sub erro">só produtividade' + (l.sem_pai
                       ? ' — falta dizer no cadastro de qual faturamento ela faz parte' : '') + '</div>' : '') + '</td>' +
                   '<td class="sub">' + U.esc(S.NOME_STATUS_FAT[l.status] || l.status) + '</td>' +
@@ -532,11 +544,12 @@ ERP.faturamento = (function () {
                   '<td class="num ' + (l.lucro < 0 ? 'erro' : '') + '">' + U.brl(l.lucro) + '</td>' +
                   '<td class="num">' + (l.margem === null ? '—' : U.pct(l.margem)) + '</td></tr>' +
                   /* no grupo fechado, a composição aparece aqui; aberto, em cada setor */
-                  (!abertoR ? linhasComposicao(l.composicao, 44) : '') +
+                  (!abertoR ? linhasComposicao(l.composicao, 44, 'l|' + (chR || l.centro)) : '') +
                   /* v244: cada setor do grupo, com a sua parte da nota */
                   (abertoR ? S.setoresDoResultado(l.grupo, l.competencia).map(function (x) {
                     const stS = x.faturado > 0 ? 'faturado' : x.sem_previsao ? 'sem_previsao' : x.etapa;
-                    return '<tr class="cn-no-grupo"><td class="desc" style="padding-left:44px">' + U.esc(x.projeto.curto || x.projeto.nome || x.centro) + '</td>' +
+                    return '<tr class="cn-no-grupo"><td class="desc" style="padding-left:44px">' + U.esc(x.projeto.curto || x.projeto.nome || x.centro) +
+                      etiquetaComp(x.composicao, 's|' + x.centro) + '</td>' +
                       '<td class="sub">' + U.esc(S.NOME_STATUS_FAT[stS] || stS || '') + '</td>' +
                       '<td class="sub">' + U.esc(S.NOME_SITUACAO_PROD[x.prod_situacao] || '') + '</td>' +
                       '<td class="num">' + U.brl(x.valor) + '</td>' +
@@ -544,7 +557,7 @@ ERP.faturamento = (function () {
                       '<td class="num sub">' + U.brl(x.impostos) + ' <span class="sub">' + U.pct(x.impostos_pct) + '</span></td>' +
                       '<td class="num ' + (x.lucro < 0 ? 'erro' : '') + '">' + U.brl(x.lucro) + '</td>' +
                       '<td class="num">' + (x.margem === null ? '—' : U.pct(x.margem)) + '</td></tr>' +
-                      linhasComposicao(x.composicao, 64);
+                      linhasComposicao(x.composicao, 64, 's|' + x.centro);
                   }).join('') : '');
               }).join('');
           }).join('') + '</tbody></table></div>'
@@ -561,6 +574,12 @@ ERP.faturamento = (function () {
       renderResultado();
     });
     U.el('res-centro').addEventListener('change', function () { resCentro = this.value; renderResultado(); });
+    box.querySelectorAll('[data-res-comp]').forEach(function (a) {
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault(); ev.stopPropagation();   // não abre/fecha o grupo junto
+        const k = this.dataset.resComp; resCompAbertos.has(k) ? resCompAbertos.delete(k) : resCompAbertos.add(k); renderResultado();
+      });
+    });
     box.querySelectorAll('[data-res-grupo]').forEach(function (tr) {
       tr.addEventListener('click', function () {
         const k = this.dataset.resGrupo; resAbertos.has(k) ? resAbertos.delete(k) : resAbertos.add(k); renderResultado();
