@@ -10628,6 +10628,25 @@ ERP.store = (function () {
     if (d.conta && !D.plano.some(function (p) { return p.cod === d.conta; })) {
       return { erro: 'Natureza não encontrada no plano de contas.' };
     }
+    /* v301: TROCAR O PROJETO de um fechamento já em pagamento. Lançado
+       no projeto errado (Pediatria em vez de Emergência pediátrica) e
+       com médicos já pagos e conciliados, a única saída era Substituir
+       — que exige o administrador e mexe em pagamento feito. O projeto
+       é só a CLASSIFICAÇÃO do custo: muda o lote e o rateio dos
+       títulos, pagos ou não; pagamento, conciliação, bloqueio e
+       confirmação de médico continuam exatamente onde estão. */
+    let projetoNovo = null;
+    if (d.centro && d.centro !== l.centro) {
+      const cn = D.centro(d.centro);
+      if (!cn || cn.tipo !== 'projeto') return { erro: 'Projeto não encontrado.' };
+      if (cn.ativo === false) return { erro: 'O projeto ' + (cn.curto || cn.nome) + ' está inativo.' };
+      if (!projetoVisivelProdutividade(d.centro)) return { erro: 'Este projeto não está entre os seus.' };
+      if (empresaDoCentro(d.centro) !== empresaDoCentro(l.centro)) {
+        return { erro: 'O projeto novo é de outra empresa do grupo. Trocar mudaria quem deve aos médicos — ' +
+          'nesse caso cancele e lance de novo no projeto certo.' };
+      }
+      projetoNovo = d.centro;
+    }
     const ids = l.titulo_ids || [];
     const ps = st.parcelas.filter(function (p) {
       return ids.indexOf(p.titulo_id) > -1 && ['cancelado', 'substituido'].indexOf(p.status) < 0;
@@ -10652,6 +10671,43 @@ ERP.store = (function () {
     if (d.observacao !== undefined && String(d.observacao || '') !== String(l.observacao || '')) {
       l.observacao = String(d.observacao || '').trim();
       r.mudou.push('observação');
+    }
+    if (projetoNovo) {
+      const antigo = l.centro;
+      let nParc = 0;
+      /* Todas as parcelas, inclusive pagas e canceladas: o histórico
+         do custo tem de contar a mesma história do lote. */
+      st.parcelas.forEach(function (p) {
+        if (ids.indexOf(p.titulo_id) < 0) return;
+        let mexeu = false;
+        if (p.centro === antigo) { p.centro = projetoNovo; mexeu = true; }
+        if (Array.isArray(p.rateio)) {
+          p.rateio = p.rateio.map(function (x) {
+            if (x.centro !== antigo) return x;
+            mexeu = true; return Object.assign({}, x, { centro: projetoNovo });
+          });
+        }
+        if (mexeu) nParc++;
+      });
+      st.titulos.forEach(function (t) {
+        if (ids.indexOf(t.id) < 0) return;
+        if (t.centro === antigo) t.centro = projetoNovo;
+      });
+      /* A previsão do mês do projeto antigo apontava para este lote
+         como a produtividade dele — solta o vínculo. O valor a
+         faturar confirmado fica onde está; a tela pergunta se ele vai
+         junto (é o projeto que fatura que decide). */
+      const pvAnt = previsaoDe(antigo, l.competencia);
+      if (pvAnt && pvAnt.lote_produtividade === l.id) {
+        pvAnt.lote_produtividade = null;
+        pvAnt.produtividade = 0;
+      }
+      l.centro_anterior = antigo;
+      l.centro = projetoNovo;
+      r.projeto_anterior = antigo;
+      r.parcelas_movidas = nParc;
+      r.mudou.push('projeto ' + ((D.centro(antigo) || {}).curto || antigo) + ' → ' +
+        ((D.centro(projetoNovo) || {}).curto || projetoNovo) + ' (' + nParc + ' parcela(s), pagas inclusive)');
     }
     if (r.mudou.length) {
       l.editado_por = usuario().nome; l.editado_em = new Date();

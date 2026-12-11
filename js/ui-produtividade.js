@@ -1806,8 +1806,17 @@ ERP.produtividade = (function () {
       titulo: 'Editar lançamento · ' + (c.curto || c.nome || '') + ' · ' + U.fComp(l.competencia),
       fecharTxt: 'Cancelar',
       corpo:
-        '<div class="ajuda">' + l.medicos + ' médico(s) · ' + U.brl(l.valor) + ' de repasse. Projeto e competência ' +
-          'não mudam aqui — para isso, importe o arquivo de novo e escolha <b>Substituir</b>.</div>' +
+        '<div class="ajuda">' + l.medicos + ' médico(s) · ' + U.brl(l.valor) + ' de repasse. A competência ' +
+          'não muda aqui — para isso, importe o arquivo de novo e escolha <b>Substituir</b>.</div>' +
+        /* v301: projeto errado com pagamento feito — troca aqui. */
+        '<label for="le-proj">Projeto</label><select id="le-proj">' +
+          D.centros.filter(function (x) {
+            return x.tipo === 'projeto' && (x.ativo !== false || x.id === l.centro) && S.projetoVisivelProdutividade(x.id);
+          }).sort(function (a, b) { return (a.curto || a.nome || '').localeCompare(b.curto || b.nome || '', 'pt-BR'); })
+          .map(function (x) {
+            return '<option value="' + x.id + '"' + (x.id === l.centro ? ' selected' : '') + '>' + U.esc(x.curto || x.nome) + '</option>';
+          }).join('') + '</select>' +
+        '<div id="le-proj-aviso"></div>' +
         '<label for="le-venc">Data do repasse</label>' +
         '<input type="date" id="le-venc" value="' + vencAtual + '">' +
         '<div class="ajuda">' + (abertas.length === ps.length ? 'Vale para os ' + ps.length + ' lançamento(s).'
@@ -1837,6 +1846,39 @@ ERP.produtividade = (function () {
         '</fieldset>' +
         '<label for="le-obs">Observação</label><input id="le-obs" value="' + U.esc(l.observacao || '') + '">',
       aoAbrir: function () {
+        /* Trocando o projeto: explica o que muda e, se o valor a
+           faturar deste mês foi confirmado por este fechamento,
+           pergunta para qual projeto ele vai. */
+        const avisoProj = function () {
+          const box = U.el('le-proj-aviso');
+          const novo = U.val('le-proj');
+          if (!box) return;
+          if (!novo || novo === l.centro) { box.innerHTML = ''; return; }
+          const cn = D.centro(novo) || {};
+          const pagos = ps.length - abertas.length;
+          let html = '<div class="aviso-linha" style="margin:6px 0">Os ' + ps.length + ' lançamento(s) passam para <b>' +
+            U.esc(cn.curto || cn.nome || '') + '</b>' + (pagos ? ', inclusive os ' + pagos + ' já pago(s) — pagamento e ' +
+            'conciliação não mudam, só o projeto do custo' : '') + '.</div>';
+          if (confirmado && !andou) {
+            html += '<div class="ajuda" style="margin-top:4px"><b>O valor a faturar confirmado deste mês (' + U.brl(pv.faturamento) +
+              ') está em ' + U.esc(c.curto || c.nome || '') + '.</b> Ele é de qual projeto?</div>' +
+              '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin:2px 0">' +
+                '<input type="radio" name="le-fat-dest" value="levar" style="width:auto"> Levar para ' + U.esc(cn.curto || cn.nome || '') + '</label>' +
+              '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin:2px 0">' +
+                '<input type="radio" name="le-fat-dest" value="ficar" style="width:auto"> Deixar em ' + U.esc(c.curto || c.nome || '') +
+                ' (é o faturamento de lá)</label>';
+          } else if (confirmado && andou) {
+            html += '<div class="ajuda">O faturamento deste mês em ' + U.esc(c.curto || c.nome || '') + ' já foi ' +
+              (pv.liberado_em ? 'liberado' : 'autorizado') + ' e fica onde está.</div>';
+          }
+          box.innerHTML = html;
+          const fs = document.querySelector('.le-fat');
+          if (fs) fs.style.display = 'none';
+        };
+        if (U.el('le-proj')) U.el('le-proj').addEventListener('change', function () {
+          avisoProj();
+          if (this.value === l.centro) { const fs = document.querySelector('.le-fat'); if (fs) fs.style.display = ''; }
+        });
         document.querySelectorAll('[name="le-modo"]').forEach(function (r) {
           r.addEventListener('change', function () {
             const campo = U.el('le-fat');
@@ -1845,6 +1887,39 @@ ERP.produtividade = (function () {
         });
       },
       acoes: [{ txt: 'Salvar', cls: 'btn-aprovar', fn: function () {
+        const projNovo = U.el('le-proj') ? U.val('le-proj') : l.centro;
+        const trocaProj = projNovo && projNovo !== l.centro;
+        let destFat = null;
+        if (trocaProj && confirmado && !andou) {
+          const de = document.querySelector('[name="le-fat-dest"]:checked');
+          if (!de) return ERP.app.aviso('Diga se o valor a faturar confirmado vai junto para o novo projeto ou fica.', 'erro');
+          destFat = de.value;
+        }
+        if (trocaProj) {
+          /* Com troca de projeto, o bloco de valor a faturar some da
+             tela — a pergunta acima substitui ele. */
+          if (destFat === 'levar') {
+            const valorConf = pv.faturamento;
+            const centroAnt = l.centro;
+            const r = S.editarLoteProdutividade(l.id, { centro: projNovo,
+              vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs') });
+            if (ERP.app.erroDoRetorno(r)) return;
+            const rv = S.voltarFaturamentoParaPrevisao(centroAnt, l.competencia);
+            if (rv.erro) {
+              r.mudou.push('o valor a faturar NÃO foi junto (' + rv.erro + ')');
+              return fimEditar(r);
+            }
+            const rf = S.confirmarFaturamentoProdutividade({ centro: projNovo, competencia: l.competencia,
+              faturamento: valorConf, produtividade: l.valor, lote: l.id, forcar: true });
+            if (ERP.app.erroDoRetorno(rf)) return;
+            r.mudou.push('valor a faturar ' + U.brl(valorConf) + ' foi junto');
+            return fimEditar(r);
+          }
+          const r = S.editarLoteProdutividade(l.id, { centro: projNovo,
+            vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs') });
+          if (ERP.app.erroDoRetorno(r)) return;
+          return fimEditar(r);
+        }
         const modoEl = document.querySelector('[name="le-modo"]:checked');
         const modo = modoEl ? modoEl.value : null;
         let valorFat = null;
@@ -1867,15 +1942,20 @@ ERP.produtividade = (function () {
           if (ERP.app.erroDoRetorno(rv)) return;
           feito.push('valor a faturar voltou à previsão (' + U.brl(rv.previsto) + ')');
         }
-        ERP.app.fecharModal();
-        renderLotes();
-        ERP.contas.render();
-        ERP.app.atualizarContadores();
-        ERP.app.aviso(feito.length ? 'Lançamento atualizado: ' + feito.join(', ') + '.' +
-            (r.venc_mantidos ? ' ' + r.venc_mantidos + ' já pago(s) ou em pagamento mantiveram a data.' : '')
-          : 'Nada foi alterado.', feito.length ? 'ok' : 'erro');
+        r.mudou = feito;
+        fimEditar(r);
       } }]
     });
+    function fimEditar(r) {
+      const feito = r.mudou || [];
+      ERP.app.fecharModal();
+      renderLotes();
+      ERP.contas.render();
+      ERP.app.atualizarContadores();
+      ERP.app.aviso(feito.length ? 'Lançamento atualizado: ' + feito.join(', ') + '.' +
+          (r.venc_mantidos ? ' ' + r.venc_mantidos + ' já pago(s) ou em pagamento mantiveram a data.' : '')
+        : 'Nada foi alterado.', feito.length ? 'ok' : 'erro');
+    }
   }
 
   function cancelarLote(id) {
@@ -4983,5 +5063,5 @@ ERP.produtividade = (function () {
   }
 
   return { montar: montar, ler: ler, historico: desenharHistorico, formularioBancario: function (o) { return formularioBancario(o); },
-    relatorioDe: relatorioDe };
+    relatorioDe: relatorioDe, editarLote: editarLote };
 })();
