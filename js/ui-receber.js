@@ -304,6 +304,84 @@ ERP.receber = (function () {
     });
   }
 
+  /* ── BAIXA EM GRUPO (v306) ────────────────────────────
+     Notas antigas importadas com meses inteiros já pagos: uma baixa
+     por nota, nota a nota, é tarde perdida. Marca (ou "marcar todos"
+     depois de filtrar a competência) e baixa todas de uma vez, pelo
+     saldo de cada uma, numa conta e numa data — ou na data de
+     vencimento de cada uma, que é o que costuma valer para o passado. */
+  const selRc = new Set();
+  const baixavel = r => r.status === 'faturado' && S.saldoReceberDe(r) > 0.004;
+  function barraLote(lista) {
+    if (!S.pode('pagar')) return '';
+    const marcados = lista.filter(function (r) { return selRc.has(r.id); });
+    if (!marcados.length) return '';
+    const tot = Math.round(marcados.reduce(function (t, r) { return t + S.saldoReceberDe(r); }, 0) * 100) / 100;
+    return '<div class="barra-lote" style="display:flex">' +
+      '<span class="conta">' + marcados.length + ' título(s) marcado(s) · saldo ' + U.brl(tot) + '</span>' +
+      '<button class="btn-sm btn-pagar" id="rc-baixar-lote">Baixar marcados…</button>' +
+      '<button class="btn-sm" id="rc-desmarcar">Desmarcar</button></div>';
+  }
+  function ligarSelecao(lista) {
+    const saida = U.el('rc-saida');
+    saida.querySelectorAll('[data-rc-sel]').forEach(function (cb) {
+      cb.addEventListener('change', function () { this.checked ? selRc.add(this.dataset.rcSel) : selRc.delete(this.dataset.rcSel); render(); });
+    });
+    if (U.el('rc-chk-todos')) U.el('rc-chk-todos').addEventListener('change', function () {
+      const marcar = this.checked;
+      lista.filter(baixavel).forEach(function (r) { marcar ? selRc.add(r.id) : selRc.delete(r.id); });
+      render();
+    });
+    if (U.el('rc-desmarcar')) U.el('rc-desmarcar').addEventListener('click', function () { selRc.clear(); render(); });
+    if (U.el('rc-baixar-lote')) U.el('rc-baixar-lote').addEventListener('click', function () {
+      baixarEmLote(lista.filter(function (r) { return selRc.has(r.id); }));
+    });
+  }
+  function baixarEmLote(alvos) {
+    if (!alvos.length) return;
+    const tot = Math.round(alvos.reduce(function (t, r) { return t + S.saldoReceberDe(r); }, 0) * 100) / 100;
+    const comps = {};
+    alvos.forEach(function (r) { comps[r.competencia] = true; });
+    const ativas = D.bancos.filter(function (b) { return b.ativo !== false; });
+    ERP.app.modal({
+      titulo: 'Baixar ' + alvos.length + ' título(s) em grupo', fecharTxt: 'Cancelar',
+      corpo:
+        '<div class="resumo-linha"><span>Títulos</span><span class="v">' + alvos.length + '</span></div>' +
+        '<div class="resumo-linha"><span>Competência(s)</span><span class="v">' + Object.keys(comps).sort().map(U.fComp).join(', ') + '</span></div>' +
+        '<div class="resumo-linha"><span><b>Total a baixar (saldo de cada um)</b></span><span class="v"><b>' + U.brl(tot) + '</b></span></div>' +
+        '<label style="margin-top:10px">Data do crédito</label>' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center"><input type="radio" name="rbl-data" value="venc" checked style="width:auto"> ' +
+          'a data de vencimento de cada nota</label>' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center"><input type="radio" name="rbl-data" value="fixa" style="width:auto"> ' +
+          'a mesma data para todas: <input type="date" id="rbl-dia" value="' + U.hoje() + '" style="width:auto;margin-left:6px"></label>' +
+        '<label for="rbl-banco" style="margin-top:8px">Conta de crédito *</label><select id="rbl-banco"><option value="">Escolher…</option>' +
+          ativas.map(function (b) { return '<option value="' + b.id + '">' + U.esc(b.apelido || b.nome || b.id) + '</option>'; }).join('') + '</select>' +
+        '<div class="ajuda">Cada título é baixado pelo saldo dele e fica quitado. Recebimento parcial, com glosa ou em ' +
+          'várias datas continua sendo pelo Baixar de cada nota.</div>',
+      acoes: [{ txt: 'Baixar ' + alvos.length + ' título(s)', cls: 'btn-pagar', fn: function () {
+        const banco = U.val('rbl-banco');
+        if (!banco) return ERP.app.aviso('Escolha a conta de crédito.', 'erro');
+        const modo = (document.querySelector('[name="rbl-data"]:checked') || {}).value;
+        const dia = U.val('rbl-dia');
+        if (modo === 'fixa' && !dia) return ERP.app.aviso('Informe a data do crédito.', 'erro');
+        let ok = 0; const erros = [];
+        alvos.forEach(function (r) {
+          const saldo = S.saldoReceberDe(r);
+          if (!(saldo > 0.004)) return;
+          const data = modo === 'fixa' ? dia : (r.vencimento || dia || U.hoje());
+          const res = S.receberBaixas(r.id, { pagamentos: [{ data: data, valor: saldo, banco: banco }], decisao: 'quitar' });
+          if (res.erro) erros.push('NF ' + (r.numero || r.id) + ': ' + res.erro); else ok++;
+        });
+        ERP.app.fecharModal();
+        selRc.clear();
+        render();
+        ERP.app.atualizarContadores();
+        ERP.app.aviso(ok + ' título(s) baixado(s).' + (erros.length ? ' Não baixados: ' + erros.slice(0, 4).join('; ') +
+          (erros.length > 4 ? '…' : '') : ''), erros.length ? 'erro' : 'ok');
+      } }]
+    });
+  }
+
   function render() {
     const lista = S.listarReceber(filtros());
     /* Número que aparece mais de uma vez entre os documentos vivos: só
@@ -379,15 +457,25 @@ ERP.receber = (function () {
       return;
     }
 
+    const podeLote = S.pode('pagar');
+    const baixaveis = lista.filter(baixavel);
+    /* o que saiu da tela (filtro mudou) sai da seleção */
+    Array.from(selRc).forEach(function (id) { if (!baixaveis.some(function (r) { return r.id === id; })) selRc.delete(id); });
     U.el('rc-saida').innerHTML = painel +
-      '<table class="rc-tab"><thead><tr><th>Cliente</th><th class="num">Líquido</th><th>Previsão</th>' +
+      barraLote(lista) +
+      '<table class="rc-tab"><thead><tr>' +
+      (podeLote ? '<th class="rc-chk"><input type="checkbox" id="rc-chk-todos" style="width:auto" title="marcar todos os que dá para baixar"' +
+        (baixaveis.length && baixaveis.every(function (r) { return selRc.has(r.id); }) ? ' checked' : '') + '></th>' : '') +
+      '<th>Cliente</th><th class="num">Líquido</th><th>Previsão</th>' +
       '<th>NF</th><th>Projeto</th><th>Comp.</th><th class="num">Bruto</th><th class="num">Retido</th>' +
       '<th>Situação</th><th></th></tr></thead><tbody>' +
       lista.map(function (r) {
         const c = D.centro(r.centro) || {};
         const atraso = r.status !== 'recebido' && r.vencimento < hoje
           ? U.diasEntre(r.vencimento, hoje) : 0;
-        return '<tr>' +
+        return '<tr' + (selRc.has(r.id) ? ' class="sel"' : '') + '>' +
+          (podeLote ? '<td class="rc-chk">' + (baixavel(r)
+            ? '<input type="checkbox" style="width:auto" data-rc-sel="' + r.id + '"' + (selRc.has(r.id) ? ' checked' : '') + '>' : '') + '</td>' : '') +
           '<td class="desc" title="' + U.esc(r.discriminacao.slice(0, 300)) + '">' + U.esc(r.cliente_nome) + '</td>' +
           '<td class="num">' + U.brl(r.valor_liquido) + '</td>' +
           '<td class="mono">' + U.fData(r.vencimento) +
@@ -410,7 +498,7 @@ ERP.receber = (function () {
             })() + '</td>' +
           '<td class="rc-sit">' + rotulo(r) +
             (r.observacao ? '<div class="sub" title="' + U.esc(r.observacao) + '">' + U.esc(r.observacao) + '</div>' : '') + '</td>' +
-          '<td class="acoes">' + (r.status === 'faturado' && S.pode('pagar')
+          '<td class="acoes"><div class="rc-acoes">' + (r.status === 'faturado' && S.pode('pagar')
             ? '<button class="btn-sm btn-pagar" data-baixar="' + r.id + '">Baixar</button>' : '') +
             (r.status !== 'recebido' && r.status !== 'cancelado' && r.status !== 'substituido' && S.pode('faturar')
               ? '<button class="btn-sm" data-editar-rec="' + r.id + '">Editar</button>' : '') +
@@ -440,9 +528,10 @@ ERP.receber = (function () {
               (S.notasDoFaturamento(r.centro, r.competencia).find(function (n) { return n.id === r.id; }) || {}).em_dobro
               ? '<button class="btn-sm btn-cancelar" data-dobro-rec="' + r.id + '" ' +
                 'title="esta NF está lançada mais de uma vez — tira este lançamento e a nota fica no outro">Tirar dobro</button>'
-              : '') + '</td>' +
+              : '') + '</div></td>' +
         '</tr>';
       }).join('') + '</tbody></table>';
+    ligarSelecao(lista);
 
     U.el('rc-saida').querySelectorAll('[data-ret-cad]').forEach(function (b) {
       b.addEventListener('click', function () {

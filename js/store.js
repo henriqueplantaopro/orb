@@ -19162,6 +19162,51 @@ ERP.store = (function () {
      não começa com "contrato-ct1-r". */
   function refDoContrato(contratoId) { return 'contrato-' + contratoId; }
 
+  /* ── DE ONDE VEIO O TÍTULO (v306) ───────────────────────
+     Para o contas a pagar mostrar e filtrar: o grupo da origem
+     (Contrato, Produtividade, Folha/DP, Compras, Manual…), o detalhe
+     (qual contrato, qual projeto) e quem lançou. */
+  const GRUPO_ORIGEM = {
+    contrato: 'contrato', produtividade: 'produtividade', correcao_fechamento: 'produtividade',
+    folha: 'dp', decimo: 'dp', ferias: 'dp', rescisao: 'dp', dp: 'dp', rpa: 'dp', beneficio: 'dp',
+    compra: 'compras', previsao_compra: 'compras', nota_fiscal: 'compras', requisicao: 'compras', manutencao: 'compras',
+    procedimentos: 'procedimentos', procedimento: 'procedimentos',
+    retencao: 'retencao', transferencia: 'transferencia',
+    extrato: 'conciliacao', conciliacao: 'conciliacao', devolucao_titulo: 'conciliacao',
+    recorrente: 'recorrente'
+  };
+  const NOME_GRUPO_ORIGEM = { manual: 'Lançamento manual', contrato: 'Contrato', produtividade: 'Produtividade',
+    dp: 'Folha / DP', compras: 'Compras', procedimentos: 'Procedimentos', retencao: 'Guia de retenção',
+    transferencia: 'Transferência', conciliacao: 'Conciliação bancária', recorrente: 'Recorrente', previsao: 'Previsão' };
+  const idxOrigem = {};
+  function origemDoTitulo(p) {
+    if (!p) return { grupo: 'manual', rotulo: NOME_GRUPO_ORIGEM.manual, detalhe: '', por: '' };
+    if (p.previsao) return { grupo: 'previsao', rotulo: 'Previsão', detalhe: '', por: '' };
+    /* índice por id: a lista inteira do contas a pagar chama isto
+       linha a linha (filtro de origem) */
+    if (!idxOrigem.tit || idxOrigem.ref !== st.titulos || idxOrigem.nT !== st.titulos.length || idxOrigem.nL !== st.lotesProdutividade.length) {
+      idxOrigem.tit = {}; idxOrigem.lote = {};
+      st.titulos.forEach(function (x) { idxOrigem.tit[x.id] = x; });
+      st.lotesProdutividade.forEach(function (l) { (l.titulo_ids || []).forEach(function (id) { idxOrigem.lote[id] = l; }); });
+      idxOrigem.nT = st.titulos.length; idxOrigem.nL = st.lotesProdutividade.length; idxOrigem.ref = st.titulos;
+    }
+    const t = idxOrigem.tit[p.titulo_id] || {};
+    const o = t.origem || p.origem || 'manual';
+    const grupo = GRUPO_ORIGEM[o] || 'manual';
+    let detalhe = '';
+    if (grupo === 'contrato') {
+      const id = String(t.origem_ref || '').replace(/^contrato-/, '').replace(/-r\d+$/, '');
+      const c = (st.contratos || []).find(function (x) { return x.id === id; });
+      detalhe = c ? c.numero || '' : (t.doc || '');
+    } else if (grupo === 'produtividade') {
+      const l = idxOrigem.lote[t.id];
+      if (l) detalhe = ((D.centro(l.centro) || {}).curto || '') + ' · ' + U.fComp(l.competencia);
+    }
+    return { grupo: grupo, rotulo: NOME_GRUPO_ORIGEM[grupo] || 'Lançamento manual', detalhe: detalhe,
+      contrato_id: grupo === 'contrato' ? String(t.origem_ref || '').replace(/^contrato-/, '').replace(/-r\d+$/, '') : null,
+      por: t.criado_por || p.criado_por || '' };
+  }
+
   function titulosDoContrato(contratoId) {
     const base = refDoContrato(contratoId);
     return st.titulos.filter(function (t) {
@@ -26817,7 +26862,7 @@ ERP.store = (function () {
     plantaoRealizado,
     resultadoProcedimentos, gerarFinanceiroProcedimentos, calcularProcedimento,
     impostoProcedimentos, tributosProcedimentos, detalharImposto, salvarImpostosProcedimentos,
-    impostosDe, alterarImpostosProjeto,
+    impostosDe, alterarImpostosProjeto, origemDoTitulo, NOME_GRUPO_ORIGEM,
     salvarTabelasDP, validarTabelasDP, diasDeDireitoPorFaltas, tetoAbono, partesDoRateio,
     dataExiste,
     dia20MesSeguinte, antecipaSeFimDeSemana,
