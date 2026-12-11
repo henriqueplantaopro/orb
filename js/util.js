@@ -700,6 +700,11 @@ ERP.util = (function () {
     if (linha.extra && typeof linha.extra === 'object') {
       Object.keys(linha.extra).forEach(function (k) {
         if (linha.extra[k] === null) return;
+        /* v302: um `extra` DENTRO do extra é resíduo de gravação antiga
+           (o campo voltava como `o.extra` e era empacotado de novo):
+           havia projeto com vinte níveis de { extra: { extra: … } }.
+           Não sobe para o registro. */
+        if (k === 'extra') return;
         /* Campo COM coluna declarada: a coluna manda, mesmo vazia. */
         if (declarada && declarada(k)) return;
         /* Campo SEM coluna declarada: o extra manda, SEMPRE — o
