@@ -2126,6 +2126,11 @@ ERP.relatorios = (function () {
       a.faturado += r.valor_bruto;
       a.retido += r.valor_retido;
       a.recebido += (r.valor_recebido || 0);
+      /* v305: o imposto usa a alíquota vigente na competência da nota */
+      const ck = r.competencia || String(r.emissao || '').slice(0, 7);
+      a.porComp = a.porComp || {};
+      const pc = a.porComp[ck] = a.porComp[ck] || { faturado: 0, retido: 0 };
+      pc.faturado += r.valor_bruto || 0; pc.retido += r.valor_retido || 0;
     });
 
     /* O imposto de cada projeto, pela regra do imposto efetivo. O
@@ -2134,7 +2139,16 @@ ERP.relatorios = (function () {
        no resultado daquele contrato. */
     Object.keys(acc).forEach(function (id) {
       const v = acc[id];
-      const i = S.impostoSobreFaturamento(id, v.faturado, v.retido || 0);
+      const comps = Object.keys(v.porComp || {});
+      const i = comps.length > 1
+        ? comps.reduce(function (t, k) {
+            const x = S.impostoSobreFaturamento(id, v.porComp[k].faturado, v.porComp[k].retido || 0, k);
+            t.imposto_efetivo = Math.round((t.imposto_efetivo + x.imposto_efetivo) * 100) / 100;
+            t.excedente = Math.round((t.excedente + x.excedente) * 100) / 100;
+            t.obs = t.obs || x.obs;
+            return t;
+          }, { imposto_efetivo: 0, excedente: 0, obs: '' })
+        : S.impostoSobreFaturamento(id, v.faturado, v.retido || 0, comps[0]);
       v.imposto = i.imposto_efetivo;
       v.excedente = i.excedente;
       v.imposto_obs = i.obs;

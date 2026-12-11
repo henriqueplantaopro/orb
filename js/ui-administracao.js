@@ -1076,10 +1076,24 @@ ERP.administracao = (function () {
   function ligarImpostos() {
     const salvar = U.el('imp-salvar');
     if (salvar) salvar.addEventListener('click', function () {
-      const r = S.salvarImpostosProcedimentos(lerImpostos(), D.PATE_CENTRO);
-      if (ERP.app.erroDoRetorno(r)) return;
-      render();
-      ERP.app.aviso('Imposto estimado atualizado para ' + U.num(r.total) + '%.', 'ok');
+      const lista = lerImpostos();
+      /* v305: alíquota mudou? Pergunta a partir de quando vale. */
+      const novos = {};
+      lista.filter(function (t) { return t.ativo !== false; }).forEach(function (t) {
+        const a = Number(String(t.aliquota).replace(',', '.')); if (a > 0) novos[t.id || t.nome] = a; });
+      const c = D.centro(D.PATE_CENTRO) || {};
+      const grava = function (desde) {
+        const r = S.salvarImpostosProcedimentos(lista, D.PATE_CENTRO, desde);
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        render();
+        ERP.app.aviso('Imposto estimado atualizado para ' + U.num(r.total) + '%' +
+          (desde ? ' a partir de ' + U.fComp(desde) : '') + '.', 'ok');
+      };
+      if (ERP.cadastros && ERP.cadastros.perguntarVigencia && !ERP.cadastros.mesmosImpostos(c.impostos, novos)) {
+        return ERP.cadastros.perguntarVigencia([c.curto || c.nome || 'Procedimentos'], false, grava);
+      }
+      grava(undefined);
     });
     const novo = U.el('imp-novo');
     if (novo) novo.addEventListener('click', function () {
@@ -1090,15 +1104,25 @@ ERP.administracao = (function () {
     });
     const padrao = U.el('imp-padrao');
     if (padrao) padrao.addEventListener('click', function () {
-      const r = S.salvarImpostosProcedimentos([
+      const lista = [
         { id: 'iss', nome: 'ISS', aliquota: 2 },
         { id: 'pis_cofins', nome: 'PIS/COFINS', aliquota: 3.65 },
         { id: 'irpj', nome: 'IRPJ', aliquota: 2.2 },
         { id: 'csll', nome: 'CSLL', aliquota: 1.19 }
-      ], D.PATE_CENTRO);
-      if (ERP.app.erroDoRetorno(r)) return;
-      render();
-      ERP.app.aviso('Voltou ao padrão: ' + U.num(r.total) + '%.', 'ok');
+      ];
+      const grava = function (desde) {
+        const r = S.salvarImpostosProcedimentos(lista, D.PATE_CENTRO, desde);
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        render();
+        ERP.app.aviso('Voltou ao padrão: ' + U.num(r.total) + '%' + (desde ? ' a partir de ' + U.fComp(desde) : '') + '.', 'ok');
+      };
+      const c = D.centro(D.PATE_CENTRO) || {};
+      const novos = {}; lista.forEach(function (t) { novos[t.id] = t.aliquota; });
+      if (ERP.cadastros && ERP.cadastros.perguntarVigencia && !ERP.cadastros.mesmosImpostos(c.impostos, novos)) {
+        return ERP.cadastros.perguntarVigencia([c.curto || c.nome || 'Procedimentos'], false, grava);
+      }
+      grava(undefined);
     });
   }
 
