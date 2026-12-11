@@ -347,6 +347,9 @@ ERP.faturamento = (function () {
   /* v303: a composição (quem só paga e entra neste faturamento) fica
      recolhida; um clique na etiqueta "compõem" abre. */
   const resCompAbertos = new Set();
+  /* v305: abre com o resultado POR CLIENTE; os projetos aparecem ao
+     clicar no cliente. */
+  const resClientesAbertos = new Set();
   /* Filtro de status do faturamento do Resultado (v176). "Já
      faturado" junta faturado e recebido (em parte ou todo): o que
      recebeu também foi faturado, e é isso que a pergunta quer. */
@@ -514,15 +517,17 @@ ERP.faturamento = (function () {
                   '<td></td><td></td><td></td></tr>';
               }).join('');
             };
-            return '<tr class="res-cliente"><td class="desc">' + U.esc(nome) +
-                '<div class="sub">' + ls.length + ' projeto(s)</div></td>' +
+            const cliAberto = resClientesAbertos.has(nome);
+            return '<tr class="res-cliente" style="cursor:pointer" data-res-cliente="' + U.esc(nome) + '"><td class="desc">' +
+                (cliAberto ? '▾ ' : '▸ ') + U.esc(nome) +
+                '<div class="sub">' + ls.length + ' projeto(s) — clique para ' + (cliAberto ? 'recolher' : 'ver por projeto') + '</div></td>' +
               '<td></td><td></td>' +
               '<td class="num">' + U.brl(f) + '</td>' +
               '<td class="num">' + U.brl(soma(ls, 'custo')) + '</td>' +
               '<td class="num">' + U.brl(soma(ls, 'impostos')) + '</td>' +
               '<td class="num' + (lu < 0 ? ' erro' : '') + '">' + U.brl(lu) + '</td>' +
               '<td class="num">' + (f > 0 ? U.pct(Math.round(lu / f * 1000) / 10) : '—') + '</td></tr>' +
-              ls.map(function (l) {
+              (!cliAberto ? '' : ls.map(function (l) {
                 const chR = l.eh_grupo ? l.grupo + '|' + l.competencia : '';
                 const abertoR = l.eh_grupo && resAbertos.has(chR);
                 return '<tr' + (l.eh_grupo ? ' class="cn-grupo" style="cursor:pointer" data-res-grupo="' + U.esc(chR) + '"' : '') +
@@ -559,7 +564,7 @@ ERP.faturamento = (function () {
                       '<td class="num">' + (x.margem === null ? '—' : U.pct(x.margem)) + '</td></tr>' +
                       linhasComposicao(x.composicao, 64, 's|' + x.centro);
                   }).join('') : '');
-              }).join('');
+              }).join(''));
           }).join('') + '</tbody></table></div>'
         : '<div class="vazio"><strong>Nada em ' + U.fComp(resComp) +
           (resStatus ? ' com esse status' : '') + '.</strong>' +
@@ -574,6 +579,11 @@ ERP.faturamento = (function () {
       renderResultado();
     });
     U.el('res-centro').addEventListener('change', function () { resCentro = this.value; renderResultado(); });
+    box.querySelectorAll('[data-res-cliente]').forEach(function (tr) {
+      tr.addEventListener('click', function () {
+        const k = this.dataset.resCliente; resClientesAbertos.has(k) ? resClientesAbertos.delete(k) : resClientesAbertos.add(k); renderResultado();
+      });
+    });
     box.querySelectorAll('[data-res-comp]').forEach(function (a) {
       a.addEventListener('click', function (ev) {
         ev.preventDefault(); ev.stopPropagation();   // não abre/fecha o grupo junto

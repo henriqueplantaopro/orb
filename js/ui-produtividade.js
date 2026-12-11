@@ -9,6 +9,7 @@ window.ERP = window.ERP || {};
 ERP.produtividade = (function () {
   const U = ERP.util, D = ERP.dados, S = ERP.store;
   let lote = null;   // resultado da leitura
+  let partesPendentes = [];   // v304: as outras partes do mesmo arquivo (Cálculo Iron: FUP, APS)
   let loteAberto = null;
   let fLote = {};   // filtros da aba de lançamentos
   let soFicaramParaTras = true; /* v268: abre filtrado */   // aba Pendentes: só quem ficou de fora de fechamento já pago   // id do lote (já lançado) aberto no detalhe
@@ -2057,7 +2058,7 @@ ERP.produtividade = (function () {
      foi marcado na prévia (bloqueios, dados bancários, respostas) e
      devolve a tela limpa, como se nada tivesse sido aberto. */
   function fecharArquivo() {
-    lote = null;
+    lote = null; partesPendentes = [];
     alvoImport = null; desenharAlvo();
     complementar = null; zerosAceitos = null;
     Object.keys(bloqueiosPre).forEach(function (k) { delete bloqueiosPre[k]; });
@@ -2079,6 +2080,8 @@ ERP.produtividade = (function () {
       try {
         const wb = XLSX.read(new Uint8Array(leitor.result), { type: 'array' });
         lote = ler(wb, arq.name);
+        partesPendentes = (lote && lote.proximas_partes) || [];
+        if (lote) delete lote.proximas_partes;
         /* Veio da Cobertura e o arquivo não traz período: vale o mês
            da linha que foi clicada. */
         if (alvoImport && !lote.competencia) lote.competencia = alvoImport.comp;
@@ -2737,7 +2740,9 @@ ERP.produtividade = (function () {
     const tem = function (f) {
       return wb.SheetNames.some(function (n) { return linhasDe(wb, n).slice(0, 10).some(f); });
     };
-    return tem(cabRepasse) && tem(cabFinRepasse);
+    /* v304: a aba Financeiro é opcional — o Cálculo Iron de nov/26
+       veio só com Cálculos (e as abas de origem PA, FUP, APS). */
+    return tem(cabRepasse);
   }
   const MESES_ABREV = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
   /* "Cálculo Iron - Out 26.xlsx" → 2026-10. O arquivo não escreve o
@@ -2751,9 +2756,32 @@ ERP.produtividade = (function () {
     const ano = m[2].length === 2 ? '20' + m[2] : m[2];
     return ano + '-' + doisDig(MESES_ABREV.indexOf(m[1]) + 1);
   }
+  /* v304: O CÁLCULO IRON PAGA TRÊS PROJETOS.
+     A coluna FUP é do projeto IRON TRAINERS - FUP (013), a APS do
+     IRON TRAINERS - AGP (015), e todo o resto — atendimentos, plantões
+     noturnos e coordenação — do IRON TRAINERS - Enfermagem (012).
+     O projeto é achado pelo CÓDIGO, e pelo nome se o código mudar. */
+  const PARTES_IRON = [
+    { parte: 'ENF', rotulo: 'Enfermagem', codigo: '012', nome: /enferm/ },
+    { parte: 'FUP', rotulo: 'FUP', codigo: '013', nome: /\bfup\b/ },
+    { parte: 'APS', rotulo: 'APS', codigo: '015', nome: /\b(agp|aps)\b/ }
+  ];
+  const parteDaColuna = function (nomeCol) {
+    const n = semAc(nomeCol);
+    if (/\bfup\b/.test(n)) return 'FUP';
+    if (/\baps\b/.test(n)) return 'APS';
+    return 'ENF';
+  };
+  function centroIron(p) {
+    const iron = D.centros.filter(function (c) { return c.tipo === 'projeto' && /\biron\b/.test(semAc(c.nome || c.curto || '')); });
+    const porCod = iron.filter(function (c) { return String(c.codigo || '').replace(/^0+/, '') === p.codigo.replace(/^0+/, ''); });
+    if (porCod.length === 1) return porCod[0].id;
+    const porNome = iron.filter(function (c) { return p.nome.test(semAc((c.curto || '') + ' ' + (c.nome || ''))); });
+    return porNome.length === 1 ? porNome[0].id : '';
+  }
   function lerRepasse(wb, arquivo) {
     const abaCalc = wb.SheetNames.find(function (n) { return linhasDe(wb, n).slice(0, 10).some(cabRepasse); });
-    const abaFin = wb.SheetNames.find(function (n) { return linhasDe(wb, n).slice(0, 10).some(cabFinRepasse); });
+    const abaFin = wb.SheetNames.find(function (n) { return linhasDe(wb, n).slice(0, 10).some(cabFinRepasse); }) || null;
     const projeto = String(arquivo || '').replace(/\.[a-z0-9]+$/i, '')
       .replace(/[\s_\-]*(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-z]*[\s_.\-\/]*(\d{4}|\d{2})\s*$/i, '')
       .replace(/_/g, ' ').replace(/\s+/g, ' ').trim() || 'Repasse';
@@ -2779,7 +2807,7 @@ ERP.produtividade = (function () {
       let grupoAcima = '';
       if (par) for (let k = j; k > cNome; k--) { if (super_[k]) { grupoAcima = super_[k]; break; } }
       comps.push({ nome: (grupoAcima ? grupoAcima + ' · ' : '') + cab[j], qtd: par ? j : -1, val: par ? j + 1 : j,
-        coordenacao: /^coordenacao/.test(cabN[j]) });
+        coordenacao: /^coordenacao/.test(cabN[j]), parte: parteDaColuna(cab[j]) });
     }
     const grupos = {}, medicos = {}, pagto = {}, notas = [];
     let totalArquivo = 0, qtdLida = 0;
@@ -2798,7 +2826,9 @@ ERP.produtividade = (function () {
         if (!v && !q) return;
         const k = nome + '||' + c.nome;
         const g = grupos[k] = grupos[k] || { medico: nome, crm: '', setor: projeto, tipo: c.nome,
-          linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: c.coordenacao, coordenacao_sugerida: false };
+          linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: c.coordenacao, coordenacao_sugerida: false,
+          parte: c.parte, quantidade: 0 };
+        if (c.qtd > -1) g.quantidade += q;
         g.linhas_origem += c.qtd > -1 ? q : (v ? 1 : 0);
         g.valor = Math.round((g.valor + v) * 100) / 100;
         explicado += v;
@@ -2808,7 +2838,7 @@ ERP.produtividade = (function () {
       if (Math.abs(dif) > 0.004) {
         const k = nome + '||Ajuste';
         const g = grupos[k] = grupos[k] || { medico: nome, crm: '', setor: projeto, tipo: 'Ajuste',
-          linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: false, coordenacao_sugerida: false };
+          linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: false, coordenacao_sugerida: false, parte: 'ENF' };
         g.valor = Math.round((g.valor + dif) * 100) / 100;
         notas.push(nome + ': as colunas somam ' + U.brl(explicado) + ' e o repasse é ' + U.brl(repasse) +
           ' — a diferença entrou como Ajuste.');
@@ -2816,13 +2846,13 @@ ERP.produtividade = (function () {
     }
     aplicarClasse(grupos, medicos);
 
-    /* ── FINANCEIRO ── */
-    const f = linhasDe(wb, abaFin);
-    const iF = f.findIndex(cabFinRepasse);
-    const cf = f[iF].map(semAc);
+    /* ── FINANCEIRO ── (opcional desde a v304) */
+    const f = abaFin ? linhasDe(wb, abaFin) : [];
+    const iF = abaFin ? f.findIndex(cabFinRepasse) : -1;
+    const cf = iF > -1 ? f[iF].map(semAc) : [];
     const col = function (n) { return cf.indexOf(n); };
     const m = { nome: col('profissional'), cpf: col('cpf'), tipo: col('tipo pix'), pix: col('chave pix'), valor: col('valor repasse') };
-    for (let i = iF + 1; i < f.length; i++) {
+    for (let i = iF + 1; iF > -1 && i < f.length; i++) {
       const r = f[i] || [];
       const nome = limpo(r[m.nome]);
       if (!nome || /^total/i.test(semAcento(nome))) continue;
@@ -2846,15 +2876,43 @@ ERP.produtividade = (function () {
     const linhas = Object.keys(grupos).map(function (k) { return grupos[k]; })
       .sort(function (a, b) { return a.medico.localeCompare(b.medico) || a.tipo.localeCompare(b.tipo); });
     const soma = Math.round(linhas.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
-    const somaFin = Math.round(Object.keys(pagto).reduce(function (t, k) { return t + pagto[k].valor; }, 0) * 100) / 100;
-    return {
+    const somaFin = abaFin ? Math.round(Object.keys(pagto).reduce(function (t, k) { return t + pagto[k].valor; }, 0) * 100) / 100 : soma;
+    const L0 = {
       formato: 'repasse', titulo_unico: true, arquivo: arquivo, projeto: projeto, especialidade: '', ref_projeto: projeto,
       unidade: projeto, periodo: competencia ? U.fComp(competencia) : '', competencia: competencia,
       linhas: linhas, medicos: medicos, pagto: pagto, abasPlantoes: [abaCalc],
-      periodo_ausente: !competencia,
+      periodo_ausente: !competencia, sem_financeiro: !abaFin,
       soma: soma, somaFin: somaFin, totalArquivo: totalArquivo,
       conferencias: [], qtd_procedimentos: qtdLida, fora_do_mes: 0, notas: notas
     };
+    /* Arquivo com colunas FUP ou APS: um lançamento por projeto, cada
+       um com os seus valores. O mesmo profissional pode aparecer nos
+       três — cada parte tem a sua referência, então não é duplicidade. */
+    const partesNoArquivo = PARTES_IRON.filter(function (p) {
+      return linhas.some(function (x) { return x.parte === p.parte && x.valor > 0; });
+    });
+    if (!partesNoArquivo.some(function (p) { return p.parte !== 'ENF'; })) return L0;
+    const partes = partesNoArquivo.map(function (p, i) {
+      const ls = linhas.filter(function (x) { return x.parte === p.parte; });
+      const meds = {}, pg = {};
+      ls.forEach(function (x) {
+        const k = chaveNome(x.medico);
+        const md = meds[k] = meds[k] || Object.assign({}, medicos[k] || { nome: x.medico, crm: '' }, { total: 0 });
+        md.total = Math.round((md.total + x.valor) * 100) / 100;
+      });
+      Object.keys(meds).forEach(function (k) {
+        if (pagto[k]) pg[k] = Object.assign({}, pagto[k], { valor: meds[k].total });
+      });
+      const somaP = Math.round(ls.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+      return Object.assign({}, L0, {
+        linhas: ls, medicos: meds, pagto: pg, soma: somaP, somaFin: somaP, totalArquivo: somaP,
+        projeto: projeto + ' · ' + p.rotulo, ref_projeto: projeto + ' ' + p.rotulo,
+        centro_destino: centroIron(p), parte: p.rotulo, parte_num: i + 1, partes_total: partesNoArquivo.length,
+        total_geral: totalArquivo || soma,
+        notas: i === 0 ? notas : []
+      });
+    });
+    return partes[0] && Object.assign(partes[0], { proximas_partes: partes.slice(1) });
   }
 
   /* ── FORMATO "EQUIPE" (v230): lista de plantões por profissional ──
@@ -3826,7 +3884,7 @@ ERP.produtividade = (function () {
        voltar a mostrar o arquivo anterior. */
     if (!L) return;
     const medicos = porMedico(L);
-    const centro = (alvoImport && alvoImport.centro) || centroSugerido(L.projeto);
+    const centro = (alvoImport && alvoImport.centro) || L.centro_destino || centroSugerido(L.projeto);
     /* TOTAL NÃO IMPRESSO NÃO É TOTAL ZERO.
 
        Nem todo fechamento traz a linha "Total da produtividade" no
@@ -3849,6 +3907,13 @@ ERP.produtividade = (function () {
 
     setTimeout(mostrarFechar, 0);
     U.el('pr-saida').innerHTML =
+      /* v304: arquivo de vários projetos — diz qual parte está na tela */
+      (L.partes_total > 1
+        ? '<div class="aviso-linha" style="margin:8px 0" id="pr-parte">Este arquivo paga <b>' + L.partes_total +
+          ' projetos</b> (total ' + U.brl(L.total_geral) + '). Parte <b>' + L.parte_num + ' de ' + L.partes_total + ': ' +
+          U.esc(L.parte) + '</b>' + (L.centro_destino ? '' : ' — <b class="erro">não achei o projeto desta parte; escolha abaixo</b>') +
+          '. Ao gerar, a próxima parte abre sozinha.</div>'
+        : '') +
       '<div class="pr-cab">' +
         '<div><label>Projeto no arquivo</label><input value="' +
           U.esc(L.projeto + (L.especialidade ? ' · ' + L.especialidade : '')) + '" disabled></div>' +
@@ -3891,7 +3956,7 @@ ERP.produtividade = (function () {
             (L.vista_total > 0 ? ' − pagamento à vista ' + U.brl(L.vista_total) : '') +
             (L.desconto_total > 0 ? ' − ' + U.esc((L.desconto_rotulo || 'desconto').toLowerCase()) + ' ' + U.brl(L.desconto_total) : '') +
             ')</span>' : '') + '</span>' +
-        '<span>Aba Financeiro ' + (divergeFin
+        '<span>Aba Financeiro ' + (L.sem_financeiro ? '<span class="sub">não vem no arquivo</span>' : divergeFin
           ? '<b class="erro">' + U.brl(L.somaFin) + ' — diferença ' + U.brl(L.somaFin - L.soma) + '</b>'
           : '<b class="ok-conf">confere ✓</b>') + '</span>' +
         '<span>Total impresso no arquivo ' + (!temTotalImpresso ? '<span class="sub">não vem no arquivo</span>'
@@ -4749,6 +4814,16 @@ ERP.produtividade = (function () {
           U.esc(resumo.projeto) + ' · ' + U.fComp(comp) + '</b> — ' + feitos + ' lançamento(s), ' +
           U.brl(valorLote) + (erros.length ? ', com ' + erros.length + ' pendência(s)' : '') +
           '. Está na aba de lançamentos. Para lançar outro, escolha o arquivo acima.</div>';
+      }
+      /* v304: próxima parte do mesmo arquivo, com a mesma competência */
+      if (partesPendentes.length) {
+        const prox = partesPendentes.shift();
+        prox.competencia = comp || prox.competencia;
+        lote = prox; complementar = null; zerosAceitos = null;
+        const anterior = saida ? saida.innerHTML : '';
+        render();
+        const s2 = U.el('pr-saida');
+        if (s2 && anterior) s2.insertAdjacentHTML('afterbegin', anterior);
       }
     }
     if (complementar === 'atualizar') {

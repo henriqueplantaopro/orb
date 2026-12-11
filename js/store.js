@@ -2173,9 +2173,80 @@ ERP.store = (function () {
   const NOME_IMPOSTO_PROJETO = { iss: 'ISS', pis_cofins: 'PIS/COFINS', irpj: 'IRPJ',
     csll: 'CSLL', inss: 'INSS', outros: 'Outros' };
 
-  function tributosProcedimentos(centro) {
-    const c = D.centro(centro || D.PATE_CENTRO) || {};
-    const imp = c.impostos || {};
+  /* ── IMPOSTOS COM VIGÊNCIA (v305) ───────────────────────
+     A alíquota do projeto mudava o passado: o Resultado de qualquer
+     mês lia o cadastro de hoje, e trocar o imposto em janeiro
+     reescrevia novembro e dezembro. Agora cada troca diz a partir de
+     que competência vale, e o valor anterior fica guardado em
+     `impostos_hist` como "valia até tal mês". O mês usa a alíquota
+     vigente NELE.
+     `impostos_hist`: [{ ate: 'AAAA-MM', impostos: {...}, por, em }] */
+  const compAnterior = comp => U.compDe(U.addMeses(comp + '-01', -1));
+  const normImp = function (imp) {
+    const o = {};
+    Object.keys(imp || {}).forEach(function (k) { const v = Number(imp[k]); if (v > 0) o[k] = Math.round(v * 10000) / 10000; });
+    return o;
+  };
+  const impostosIguais = function (a, b) {
+    const x = normImp(a), y = normImp(b);
+    const ks = Object.keys(x).concat(Object.keys(y));
+    return ks.every(function (k) { return (x[k] || 0) === (y[k] || 0); });
+  };
+  function impostosDe(centro, competencia) {
+    const c = D.centro(centro) || {};
+    const comp = competencia ? String(competencia).slice(0, 7) : '';
+    if (comp && Array.isArray(c.impostos_hist) && c.impostos_hist.length) {
+      const h = c.impostos_hist.filter(function (x) { return x.ate >= comp; })
+        .sort(function (a, b) { return a.ate.localeCompare(b.ate); })[0];
+      if (h) return h.impostos || {};
+    }
+    return c.impostos || {};
+  }
+  /* `desde`: 'AAAA-MM' a partir de quando vale; null = corrigir desde
+     sempre (o cadastro estava errado — reescreve o histórico de
+     propósito). */
+  function alterarImpostosProjeto(id, novos, desde) {
+    if (!podeMover('cadastros') && !pode('admin') && !podeMover('administracao')) {
+      return { erro: 'Seu perfil não altera o cadastro de projetos.' };
+    }
+    const c = D.centro(id);
+    if (!c) return { erro: 'Projeto não encontrado.' };
+    if (desde && !/^\d{4}-\d{2}$/.test(String(desde))) return { erro: 'Informe o mês a partir do qual vale a alíquota.' };
+    const nv = normImp(novos);
+    /* Sem dizer de quando (undefined) só passa se nada mudou: troca de
+       alíquota sem vigência reescreveria o passado calada. */
+    if (desde === undefined) {
+      if (impostosIguais(c.impostos, nv)) return { ok: true, mudou: false };
+      return { erro: 'Diga a partir de qual competência vale a nova alíquota.' };
+    }
+    if (desde ? impostosIguais(impostosDe(id, desde), nv) && impostosIguais(c.impostos, nv)
+              : impostosIguais(c.impostos, nv) && !(c.impostos_hist || []).length) {
+      return { ok: true, mudou: false };
+    }
+    const quem = (usuario() || {}).nome || '';
+    if (desde) {
+      const ant = compAnterior(desde);
+      const valia = Object.assign({}, impostosDe(id, ant));
+      const hist = (c.impostos_hist || []).filter(function (h) { return h.ate < ant; });
+      hist.push({ ate: ant, impostos: valia, por: quem, em: new Date().toISOString() });
+      c.impostos_hist = hist.sort(function (a, b) { return a.ate.localeCompare(b.ate); });
+      c.impostos_desde = desde;
+    } else {
+      c.impostos_hist = [];
+      delete c.impostos_desde;
+    }
+    c.impostos = nv;
+    const txtImp = function (o) {
+      const ks = Object.keys(o);
+      return ks.length ? ks.map(function (k) { return (NOME_IMPOSTO_PROJETO[k] || k) + ' ' + U.num(o[k]) + '%'; }).join(' · ') : 'sem alíquota';
+    };
+    logar('centro', c.id, 'alterou os impostos', (c.curto || c.nome || '') + ' · ' + txtImp(nv) +
+      (desde ? ' · a partir de ' + U.fComp(desde) : ' · desde sempre (corrigiu o histórico)'));
+    return { ok: true, mudou: true };
+  }
+
+  function tributosProcedimentos(centro, competencia) {
+    const imp = impostosDe(centro || D.PATE_CENTRO, competencia);
     const lista = Object.keys(imp)
       .filter(function (k) { return Number(imp[k]) > 0; })
       .map(function (k) {
@@ -2190,15 +2261,15 @@ ERP.store = (function () {
     return lista;
   }
 
-  const impostoProcedimentos = centro =>
-    Math.round(tributosProcedimentos(centro)
+  const impostoProcedimentos = (centro, competencia) =>
+    Math.round(tributosProcedimentos(centro, competencia)
       .reduce(function (s2, i) { return s2 + (Number(i.aliquota) || 0); }, 0) * 10000) / 10000;
 
   /* Quanto cada tributo representa num faturamento. A soma das partes
      fecha com o total: a sobra de centavos vai no último. */
-  function detalharImposto(faturamento, centro) {
-    const lista = tributosProcedimentos(centro);
-    const total = Math.round(faturamento * impostoProcedimentos(centro) / 100 * 100) / 100;
+  function detalharImposto(faturamento, centro, competencia) {
+    const lista = tributosProcedimentos(centro, competencia);
+    const total = Math.round(faturamento * impostoProcedimentos(centro, competencia) / 100 * 100) / 100;
     /* A sobra vai no tributo de MAIOR alíquota, não no último da
        lista: um tributo com 0% saía com −R$ 0,01 no detalhamento que
        a contabilidade confere. */
@@ -2377,7 +2448,7 @@ ERP.store = (function () {
   /* Alterar a alíquota = alterar o cadastro do projeto. A função
      continua existindo (a tela de Administração usa), mas escreve no
      centro, não num parâmetro paralelo. */
-  function salvarImpostosProcedimentos(lista, centro) {
+  function salvarImpostosProcedimentos(lista, centro, desde) {
     /* Parâmetro de Administração, não de Procedimentos: a alíquota
        recalcula o resultado de TODO o histórico, então quem a muda
        precisa movimentar em Administração. Antes bastava `lancar` ou
@@ -2405,12 +2476,19 @@ ERP.store = (function () {
     limpa.filter(function (t) { return t.ativo; }).forEach(function (t) {
       novos[t.id] = t.aliquota;
     });
-    alvo.impostos = novos;
+    /* v305: com vigência — `desde` undefined mantém o comportamento
+       antigo só quando nada muda de alíquota. */
+    /* A tela sempre pergunta a vigência; chamada sem ela (padrão,
+       rotinas antigas) mantém o comportamento histórico desta função:
+       vale desde sempre. */
+    const semMudanca = desde === undefined && impostosIguais(alvo.impostos, novos);
+    const ra = semMudanca ? { ok: true } : alterarImpostosProjeto(alvo.id, novos, desde === undefined ? null : desde);
+    if (ra.erro) return ra;
     /* Os subprojetos do mutirão acompanham o projeto-mãe: é uma nota
        só, com a mesma tributação. */
     if (alvo.id === D.PATE_CENTRO) {
       D.centros.filter(function (c) { return c.especialidade_pate; }).forEach(function (c) {
-        c.impostos = Object.assign({}, novos);
+        alterarImpostosProjeto(c.id, novos, desde === undefined ? null : desde);
       });
     }
     logar('parametros', 'impostos_procedimentos', 'alterou',
@@ -3074,12 +3152,13 @@ ERP.store = (function () {
        foi lançado. */
     const linhas = listarProcedimentos(f).map(function (p) {
       /* A alíquota é a do centro do procedimento, não a do mutirão. */
-      const d = detalharImposto(p.faturamento, p.centro);
+      const compP = p.competencia || String(p.data || '').slice(0, 7);
+      const d = detalharImposto(p.faturamento, p.centro, compP);
       if (Math.abs(d.total - p.imposto) < 0.005 &&
-          p.imposto_pct === impostoProcedimentos(p.centro)) return p;
+          p.imposto_pct === impostoProcedimentos(p.centro, compP)) return p;
       const o = Object.assign({}, p);
       o.imposto = d.total;
-      o.imposto_pct = impostoProcedimentos(p.centro);
+      o.imposto_pct = impostoProcedimentos(p.centro, compP);
       o.imposto_detalhe = d.partes;
       o.imposto_recalculado = true;
       o.resultado = Math.round((o.faturamento - o.imposto - o.custo) * 100) / 100;
@@ -4976,7 +5055,7 @@ ERP.store = (function () {
       const previsto = pv ? (pv.faturamento || 0) : 0;
       const prod = statusProdutividade(id, competencia);
       const valor = faturado > 0 ? faturado : previsto;
-      const imp = c.impostos || {};
+      const imp = impostosDe(id, competencia);
       const pct = (imp.iss || 0) + (imp.pis_cofins || 0) + (imp.irpj || 0) + (imp.csll || 0);
       const impostos = Math.round(valor * pct) / 100;
       const lucro = Math.round((valor - (prod.valor || 0) - impostos) * 100) / 100;
@@ -5341,9 +5420,9 @@ ERP.store = (function () {
      `imposto_efetivo` é o maior entre devido e retido, tributo a
      tributo. Somar os dois seria contar duas vezes; usar só o devido
      esconderia o excedente. */
-  function impostoSobreFaturamento(centro, bruto, retidoInformado) {
+  function impostoSobreFaturamento(centro, bruto, retidoInformado, competencia) {
     const c = D.centro(centro) || {};
-    const imp = c.impostos || {};
+    const imp = impostosDe(centro, competencia);
     const base = bruto || 0;
 
     /* O ISS do projeto: a chave muda conforme o município da
@@ -20505,7 +20584,7 @@ ERP.store = (function () {
 
       /* Impostos previstos sobre o faturamento, pelas alíquotas do
          projeto (é o que o a receber já usa para o líquido). */
-      const imp = (l.eh_grupo ? (D.centro(centros[0]) || {}) : c).impostos || {};
+      const imp = impostosDe(l.eh_grupo ? centros[0] : l.centro, l.competencia);
       const pct = (imp.iss || 0) + (imp.pis_cofins || 0) + (imp.irpj || 0) + (imp.csll || 0);
       const impostos = Math.round(faturamento * pct) / 100;
       const lucro = Math.round((faturamento - custo - impostos) * 100) / 100;
@@ -26738,6 +26817,7 @@ ERP.store = (function () {
     plantaoRealizado,
     resultadoProcedimentos, gerarFinanceiroProcedimentos, calcularProcedimento,
     impostoProcedimentos, tributosProcedimentos, detalharImposto, salvarImpostosProcedimentos,
+    impostosDe, alterarImpostosProjeto,
     salvarTabelasDP, validarTabelasDP, diasDeDireitoPorFaltas, tetoAbono, partesDoRateio,
     dataExiste,
     dia20MesSeguinte, antecipaSeFimDeSemana,

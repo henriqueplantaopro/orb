@@ -912,6 +912,7 @@ ERP.cadastros = (function () {
                 return '<option value="' + e.id + '">' + U.esc(e.apelido || e.nome) + '</option>';
               }).join('') + '</select>' +
             '<button class="btn-sm" id="cad-aplicar-empresa">Aplicar</button>' +
+            '<button class="btn-sm" id="cad-impostos-lote">Impostos…</button>' +
             /* v211: nota única feita à mão — marca os projetos do
                mesmo cliente e agrupa. */
             (S.podeCadastrarClienteProjeto()
@@ -1191,6 +1192,39 @@ ERP.cadastros = (function () {
     });
   }
 
+  /* ── VIGÊNCIA DAS ALÍQUOTAS (v305) ─────────────────────
+     Toda troca de alíquota pergunta a partir de qual competência vale.
+     "Desde sempre" é a correção de cadastro errado — reescreve o
+     histórico, e por isso é escolha explícita, não o padrão (salvo
+     quando o projeto não tinha alíquota nenhuma). */
+  function mesmosImpostos(a, b) {
+    const n = function (o) { const r = {}; Object.keys(o || {}).forEach(function (k) { if (Number(o[k]) > 0) r[k] = Math.round(Number(o[k]) * 10000) / 10000; }); return r; };
+    const x = n(a), y = n(b);
+    return Object.keys(x).concat(Object.keys(y)).every(function (k) { return (x[k] || 0) === (y[k] || 0); });
+  }
+  function perguntarVigencia(nomes, padraoSempre, cb) {
+    const prox = U.compDe(U.addMeses(U.hoje().slice(0, 7) + '-01', 1));
+    ERP.app.modal({
+      titulo: 'A partir de quando valem as novas alíquotas?', fecharTxt: 'Cancelar',
+      corpo: '<div class="ajuda">' + (nomes.length === 1 ? 'Projeto <b>' + U.esc(nomes[0]) + '</b>.'
+          : '<b>' + nomes.length + ' projetos</b>.') +
+        ' Os meses anteriores continuam com a alíquota que tinham — o Resultado do passado não muda.</div>' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin-top:10px">' +
+          '<input type="radio" name="vig-modo" value="desde" style="width:auto"' + (padraoSempre ? '' : ' checked') + '> A partir da competência</label>' +
+        '<input type="month" id="vig-comp" value="' + prox + '" style="max-width:190px;margin-left:24px">' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin-top:10px">' +
+          '<input type="radio" name="vig-modo" value="sempre" style="width:auto"' + (padraoSempre ? ' checked' : '') + '> Desde sempre ' +
+          '<span class="sub">— o cadastro estava errado; recalcula também os meses passados</span></label>',
+      acoes: [{ txt: 'Salvar', cls: 'btn-aprovar', fn: function () {
+        const modo = (document.querySelector('[name="vig-modo"]:checked') || {}).value;
+        if (modo === 'sempre') return cb(null);
+        const comp = U.val('vig-comp');
+        if (!/^\d{4}-\d{2}$/.test(comp)) return ERP.app.aviso('Escolha o mês a partir do qual vale.', 'erro');
+        cb(comp);
+      } }]
+    });
+  }
+
   function editarProjeto(id, aoFechar, rascunho) {
     const c = id ? D.centro(id) : null;
     const imp = (c && c.impostos) || {};
@@ -1250,6 +1284,15 @@ ERP.cadastros = (function () {
           return '<div><label>' + U.esc(i[2] || i[1]) + '</label><input id="pj-' + i[0] + '" class="num" inputmode="decimal" value="' +
             U.num(imp[i[0]] || 0) + '"></div>';
         }).join('') + '</div>' +
+        /* v305: de quando valem estas alíquotas, e o que valia antes */
+        (c && (c.impostos_desde || (c.impostos_hist || []).length)
+          ? '<div class="ajuda" style="margin-top:4px">' +
+              (c.impostos_desde ? 'Estas alíquotas valem a partir de <b>' + U.fComp(c.impostos_desde) + '</b>.' : '') +
+              ((c.impostos_hist || []).length ? ' Antes: ' + c.impostos_hist.slice().reverse().map(function (h) {
+                return 'até ' + U.fComp(h.ate) + ' — ' + (IMP.filter(function (i) { return (h.impostos || {})[i[0]] > 0; })
+                  .map(function (i) { return i[1] + ' ' + U.num(h.impostos[i[0]]) + '%'; }).join(', ') || 'sem alíquota');
+              }).join('; ') + '.' : '') + '</div>'
+          : '') +
         '<div class="row2" style="margin-top:8px">' +
         '<div><label>Retenção do órgão (%)</label><input id="pj-ret" class="num" inputmode="decimal" value="' +
           U.num(c ? (c.retencao_pct || 0) : 0) + '">' +
@@ -1374,21 +1417,38 @@ ERP.cadastros = (function () {
           const v = U.parseValor(U.val('pj-' + i[0]));
           if (v) dados.impostos[i[0]] = v;
         });
-        if (c) {
-          Object.keys(dados).forEach(function (k) { c[k] = dados[k]; });
-          S.logarCadastro('cadastro', c.id, 'editou cadastro', (c.nome || c.descricao || c.codigo || ''));
-          c.ativo = U.el('pj-ativo') ? U.el('pj-ativo').checked : true;
-        } else {
-          dados.id = S.proximoId('pj');
-          dados.ativo = true;
-          D.centros.push(dados);
-          S.logarCadastro('centro', dados.id, 'cadastrou centro de custo', dados.nome || dados.descricao || dados.codigo || '');
+        const ativoMarcado = U.el('pj-ativo') ? U.el('pj-ativo').checked : true;
+        const clienteEsc = U.val('pj-cliente');
+        /* v305: alíquota mudou num projeto que já existe? Pergunta de
+           quando vale ANTES de gravar qualquer coisa — o mês anterior
+           fica com a alíquota que tinha. */
+        const novosImp = dados.impostos;
+        const concluir = function (desde) {
+          if (c) {
+            delete dados.impostos;
+            Object.keys(dados).forEach(function (k) { c[k] = dados[k]; });
+            if (desde !== undefined) {
+              const ra = S.alterarImpostosProjeto(c.id, novosImp, desde);
+              if (ERP.app.erroDoRetorno(ra)) return;
+            }
+            S.logarCadastro('cadastro', c.id, 'editou cadastro', (c.nome || c.descricao || c.codigo || ''));
+            c.ativo = ativoMarcado;
+          } else {
+            dados.id = S.proximoId('pj');
+            dados.ativo = true;
+            D.centros.push(dados);
+            S.logarCadastro('centro', dados.id, 'cadastrou centro de custo', dados.nome || dados.descricao || dados.codigo || '');
+          }
+          vincularClienteProjeto(clienteEsc, c ? c.id : dados.id);
+          ERP.app.fecharModal();
+          ERP.app.aviso('Projeto salvo.' + (desde ? ' Novas alíquotas valem a partir de ' + U.fComp(desde) + '.' : ''), 'ok');
+          if (aoFechar) aoFechar(c ? c.id : dados.id);
+          else render();
+        };
+        if (c && !mesmosImpostos(c.impostos, novosImp)) {
+          return perguntarVigencia([c.curto || c.nome], !Object.keys(c.impostos || {}).some(function (k) { return c.impostos[k] > 0; }), concluir);
         }
-        vincularClienteProjeto(U.val('pj-cliente'), c ? c.id : dados.id);
-        ERP.app.fecharModal();
-        ERP.app.aviso('Projeto salvo.', 'ok');
-        if (aoFechar) aoFechar(c ? c.id : dados.id);
-        else render();
+        concluir(undefined);
       } }]
     });
     montarItensLocacao((rascunho && rascunho.__itens_locacao) || (c && c.itens_locacao) || []);
@@ -2281,6 +2341,39 @@ ERP.cadastros = (function () {
     if (U.el('cad-novo-cliente')) U.el('cad-novo-cliente').addEventListener('click', function () { editarCliente(null); });
     /* Definir a empresa de vários projetos de uma vez: são dezenas a
        classificar, e um a um seria trabalho à toa. */
+    /* v305: as mesmas alíquotas em vários projetos, com vigência —
+       é como a troca de imposto da empresa chega a todos de uma vez. */
+    const impLote = U.el('cad-impostos-lote');
+    if (impLote) impLote.addEventListener('click', function () {
+      const alvos = D.centros.filter(function (c) { return sel.has(c.id); });
+      if (!alvos.length) return;
+      const base = (alvos[0].impostos) || {};
+      ERP.app.modal({
+        titulo: 'Impostos de ' + alvos.length + ' projeto(s)', fecharTxt: 'Cancelar',
+        corpo: '<div class="ajuda">As alíquotas abaixo passam a valer para todos os marcados. Em seguida o sistema pergunta ' +
+            'a partir de quando.</div>' +
+          '<div class="row3">' + IMP.map(function (i) {
+            return '<div><label>' + U.esc(i[2] || i[1]) + '</label><input id="il-' + i[0] + '" class="num" inputmode="decimal" value="' +
+              U.num(base[i[0]] || 0) + '"></div>';
+          }).join('') + '</div>' +
+          '<div class="sub" style="margin-top:6px">' + alvos.map(function (c) { return U.esc(c.curto || c.nome); }).join(' · ') + '</div>',
+        acoes: [{ txt: 'Continuar', cls: 'btn-aprovar', fn: function () {
+          const novos = {};
+          IMP.forEach(function (i) { const v = U.parseValor(U.val('il-' + i[0])); if (v) novos[i[0]] = v; });
+          const semNada = alvos.every(function (c) { return !Object.keys(c.impostos || {}).some(function (k) { return c.impostos[k] > 0; }); });
+          perguntarVigencia(alvos.map(function (c) { return c.curto || c.nome; }), semNada, function (desde) {
+            let n = 0; const erros = [];
+            alvos.forEach(function (c) {
+              const r = S.alterarImpostosProjeto(c.id, novos, desde);
+              if (r.erro) erros.push((c.curto || c.nome) + ': ' + r.erro); else if (r.mudou) n++;
+            });
+            ERP.app.fecharModal(); sel.clear(); render();
+            ERP.app.aviso(n + ' projeto(s) com as novas alíquotas' + (desde ? ' a partir de ' + U.fComp(desde) : ' (desde sempre)') + '.' +
+              (erros.length ? ' Erros: ' + erros.join('; ') : ''), erros.length ? 'erro' : 'ok');
+          });
+        } }]
+      });
+    });
     const aplicarEmp = U.el('cad-aplicar-empresa');
     if (aplicarEmp) aplicarEmp.addEventListener('click', function () {
       const emp = U.val('cad-empresa-lote');
@@ -2415,5 +2508,5 @@ ERP.cadastros = (function () {
            /* v154: exposta para a prova medir que o cliente inativo
               sai do seletor mas FICA quando ja e o escolhido. Sem
               isso a prova mede uma string vazia e passa a toa. */
-           opcoesCliente: opcoesCliente };
+           opcoesCliente: opcoesCliente, perguntarVigencia: perguntarVigencia, mesmosImpostos: mesmosImpostos };
 })();
