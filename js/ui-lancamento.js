@@ -21,15 +21,61 @@ ERP.lancamento = (function () {
   /* v272: outros documentos (boleto, PDF da NF, recibo, contrato) */
   let docsExtras = [];           // [{ tipo, file, anexo? }]
   const NOME_DOC = { boleto: 'Boleto', nf: 'Nota fiscal', recibo: 'Recibo', contrato: 'Contrato / pedido', outro: 'Outro' };
+  /* v299: "Ver" — conferir o documento ANTES de lançar. Arquivo
+     escolhido agora abre direto do computador (cópia na memória);
+     o que já está no servidor (reabrindo um lançamento) é baixado.
+     A aba é aberta já no clique: aberta depois de uma espera, o
+     bloqueador de janelas do navegador a barra. */
+  function verArquivo(file, anexo) {
+    const nome = (file && file.name) || (anexo && anexo.nome) || 'documento';
+    const tipoPorNome = /\.pdf$/i.test(nome) ? 'application/pdf' : /\.xml$/i.test(nome) ? 'text/plain'
+      : /\.png$/i.test(nome) ? 'image/png' : /\.jpe?g$/i.test(nome) ? 'image/jpeg' : '';
+    const abrirBlob = function (janela, blob) {
+      const b = tipoPorNome && blob.type !== tipoPorNome ? new Blob([blob], { type: tipoPorNome }) : blob;
+      const url = URL.createObjectURL(b);
+      if (janela) janela.location.href = url; else window.open(url, '_blank');
+      setTimeout(function () { URL.revokeObjectURL(url); }, 120000);
+    };
+    if (file && typeof file.size === 'number' && typeof file.slice === 'function') {
+      return abrirBlob(null, file);
+    }
+    if (!anexo) return ERP.app.aviso('Este documento ainda não está disponível para ver.', 'erro');
+    const janela = window.open('', '_blank');
+    if (janela) janela.document.write('<p style="font-family:sans-serif">Abrindo ' + U.esc(nome) + '…</p>');
+    ERP.notasPagar.conteudo(anexo).then(function (r) {
+      if (r.erro) { if (janela) janela.close(); return ERP.app.aviso(r.erro, 'erro'); }
+      abrirBlob(janela, r.blob);
+    });
+  }
+
+  /* Botão "Ver" da nota fiscal, fora do quadro de leitura (que é
+     redesenhado a cada leitura) para não sumir. */
+  function desenharVerNF() {
+    const box = U.el('l-nf-ver');
+    if (!box) return;
+    const tem = arquivoEscolhido || anexoGuardado || (nfAtual && nfAtual.arquivo && typeof nfAtual.arquivo === 'object');
+    box.innerHTML = tem ? '<button class="btn-sm" type="button" id="l-nf-ver-btn">Ver a nota anexada</button>' : '';
+    if (tem) U.el('l-nf-ver-btn').addEventListener('click', function () {
+      verArquivo(arquivoEscolhido, anexoGuardado || (nfAtual && typeof nfAtual.arquivo === 'object' ? nfAtual.arquivo : null));
+    });
+  }
+
   function desenharDocsExtras() {
     const box = U.el('l-docs-lista');
     if (!box) return;
     box.innerHTML = docsExtras.length ? docsExtras.map(function (d, i) {
       return '<div class="nf-lida">' + U.esc(NOME_DOC[d.tipo] || d.tipo) + ': <b>' + U.esc(d.file.name) + '</b> ' +
+        '<button class="btn-sm" type="button" data-l-doc-ver="' + i + '">ver</button> ' +
         '<button class="btn-sm" type="button" data-l-doc-tirar="' + i + '">tirar</button></div>';
     }).join('') : '';
     box.querySelectorAll('[data-l-doc-tirar]').forEach(function (b) {
       b.addEventListener('click', function () { docsExtras.splice(+this.dataset.lDocTirar, 1); desenharDocsExtras(); });
+    });
+    box.querySelectorAll('[data-l-doc-ver]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const d = docsExtras[+this.dataset.lDocVer];
+        if (d) verArquivo(d.file, d.anexo);
+      });
     });
   }
   let anexoGuardado = null;      // { nome, path } depois de subir (reaproveitado se o lançamento recomeçar)
@@ -242,6 +288,7 @@ ERP.lancamento = (function () {
     U.setVal('l-qtd', 1);
     nfAtual = null;
     arquivoEscolhido = null; anexoGuardado = null;
+    desenharVerNF();
     docsExtras = []; desenharDocsExtras();
     barrasLido = null;
     U.setVal('l-barras', '');
@@ -476,6 +523,7 @@ ERP.lancamento = (function () {
     const arq = e.target.files && e.target.files[0];
     if (!arq) return;
     arquivoEscolhido = arq; anexoGuardado = null;
+    desenharVerNF();
     /* v298: troca pela cópia na memória assim que ela fica pronta */
     ERP.notasPagar.congelar(arq).then(function (c) {
       if (arquivoEscolhido !== arq) return;
@@ -1005,6 +1053,7 @@ ERP.lancamento = (function () {
     nfAtual = (p0.chave || p0.arquivo) ? { chave: p0.chave || null, serie: p0.serie || null, itens: p0.nf_itens || null,
       arquivo: p0.arquivo || null, municipio_iss: '' } : null;
     anexoGuardado = p0.arquivo && typeof p0.arquivo === 'object' ? p0.arquivo : null;
+    desenharVerNF();
     U.el('l-nf-info').innerHTML = nfAtual ? '<div class="nf-lida">NF atual do título' + (p0.chave ? ' · chave ' + U.esc(p0.chave) : '') +
       (anexoGuardado ? ' · arquivo ' + U.esc(anexoGuardado.nome || '') : '') +
       '<div class="ajuda">Para trocar a nota, suba o XML ou o PDF novo no campo da NF.</div></div>' : '';
