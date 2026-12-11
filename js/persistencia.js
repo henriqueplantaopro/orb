@@ -853,7 +853,8 @@ ERP.persistencia = (function () {
           v = null;
         }
         linha[k] = v;
-      } else if (item[k] !== undefined) {
+      } else if (item[k] !== undefined && k !== 'extra') {
+        /* v302: nunca um `extra` dentro do `extra` (ver ERP.util.doBanco) */
         extra[k] = item[k];
       }
     });

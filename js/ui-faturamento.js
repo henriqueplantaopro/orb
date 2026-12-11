@@ -368,7 +368,11 @@ ERP.faturamento = (function () {
           projeto: l.projeto.curto || l.projeto.nome,
           status_fat: S.NOME_STATUS_FAT[l.status] || l.status,
           status_prod: S.NOME_SITUACAO_PROD[l.prod_situacao] || '',
-          faturamento: l.faturamento, custo: l.custo, tipo_custo: l.tipo_custo,
+          faturamento: l.faturamento, custo: l.custo,
+          tipo_custo: (l.so_paga ? 'só produtividade' : l.tipo_custo) + ((l.composicao || []).length
+            ? ' (inclui ' + l.composicao.map(function (x) {
+                return ((x.projeto && (x.projeto.curto || x.projeto.nome)) || x.centro) + ' ' + U.brl(x.valor); }).join('; ') + ')'
+            : ''),
           impostos: l.impostos, impostos_pct: l.impostos_pct, lucro: l.lucro,
           margem: l.margem === null ? null : l.margem
         });
@@ -487,6 +491,18 @@ ERP.faturamento = (function () {
           nomes.map(function (nome) {
             const ls = porCliente[nome];
             const f = soma(ls, 'faturamento'), lu = soma(ls, 'lucro');
+            /* v302: quem só paga e compõe este faturamento, em linhas
+               de apoio logo abaixo — o custo já está somado acima. */
+            const linhasComposicao = function (comp, recuo) {
+              return (comp || []).map(function (x) {
+                return '<tr class="res-compoe"><td class="desc sub" style="padding-left:' + recuo + 'px">↳ ' +
+                    U.esc((x.projeto && (x.projeto.curto || x.projeto.nome)) || x.centro) +
+                    '<div class="sub">só produtividade · compõe este faturamento</div></td>' +
+                  '<td></td><td class="sub">' + U.esc(S.NOME_SITUACAO_PROD[x.situacao] || '') + '</td>' +
+                  '<td class="num sub">—</td><td class="num sub">' + U.brl(x.valor) + '<div class="sub">incluído no custo acima</div></td>' +
+                  '<td></td><td></td><td></td></tr>';
+              }).join('');
+            };
             return '<tr class="res-cliente"><td class="desc">' + U.esc(nome) +
                 '<div class="sub">' + ls.length + ' projeto(s)</div></td>' +
               '<td></td><td></td>' +
@@ -502,7 +518,9 @@ ERP.faturamento = (function () {
                     '><td class="desc" style="padding-left:24px">' + (l.eh_grupo ? (abertoR ? '▾ ' : '▸ ') : '') +
                     U.esc(l.projeto.curto || l.projeto.nome) +
                     (l.eh_grupo ? '<div class="sub">nota única · ' + (l.especialidades || []).length + ' setores — clique para ' +
-                      (abertoR ? 'recolher' : 'ver cada setor') + '</div>' : '') + '</td>' +
+                      (abertoR ? 'recolher' : 'ver cada setor') + '</div>' : '') +
+                    (l.so_paga ? '<div class="sub erro">só produtividade' + (l.sem_pai
+                      ? ' — falta dizer no cadastro de qual faturamento ela faz parte' : '') + '</div>' : '') + '</td>' +
                   '<td class="sub">' + U.esc(S.NOME_STATUS_FAT[l.status] || l.status) + '</td>' +
                   '<td class="sub" data-res-prod="' + l.prod_situacao + '">' +
                     U.esc(S.NOME_SITUACAO_PROD[l.prod_situacao] || '') + '</td>' +
@@ -513,8 +531,10 @@ ERP.faturamento = (function () {
                     ' <span class="sub">' + U.pct(l.impostos_pct) + '</span></td>' +
                   '<td class="num ' + (l.lucro < 0 ? 'erro' : '') + '">' + U.brl(l.lucro) + '</td>' +
                   '<td class="num">' + (l.margem === null ? '—' : U.pct(l.margem)) + '</td></tr>' +
+                  /* no grupo fechado, a composição aparece aqui; aberto, em cada setor */
+                  (!abertoR ? linhasComposicao(l.composicao, 44) : '') +
                   /* v244: cada setor do grupo, com a sua parte da nota */
-                  (abertoR ? S.setoresDoGrupo(l.grupo, l.competencia).map(function (x) {
+                  (abertoR ? S.setoresDoResultado(l.grupo, l.competencia).map(function (x) {
                     const stS = x.faturado > 0 ? 'faturado' : x.sem_previsao ? 'sem_previsao' : x.etapa;
                     return '<tr class="cn-no-grupo"><td class="desc" style="padding-left:44px">' + U.esc(x.projeto.curto || x.projeto.nome || x.centro) + '</td>' +
                       '<td class="sub">' + U.esc(S.NOME_STATUS_FAT[stS] || stS || '') + '</td>' +
@@ -523,7 +543,8 @@ ERP.faturamento = (function () {
                       '<td class="num">' + U.brl(x.produtividade) + '<div class="sub">produtividade</div></td>' +
                       '<td class="num sub">' + U.brl(x.impostos) + ' <span class="sub">' + U.pct(x.impostos_pct) + '</span></td>' +
                       '<td class="num ' + (x.lucro < 0 ? 'erro' : '') + '">' + U.brl(x.lucro) + '</td>' +
-                      '<td class="num">' + (x.margem === null ? '—' : U.pct(x.margem)) + '</td></tr>';
+                      '<td class="num">' + (x.margem === null ? '—' : U.pct(x.margem)) + '</td></tr>' +
+                      linhasComposicao(x.composicao, 64);
                   }).join('') : '');
               }).join('');
           }).join('') + '</tbody></table></div>'

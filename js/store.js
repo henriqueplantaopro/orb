@@ -4925,6 +4925,38 @@ ERP.store = (function () {
     if (r.rateio_pendente) return true;
     return (r.rateio_centros || []).length <= 1 && projetosDoGrupo(r.grupo_faturamento).length > 1;
   }
+  function setoresDoResultado(grupo, competencia) {
+    const lista = setoresDoGrupo(grupo, competencia);
+    /* v302: o setor que só paga entra no setor que fatura por ele —
+       Emergência pediátrica dentro da Pediatria, e não um setor com
+       faturamento zero e prejuízo do tamanho da produtividade. */
+    const porId = {};
+    lista.forEach(function (x) { porId[x.centro] = x; });
+    const fica = [];
+    lista.forEach(function (x) {
+      const paiId = paiDoFaturamento(x.centro);
+      const pai = paiId && porId[paiId];
+      if (!pai) { fica.push(x); return; }
+      pai.produtividade = Math.round((pai.produtividade + x.produtividade) * 100) / 100;
+      (pai.composicao = pai.composicao || []).push({ centro: x.centro, projeto: x.projeto, valor: x.produtividade, situacao: x.prod_situacao });
+    });
+    /* e quem compõe um setor do grupo sem estar no grupo (o CTIP) */
+    D.centros.forEach(function (c) {
+      const paiId = paiDoFaturamento(c.id);
+      if (!paiId || !porId[paiId] || porId[c.id]) return;
+      const v = statusProdutividade(c.id, competencia).valor || 0;
+      if (!v && !fechamentosVivosDe(c.id, competencia).length) return;
+      const pai = porId[paiId];
+      pai.produtividade = Math.round((pai.produtividade + v) * 100) / 100;
+      (pai.composicao = pai.composicao || []).push({ centro: c.id, projeto: c, valor: v, situacao: situacaoProdutividadeDe(c.id, competencia) });
+    });
+    fica.forEach(function (x) {
+      if (!x.composicao) return;
+      x.lucro = Math.round((x.valor - x.produtividade - x.impostos) * 100) / 100;
+      x.margem = x.valor > 0 ? Math.round(x.lucro / x.valor * 1000) / 10 : null;
+    });
+    return fica;
+  }
   function setoresDoGrupo(grupo, competencia) {
     const notas = notasDoGrupo(grupo, competencia);
     return projetosDoGrupo(grupo).map(function (id) {
@@ -20057,6 +20089,7 @@ ERP.store = (function () {
       return { erro: 'Um projeto sem produtividade E sem faturamento não tem o que fazer no sistema — inative-o.' };
     }
     c[campo] = !!valor;
+    if (campo === 'sem_faturamento' && !valor) delete c.compoe_faturamento_de;
     logar('centro', c.id, valor ? 'marcou ' + campo.replace('_', ' ') : 'desmarcou ' + campo.replace('_', ' '),
       c.curto || c.nome || '');
     return { ok: true };
@@ -20355,7 +20388,92 @@ ERP.store = (function () {
 
   /* Resultado por projeto no mês: o que entra, o que sai e o que sobra,
      com os impostos que o próprio cadastro do projeto define. */
+  /* v302: QUEM COMPÕE O FATURAMENTO DE QUEM.
+     Projeto que só paga (Emergência pediátrica, CTIP) entra no
+     resultado do projeto que emite a nota (Pediatria). Devolve
+     { pai: [filhos] } só com os vínculos válidos. */
+  function composicaoDoFaturamento() {
+    const m = {};
+    D.centros.forEach(function (c) {
+      if (c.tipo !== 'projeto' || !c.sem_faturamento || !c.compoe_faturamento_de) return;
+      const pai = D.centro(c.compoe_faturamento_de);
+      if (!pai || pai.id === c.id) return;
+      (m[pai.id] = m[pai.id] || []).push(c.id);
+    });
+    return m;
+  }
+  function paiDoFaturamento(centro) {
+    const c = D.centro(centro) || {};
+    return c.sem_faturamento && c.compoe_faturamento_de && D.centro(c.compoe_faturamento_de) ? c.compoe_faturamento_de : null;
+  }
+
   function resultadoFaturamento(f) {
+    f = f || {};
+    const linhas = resultadoFaturamentoBase(f);
+    if (!f.competencia || f.sem_composicao) return linhas;
+    return comporResultado(linhas, f);
+  }
+
+  /* O custo de quem só paga vai para a linha de quem fatura, e quem
+     só paga e NÃO está em linha nenhuma (o CTIP, sem previsão nem
+     nota) aparece mesmo assim: custo lançado não pode sumir do
+     Resultado. */
+  function comporResultado(linhas, f) {
+    const comp = f.competencia;
+    const centrosDe = function (l) { return l.eh_grupo ? l.especialidades.map(function (e) { return e.centro; }) : [l.centro]; };
+    const linhaDoCentro = function (id) {
+      return linhas.find(function (l) {
+        if (centrosDe(l).indexOf(id) > -1) return true;
+        return l.eh_grupo && projetosDoGrupo(l.grupo).indexOf(id) > -1;
+      });
+    };
+    const recalcula = function (l) {
+      l.lucro = Math.round((l.faturamento - l.custo - l.impostos) * 100) / 100;
+      l.margem = l.faturamento > 0 ? Math.round(l.lucro / l.faturamento * 1000) / 10 : null;
+    };
+    const tiraLinha = [];
+    D.centros.forEach(function (c) {
+      if (c.tipo !== 'projeto' || !c.sem_faturamento) return;
+      if (f.centro && f.centro !== c.id && f.centro !== c.compoe_faturamento_de) return;
+      if (!projetoVisivelFaturamento(c.id)) return;
+      const prod = statusProdutividade(c.id, comp);
+      const valor = prod.valor || 0;
+      const temLote = fechamentosVivosDe(c.id, comp).length > 0;
+      const propria = linhas.find(function (l) { return !l.eh_grupo && l.centro === c.id; });
+      if (!valor && !temLote && !propria) return;
+      const paiId = paiDoFaturamento(c.id);
+      const alvo = paiId ? linhaDoCentro(paiId) : null;
+      const item = { centro: c.id, projeto: c, valor: valor, situacao: situacaoProdutividadeDe(c.id, comp) };
+      if (alvo && alvo !== propria) {
+        /* Já contado dentro da linha (setor do mesmo grupo)? Então só
+           se registra a composição, sem somar de novo. */
+        const jaConta = centrosDe(alvo).indexOf(c.id) > -1;
+        if (!jaConta) { alvo.custo = Math.round((alvo.custo + valor) * 100) / 100; recalcula(alvo); }
+        (alvo.composicao = alvo.composicao || []).push(Object.assign(item, {
+          para: paiId, para_nome: (D.centro(paiId) || {}).curto || '' }));
+        if (alvo.tipo_custo === 'produtividade' || !alvo.tipo_custo) alvo.tipo_custo = 'produtividade';
+        if (propria) tiraLinha.push(propria);
+        return;
+      }
+      /* Sem projeto que fature por ele: aparece sozinho, com o custo e
+         o aviso — escondê-lo é o que maquiava o resultado. */
+      if (propria) {
+        propria.so_paga = true; propria.sem_pai = !paiId; return;
+      }
+      if (f.status) return;
+      const cli = D.clienteDoCentro(c.id) || {};
+      const nova = {
+        centro: c.id, projeto: c, competencia: comp, cliente: cli.id || null, status: 'sem_previsao',
+        prod_situacao: item.situacao, faturamento: 0, custo: valor, tipo_custo: 'produtividade',
+        impostos: 0, impostos_pct: 0, lucro: Math.round(-valor * 100) / 100, margem: null,
+        so_paga: true, sem_pai: !paiId, faturado_bruto: 0, recebido: 0, notas: []
+      };
+      linhas.push(nova);
+    });
+    return linhas.filter(function (l) { return tiraLinha.indexOf(l) < 0; });
+  }
+
+  function resultadoFaturamentoBase(f) {
     f = f || {};
     return statusFaturamento(f).map(function (l) {
       const c = l.projeto || {};
@@ -26560,7 +26678,7 @@ ERP.store = (function () {
     efetivarPrevisto,
     importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
-    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu,
+    classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, setoresDoResultado, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu,
     corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, titulosPagosParaDevolucao, lancarSocioDoExtrato, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,

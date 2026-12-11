@@ -931,12 +931,12 @@ ERP.cadastros = (function () {
          fica no balão do mouse) e o nome do projeto trunca. */
       '<div class="tabela-rolagem" style="margin:0 -14px"><table class="tab-cabe"><thead><tr>' +
       '<th style="width:4.2%"><input type="checkbox" id="cad-chk-todos" style="width:auto"></th>' +
-      '<th style="width:13%">Projeto</th><th style="width:6.5%">Empresa</th>' +
+      '<th style="width:17%">Projeto</th><th style="width:6.5%">Empresa</th>' +
       /* "Serviços médicos" e "R$ 355.713,60" são os textos mais
          largos de cada coluna: a porcentagem sai do que eles medem,
          não de um arredondamento bonito. Faltando 2px, o "Editar"
          da última coluna transborda e a tela volta a rolar. */
-      '<th style="width:10.4%">Tipo</th><th class="num" style="width:5.2%">Prazo</th>' +
+      '<th style="width:6.4%">Tipo</th><th class="num" style="width:5.2%">Prazo</th>' +
       /* As colunas de alíquota com a MESMA largura entre si, como em
          todo relatório desta casa. */
       IMP.map(function (i) {
@@ -973,7 +973,10 @@ ERP.cadastros = (function () {
           /* A unidade saiu do título da faixa (que agora é o cliente) e
              veio para a linha de apoio do projeto, junto do código:
              continua à vista de quem procura por lugar. */
-          '<td class="desc trunca" title="' + U.esc((c.curto || c.nome) +
+          /* v302: o nome QUEBRA a linha em vez de ser cortado — "GHC -
+             HGB EMERG…" escondia justamente o que distingue Emergência
+             de Emergência pediátrica. */
+          '<td class="desc" style="white-space:normal;overflow:visible;word-break:break-word" title="' + U.esc((c.curto || c.nome) +
             (c.unidade ? ' · ' + c.unidade : '')) + '">' + U.esc(c.curto || c.nome) +
             '<div class="sub">' + U.esc(c.codigo || '') +
             (c.codigo_hospital ? ' · ' + U.esc(c.codigo_hospital) : '') +
@@ -982,7 +985,12 @@ ERP.cadastros = (function () {
             (c.grupo_faturamento
               ? '<div class="sub" title="sai na mesma nota que os outros projetos deste grupo">nota única: ' +
                 U.esc(c.grupo_faturamento) + (c.grupo_valor_global ? ' · valor global' : ' · soma') + '</div>'
-              : '') + '</td>' +
+              : '') +
+            (c.compoe_faturamento_de && D.centro(c.compoe_faturamento_de)
+              ? '<div class="sub" title="no Resultado, o custo deste projeto entra no projeto que fatura">compõe o faturamento de: ' +
+                U.esc(D.centro(c.compoe_faturamento_de).curto || D.centro(c.compoe_faturamento_de).nome) + '</div>'
+              : (c.sem_faturamento && c.ativo !== false ? '<div class="sub erro" title="Edite e diga de qual projeto é o faturamento">só paga — falta dizer que faturamento compõe</div>' : '')) +
+            '</td>' +
           /* Sem empresa definida o projeto cai na matriz por padrão, e
              isso precisa ficar visível: é conferência de cadastro, não
              um dado que o sistema possa adivinhar. */
@@ -1056,6 +1064,7 @@ ERP.cadastros = (function () {
     CAMPOS_PROJETO.forEach(function (k) { if (U.el(k)) r[k] = U.val(k); });
     r.__itens_locacao = lerItensLocacao();
     r.__sem = { 'pj-sem-prod': !!(U.el('pj-sem-prod') || {}).checked, 'pj-sem-fat': !!(U.el('pj-sem-fat') || {}).checked };
+    if (U.el('pj-compoe')) r['pj-compoe'] = U.val('pj-compoe');
     return r;
   }
 
@@ -1268,6 +1277,23 @@ ERP.cadastros = (function () {
         '<label style="display:flex;gap:7px;align-items:center;margin-top:4px;font-weight:400">' +
           '<input type="checkbox" id="pj-sem-fat" style="width:auto"' + (c && c.sem_faturamento ? ' checked' : '') + '>' +
           ' não tem faturamento <span class="sub">— só paga (ex.: coordenação)</span></label>' +
+        /* v302: o projeto que só paga entra no RESULTADO de quem fatura.
+           Emergência pediátrica e CTIP não emitem nota — o hospital paga
+           pela Pediatria. Sem isto, o Resultado mostrava a Pediatria com
+           100% de margem e os outros dois só com prejuízo, ou nem
+           mostrava (o CTIP sumia). */
+        '<div id="pj-compoe-bloco" style="margin:6px 0 0 24px;' + (c && c.sem_faturamento ? '' : 'display:none') + '">' +
+          '<label for="pj-compoe">A produtividade deste projeto compõe o faturamento de</label>' +
+          '<select id="pj-compoe"><option value="">— escolha o projeto que emite a nota —</option>' +
+            D.centros.filter(function (x) {
+              return x.tipo === 'projeto' && (!c || x.id !== c.id) && D.temFaturamento(x) &&
+                (x.ativo !== false || (c && x.id === c.compoe_faturamento_de));
+            }).sort(function (a, b) { return (a.curto || a.nome || '').localeCompare(b.curto || b.nome || '', 'pt-BR'); })
+            .map(function (x) {
+              return '<option value="' + x.id + '"' + (c && c.compoe_faturamento_de === x.id ? ' selected' : '') + '>' +
+                U.esc(x.curto || x.nome) + '</option>';
+            }).join('') + '</select>' +
+          '<div class="sub">No Resultado, o custo deste projeto aparece dentro do projeto escolhido.</div></div>' +
         (c ? '<label style="display:flex;gap:7px;align-items:center;margin-top:10px;font-weight:400">' +
              '<input type="checkbox" id="pj-ativo" style="width:auto"' + (c.ativo ? ' checked' : '') + '> ativo</label>' : ''),
       aposAbrir: function () {
@@ -1340,6 +1366,7 @@ ERP.cadastros = (function () {
           itens_locacao: ts === 'locacao' ? lerItensLocacao() : [],
           sem_produtividade: U.el('pj-sem-prod').checked,
           sem_faturamento: U.el('pj-sem-fat').checked,
+          compoe_faturamento_de: U.el('pj-sem-fat').checked ? (U.val('pj-compoe') || null) : null,
           perfil_nfse: (U.el('pj-perfil-nfse') && U.val('pj-perfil-nfse')) || null,
           codigo_ibge: (U.el('pj-ibge') && (U.val('pj-ibge') || '').replace(/\D/g, '')) || null
         };
@@ -1367,6 +1394,9 @@ ERP.cadastros = (function () {
     montarItensLocacao((rascunho && rascunho.__itens_locacao) || (c && c.itens_locacao) || []);
     U.el('pj-tiposerv').addEventListener('change', function () {
       U.el('pj-loc-bloco').style.display = this.value === 'locacao' ? 'block' : 'none';
+    });
+    U.el('pj-sem-fat').addEventListener('change', function () {
+      U.el('pj-compoe-bloco').style.display = this.checked ? '' : 'none';
     });
     if (rascunho) Object.keys(rascunho).forEach(function (k) { if (k.slice(0, 2) !== '__' && U.el(k)) U.setVal(k, rascunho[k]); });
     if (rascunho && rascunho.__sem) Object.keys(rascunho.__sem).forEach(function (k) { if (U.el(k)) U.el(k).checked = rascunho.__sem[k]; });
