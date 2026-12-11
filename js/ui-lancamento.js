@@ -79,6 +79,7 @@ ERP.lancamento = (function () {
     });
   }
   let anexoGuardado = null;      // { nome, path } depois de subir (reaproveitado se o lançamento recomeçar)
+  let notaConferida = null;      // v300: chave|documento|fornecedor já conferidos no servidor nesta tentativa
 
   const nomeCredor = v => (D.credor(v) || {}).nome || v || '';
 
@@ -289,7 +290,7 @@ ERP.lancamento = (function () {
     nfAtual = null;
     arquivoEscolhido = null; anexoGuardado = null;
     desenharVerNF();
-    docsExtras = []; desenharDocsExtras();
+    docsExtras = []; desenharDocsExtras(); notaConferida = null;
     barrasLido = null;
     U.setVal('l-barras', '');
     U.el('l-barras-info').innerHTML = '';
@@ -948,7 +949,71 @@ ERP.lancamento = (function () {
       ERP.contas.render(); ERP.app.atualizarContadores();
       return;
     }
+    /* v300: NOTA REPETIDA CONFERIDA NO SERVIDOR. A checagem do store
+       só vê o que está na tela de quem lança — e o perfil de
+       lançamento de contas a pagar enxerga apenas os próprios
+       lançamentos. A nota que a matriz já lançou não aparecia para a
+       filial, e entrava em dobro. O servidor olha todos os títulos e
+       devolve só número, fornecedor, quem lançou e quando. */
+    const chaveConf = [dadosTitulo.chave || '', dadosTitulo.documento || '', dadosTitulo.credor || ''].join('|');
+    const cliConf = ERP.auth && ERP.auth.cliente && ERP.auth.cliente();
+    if (cliConf && notaConferida !== chaveConf && (dadosTitulo.chave || /\d/.test(dadosTitulo.documento || ''))) {
+      Promise.resolve(cliConf.rpc('nota_ja_lancada', { p_chave: dadosTitulo.chave || null,
+        p_doc: dadosTitulo.documento || null, p_credor: dadosTitulo.credor || null }))
+        .then(function (res) {
+          if (res && res.error) {
+            /* Sem a função no banco (SQL ainda não rodado) ou sem rede:
+               segue com a checagem da tela, como antes. */
+            console.warn('[ORB] checagem de nota no servidor indisponível:', res.error.message || res.error);
+            notaConferida = chaveConf; return salvar();
+          }
+          const achados = (res && res.data) || [];
+          /* O que já está na tela fica com o aviso de sempre, que mostra
+             valores e situação; aqui entra só o que a pessoa não vê. */
+          const ocultos = achados.filter(function (a) {
+            return !S.st.titulos.some(function (t) { return t.id === a.titulo_id; });
+          });
+          const linha = function (a) {
+            return '<tr><td class="mono">' + U.esc(a.doc || '—') + '</td><td>' + U.esc(a.fornecedor || '—') + '</td>' +
+              '<td>' + U.esc(a.lancado_por || '—') + '</td><td class="mono">' +
+              (a.lancado_em ? U.fData(String(a.lancado_em).slice(0, 10)) : '—') + '</td></tr>';
+          };
+          const tabela = function (ls) {
+            return '<table><thead><tr><th>Documento</th><th>Fornecedor</th><th>Lançado por</th><th>Em</th></tr></thead>' +
+              '<tbody>' + ls.map(linha).join('') + '</tbody></table>';
+          };
+          const porChave = ocultos.filter(function (a) { return a.por_chave; });
+          if (porChave.length) {
+            return ERP.app.modal({
+              titulo: 'Esta nota já foi lançada', fecharTxt: 'Entendi',
+              corpo: '<div class="aviso-linha erro">A chave de acesso desta nota já está num lançamento feito por outra pessoa. ' +
+                'Uma nota fiscal não entra duas vezes.</div>' + tabela(porChave) +
+                '<div class="ajuda">Se precisar mudar algo nesse lançamento, fale com quem lançou ou com o financeiro.</div>',
+              acoes: []
+            });
+          }
+          if (ocultos.length) {
+            return ERP.app.modal({
+              titulo: 'Este documento já foi lançado', fecharTxt: 'Revisar',
+              corpo: '<div class="aviso-linha erro">Já existe lançamento do documento ' + U.esc(dadosTitulo.documento) +
+                ' para este fornecedor, feito por outra pessoa. Confira se não é o mesmo antes de lançar.</div>' +
+                tabela(ocultos) +
+                '<div class="ajuda">Se for mesmo outro lançamento (nota parcelada relançada, recibo com número repetido), ' +
+                'confirme abaixo. Se for a mesma nota, não lance — ela já está no contas a pagar.</div>',
+              acoes: [{ txt: 'É outro lançamento, confirmar', cls: 'btn-cancelar', fn: function () {
+                ERP.app.fecharModal(); notaConferida = chaveConf; salvar();
+              } }]
+            });
+          }
+          notaConferida = chaveConf; salvar();
+        }, function (e) {
+          console.warn('[ORB] checagem de nota no servidor falhou:', e && e.message);
+          notaConferida = chaveConf; salvar();
+        });
+      return;
+    }
     const r = S.criarTitulo(dadosTitulo, linhas);
+    notaConferida = null;
 
     /* Documento repetido no mesmo fornecedor: mostra o que já existe e
        pede confirmação, em vez de barrar (nota parcelada relançada e
