@@ -18503,8 +18503,12 @@ ERP.store = (function () {
       if (naoFinito) return { erro: 'Valor inválido na parcela de ' + U.fData(naoFinito.venc) + '.' };
       /* Duas parcelas na mesma data costumam ser engano de digitação
          — e viram pagamento em dobro no fluxo de caixa. */
-      const datas = bruto.map(function (p) { return p.venc; });
-      const repetida = datas.find(function (v, i) { return datas.indexOf(v) !== i; });
+      /* v307: ENTRADA no mesmo dia de uma parcela é proposital (a
+         "parcela extra" dos primeiros meses) — repetição só conta
+         entre duas entradas ou duas parcelas comuns. */
+      const datas = bruto.map(function (p) { return p.venc + '|' + (/^entrada/i.test(String(p.obs || '')) ? 'E' : 'P'); });
+      const repetidaK = datas.find(function (v, i) { return datas.indexOf(v) !== i; });
+      const repetida = repetidaK ? repetidaK.split('|')[0] : null;
       if (repetida) {
         return { erro: 'Há duas parcelas vencendo em ' + U.fData(repetida) +
           '. Se for proposital, junte as duas numa linha só.' };

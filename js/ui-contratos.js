@@ -1032,11 +1032,28 @@ ERP.contratos = (function () {
     if (lista.length >= 1 && mensais(lista)) {
       return { modo: 'fixas', primeira: lista[0].venc, n: lista.length, valor: lista[0].valor };
     }
-    if (lista.length >= 2 && /^entrada/i.test(lista[0].obs || '') && mensais(lista.slice(1))) {
-      return { modo: 'entrada', entrada: lista[0].valor, dtEntrada: lista[0].venc,
-        valorParc: lista[1].valor, nParc: lista.length - 1, primeiroParc: lista[1].venc };
+    /* v307: uma ou mais entradas (marcadas "Entrada") e o resto em
+       parcelas iguais e mensais */
+    const ents = lista.filter(function (x) { return /^entrada/i.test(x.obs || ''); });
+    const resto = lista.filter(function (x) { return !/^entrada/i.test(x.obs || ''); })
+      .sort(function (a, b) { return String(a.venc).localeCompare(String(b.venc)); });
+    if (ents.length && resto.length && mensais(resto)) {
+      return { modo: 'entrada', entradas: ents.map(function (e) { return { valor: e.valor, data: e.venc }; }),
+        valorParc: resto[0].valor, nParc: resto.length, primeiroParc: resto[0].venc };
     }
     return { modo: 'variadas' };
+  }
+
+  function entradasDe(x) {
+    if (Array.isArray(x.entradas)) return x.entradas.map(function (e) { return { valor: e.valor, data: e.data }; });
+    return x.entrada || x.dtEntrada ? [{ valor: x.entrada || 0, data: x.dtEntrada || '' }] : [];
+  }
+  function linhaEntrada(e, i) {
+    return '<div class="cpe-ent" style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;margin-bottom:4px">' +
+      '<div><label>' + (i === 0 ? 'Valor da entrada' : 'Entrada · ' + (i + 1) + 'º pagamento') + '</label>' +
+        '<input class="num cpe-ent-valor" inputmode="decimal" value="' + (e.valor ? U.num(e.valor) : '') + '"></div>' +
+      '<div><label>Data</label><input type="date" class="cpe-ent-data" value="' + U.esc(e.data || '') + '"></div>' +
+      '<div>' + (i > 0 ? '<button type="button" class="btn-sm btn-cancelar cpe-ent-tirar" title="tirar este pagamento">×</button>' : '') + '</div></div>';
   }
 
   function lerProg() {
@@ -1047,8 +1064,10 @@ ERP.contratos = (function () {
       prog.primeira = v('cpf-primeira'); prog.ultima = v('cpf-ultima');
       prog.n = parseInt(v('cpf-n'), 10) || 0; prog.valor = U.parseValor(v('cpf-valor'));
     }
-    if (prog.modo === 'entrada' && U.el('cpe-entrada')) {
-      prog.entrada = U.parseValor(v('cpe-entrada')); prog.dtEntrada = v('cpe-dt-entrada');
+    if (prog.modo === 'entrada' && U.el('cpe-valor')) {
+      prog.entradas = Array.from(document.querySelectorAll('.cpe-ent')).map(function (div) {
+        return { valor: U.parseValor(div.querySelector('.cpe-ent-valor').value), data: div.querySelector('.cpe-ent-data').value };
+      });
       prog.valorParc = U.parseValor(v('cpe-valor')); prog.nParc = parseInt(v('cpe-n'), 10) || 0;
       prog.primeiroParc = v('cpe-1venc');
     }
@@ -1078,15 +1097,20 @@ ERP.contratos = (function () {
       return { parcelas: ls, ref: r2(x.valor) };
     }
     if (x.modo === 'entrada') {
-      if (!(x.entrada > 0)) return { erro: 'Informe o valor da entrada.' };
-      if (!x.dtEntrada) return { erro: 'Informe a data da entrada.' };
+      const ents = entradasDe(x).filter(function (e) { return e.valor > 0 || e.data; });
+      if (!ents.length) return { erro: 'Informe o valor e a data da entrada.' };
+      if (ents.some(function (e) { return !(e.valor > 0); })) return { erro: 'Informe o valor de cada pagamento de entrada.' };
+      if (ents.some(function (e) { return !e.data; })) return { erro: 'Informe a data de cada pagamento de entrada.' };
       if (!(x.valorParc > 0)) return { erro: 'Informe o valor de cada parcela depois da entrada.' };
       if (!(x.nParc >= 1)) return { erro: 'Informe a quantidade de parcelas depois da entrada.' };
       if (!x.primeiroParc) return { erro: 'Informe o vencimento da primeira parcela depois da entrada.' };
-      const ls = [{ venc: x.dtEntrada, valor: r2(x.entrada), obs: 'Entrada' }];
+      const ls = ents.map(function (e, i) {
+        return { venc: e.data, valor: r2(e.valor), obs: ents.length > 1 ? 'Entrada ' + (i + 1) + '/' + ents.length : 'Entrada' };
+      });
       for (let i = 0; i < x.nParc; i++) {
         ls.push({ venc: U.addMeses(x.primeiroParc, i), valor: r2(x.valorParc), obs: 'Parcela ' + (i + 1) + '/' + x.nParc });
       }
+      ls.sort(function (a, b) { return String(a.venc).localeCompare(String(b.venc)); });
       return { parcelas: ls, ref: r2(x.valorParc) };
     }
     lerParcelas();
@@ -1122,9 +1146,15 @@ ERP.contratos = (function () {
         'Sem nenhuma das duas, as parcelas vão até o fim da vigência.</div>' +
         '<div id="ct-prev"></div>';
     } else if (x.modo === 'entrada') {
-      box.innerHTML = grade +
-          campo('Valor da entrada', 'cpe-entrada', x.entrada, 'valor') +
-          campo('Data da entrada', 'cpe-dt-entrada', x.dtEntrada, 'data') +
+      /* v307: a entrada pode ser parcelada — vários pagamentos, que
+         podem cair no mesmo mês de uma parcela (a "parcela extra" dos
+         primeiros meses). */
+      const ents = entradasDe(x);
+      if (!ents.length) ents.push({ valor: 0, data: '' });
+      box.innerHTML =
+        '<div id="cpe-ents">' + ents.map(function (e, i) { return linhaEntrada(e, i); }).join('') + '</div>' +
+        '<button type="button" class="btn-sm" id="cpe-ent-mais" style="margin:2px 0 8px">+ pagamento de entrada</button>' +
+        grade +
           campo('Valor de cada parcela', 'cpe-valor', x.valorParc, 'valor') +
           campo('Quantidade de parcelas', 'cpe-n', x.nParc, 'int') +
           campo('1º vencimento das parcelas', 'cpe-1venc', x.primeiroParc, 'data') +
@@ -1174,6 +1204,25 @@ ERP.contratos = (function () {
       inp.addEventListener('change', previa);
     });
     previa();
+
+    if (U.el('cpe-ent-mais')) U.el('cpe-ent-mais').addEventListener('click', function () {
+      lerProg();
+      const ents = entradasDe(prog);
+      const ult = ents[ents.length - 1] || {};
+      /* o próximo pagamento nasce um mês depois, com o mesmo valor */
+      ents.push({ valor: ult.valor || 0, data: ult.data ? U.addMeses(ult.data, 1) : '' });
+      prog.entradas = ents;
+      renderCronograma();
+    });
+    box.querySelectorAll('.cpe-ent-tirar').forEach(function (b, i) {
+      b.addEventListener('click', function () {
+        lerProg();
+        const ents = entradasDe(prog);
+        ents.splice(i + 1, 1);   // o primeiro não tem botão de tirar
+        prog.entradas = ents;
+        renderCronograma();
+      });
+    });
 
     box.querySelectorAll('[data-p-rem]').forEach(function (b) {
       b.addEventListener('click', function () {

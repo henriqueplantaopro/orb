@@ -1,0 +1,1408 @@
+/* ERP · Gestão Financeira — estilos v2.1
+   Direção: ferramenta de retaguarda financeira. Densidade alta,
+   cor só onde carrega informação, cantos praticamente retos. */
+
+:root{
+  --bg:#e9ebed; --surface:#fff; --ink:#151a1f; --ink2:#4d565f; --ink3:#7b848d;
+  --line:#cfd5da; --line2:#e5e9ec; --zebra:#f7f8f9;
+  /* `--wash` era usado em cinco lugares e nunca foi declarado: o
+     realce de passar o mouse no menu de Cadastros, nas áreas, na
+     coluna grudada de ações e a listra da linha de previsão
+     simplesmente não pintavam nada. Token que não existe não
+     avisa — a regra continua ali, parecendo funcionar. */
+  --wash:#f2f4f6;
+  --brand:#1f3a4d; --brand-ink:#152833; --brand-soft:#eceff2;
+  --green:#1c6440; --green-bg:#eef3f0;
+  --amber:#7f5c11; --amber-bg:#f7f2e6;
+  --red:#962d22;   --red-bg:#f7ecea;
+  --radius:4px;
+}
+
+*{box-sizing:border-box;}
+body{
+  margin:0;font-size:13px;line-height:1.45;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3{margin:0;}
+
+/* ── topo ───────────────────────────────────────────────── */
+header{background:var(--brand);color:#fff;padding:9px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+header h1{font-size:14px;font-weight:600;letter-spacing:.15px;}
+header .tag{font-size:11px;color:#b7c4ce;}
+header .sessao{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:11px;color:#b7c4ce;}
+header .sessao select{
+  background:#2b485c;color:#fff;border:1px solid #3d5567;border-radius:3px;
+  padding:4px 7px;font-size:12px;font-family:inherit;
+}
+header .sessao select option{color:var(--ink);background:#fff;}
+
+/* ── barra de módulo ────────────────────────────────────── */
+.barra-modulo{background:var(--surface);border-bottom:1px solid var(--line);padding:6px 18px 0;
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;}
+.btn-voltar{background:none;border:none;color:var(--ink2);font-size:12px;font-weight:600;
+  padding:0 10px 0 0;cursor:pointer;font-family:inherit;}
+.btn-voltar:hover{color:var(--brand);}
+.modulo-nome{align-self:center;font-size:12.5px;font-weight:700;color:var(--ink);
+  border-left:1px solid var(--line);padding-left:14px;}
+
+/* ── grade de módulos ───────────────────────────────────── */
+.modulos{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;}
+.modulo{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+  padding:14px;text-align:left;cursor:pointer;font-family:inherit;display:block;width:100%;}
+.modulo:hover{border-color:var(--brand);}
+.modulo[disabled]{cursor:default;opacity:.62;}
+.modulo[disabled]:hover{border-color:var(--line);}
+.modulo .nome{font-size:13.5px;font-weight:650;color:var(--ink);}
+.modulo .txt{font-size:11.5px;color:var(--ink2);margin-top:3px;font-weight:400;line-height:1.4;}
+.modulo .est{font-size:10.5px;font-weight:600;margin-top:8px;display:inline-block;
+  border:1px solid var(--line);border-radius:2px;padding:0 5px;color:var(--ink3);}
+.modulo .est.ativo{color:var(--green);border-color:#c3d5ca;background:var(--green-bg);}
+
+nav.abas{background:var(--surface);padding:0;display:flex;overflow-x:auto;overflow-y:hidden;}
+nav.abas button{white-space:nowrap;
+  background:none;border:none;border-bottom:2px solid transparent;padding:9px 11px;
+  font-size:12.5px;font-weight:600;color:var(--ink2);cursor:pointer;font-family:inherit;
+  white-space:nowrap;flex:0 0 auto;
+}
+nav.abas button:hover{color:var(--ink);}
+nav.abas button[aria-current="true"]{color:var(--brand);border-bottom-color:var(--brand);}
+/* Badge numérico ao lado do nome de uma aba — usado tanto na barra
+   principal (nav.abas) quanto nas sub-abas de um módulo (.rel-nav,
+   caso do "Férias" em Pessoal). Sem essa regra valer pros dois, o
+   número ficava colado no texto ("Férias1") onde só nav.abas tinha
+   estilo. */
+.contador{
+  background:var(--amber-bg);color:var(--amber);border:1px solid #e3d7b8;
+  font-size:10.5px;font-weight:700;border-radius:2px;padding:0 5px;margin-left:6px;
+}
+
+.wrap{max-width:1400px;margin:14px auto;padding:0 18px;}
+.aviso{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--amber);
+  color:var(--ink2);font-size:12px;padding:7px 11px;border-radius:2px;margin-bottom:12px;}
+/* ── barra de ação e formulário em largura cheia ─────────── */
+.acao-topo{display:flex;align-items:center;gap:10px;margin-bottom:12px;}
+.acao-topo .ajuda{margin:0;}
+#card-lancamento{margin-bottom:14px;}
+.form-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:0 12px;align-items:start;}
+.form-grid .c2{grid-column:span 2;}
+.form-grid .linha4{display:grid;grid-template-columns:70px 1fr 1fr;gap:8px;}
+.form-grid > div > label:first-child{margin-top:9px;}
+.form-acoes{display:flex;justify-content:flex-end;align-items:center;gap:8px;
+  margin:14px -14px -14px;padding:10px 14px;border-top:1px solid var(--line);background:#f7f8f9;}
+@media(max-width:1000px){.form-grid{grid-template-columns:repeat(2,1fr);}}
+@media(max-width:640px){.form-grid{grid-template-columns:1fr;}.form-grid .c2{grid-column:span 1;}}
+
+/* ── rateio entre centros de custo ──────────────────────── */
+.rateio-lin{display:grid;grid-template-columns:1fr 72px 26px;gap:6px;align-items:center;margin-bottom:4px;}
+.rateio-lin.unica{grid-template-columns:1fr;}
+.rateio-lin .pct{text-align:right;font-variant-numeric:tabular-nums;}
+.rateio-pe{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--ink3);}
+.rateio-pe .soma{font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink2);}
+.rateio-pe .erro{color:var(--red);}
+
+/* ── cartões e formulário ───────────────────────────────── */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px;}
+.card h2{font-size:12px;font-weight:650;margin:-14px -14px 12px;padding:9px 14px;
+  border-bottom:1px solid var(--line);background:#f7f8f9;border-radius:var(--radius) var(--radius) 0 0;}
+.card h2 .sub{font-weight:400;color:var(--ink3);margin-left:6px;}
+
+label{display:block;font-size:11.5px;color:var(--ink2);margin:9px 0 3px;font-weight:500;}
+/* Label que embrulha um checkbox ("<label><input type=checkbox> Texto</label>")
+   não é rótulo-em-cima-de-campo — é o texto do lado do próprio campo.
+   Sem isto, o quadradinho ficava desalinhado com a linha de base do
+   texto (baixo demais ou alto demais, dependendo do navegador). */
+label:has(input[type="checkbox"]){display:flex;align-items:center;gap:6px;font-weight:400;color:var(--ink);}
+label input[type="checkbox"]{margin:0;flex:0 0 auto;}
+input,select,textarea{
+  width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:3px;font-size:13px;
+  font-family:inherit;color:var(--ink);background:#fff;
+}
+textarea{resize:vertical;min-height:44px;}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-soft);}
+input:disabled,select:disabled{background:var(--line2);color:var(--ink3);}
+/* As colunas QUEBRAM quando não cabem, em vez de empurrar a tela
+   para o lado. Com `1fr 1fr 1fr` fixo, três campos num modal de
+   520px espremiam tudo e o conteúdo transbordava — a pessoa tinha
+   de rolar para a direita para achar metade do formulário.
+
+   `auto-fit` com largura mínima resolve: cabem três, ficam três;
+   não cabem, viram duas ou uma. Nenhuma tela do sistema deve rolar
+   na horizontal. */
+.row2{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;}
+.row3{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;}
+.row2>*,.row3>*{min-width:0;}
+.ajuda{font-size:11px;color:var(--ink3);margin-top:3px;line-height:1.4;}
+
+button{font-family:inherit;cursor:pointer;border:1px solid transparent;border-radius:3px;font-weight:600;}
+button:focus-visible{outline:2px solid var(--brand);outline-offset:1px;}
+.btn-primary{background:var(--brand);color:#fff;padding:8px 12px;width:100%;margin-top:12px;font-size:13px;}
+.btn-primary:hover{background:var(--brand-ink);}
+.btn-primary:disabled{background:#9aa5ad;cursor:not-allowed;}
+.btn-linha{background:var(--brand);color:#fff;padding:5px 10px;font-size:12px;}
+.btn-sm{padding:3px 7px;font-size:11.5px;background:#fff;color:var(--ink2);border-color:var(--line);}
+.btn-sm:hover{background:var(--line2);}
+.btn-pagar{color:var(--green);border-color:#c3d5ca;}
+.btn-aprovar{color:var(--brand);border-color:#bfcbd4;}
+.btn-cancelar{color:var(--red);border-color:#dcc3bf;}
+.btn-ghost{background:none;border:none;color:var(--ink3);padding:3px 5px;font-size:11.5px;}
+
+/* ── nota fiscal: exigida, conferida ou dispensada ───────
+   Três estados num botão só, no contas a pagar. O vermelho tem
+   fundo porque é o único que pede ação — e porque quem varre a
+   tela procurando pendência precisa achar sem ler. O verde fica
+   discreto de propósito: resolvido não compete por atenção. O
+   apagado existe para não sumir (ainda dá para anexar), mas sem
+   sugerir que falta alguma coisa. */
+.btn-nf-falta{color:var(--red);border-color:#dcc3bf;background:var(--red-bg);font-weight:600;}
+.btn-nf-falta:hover{background:#f0ddda;}
+.btn-nf-ok{color:var(--green);border-color:#c3d5ca;}
+.btn-nf-na{color:var(--ink3);border-color:var(--line2);}
+
+/* ── importação de NF ───────────────────────────────────── */
+.importar{border:1px dashed var(--line);border-radius:3px;padding:9px 10px;background:#fafbfb;}
+.importar .tit{font-size:11.5px;font-weight:600;color:var(--ink2);}
+.importar input[type=file]{border:none;padding:6px 0 0;font-size:11.5px;background:none;}
+.nf-lida{margin-top:7px;border-top:1px solid var(--line2);padding-top:7px;font-size:11.5px;color:var(--ink2);}
+.nf-lida b{color:var(--ink);}
+.nf-lida .chave{word-break:break-all;color:var(--ink3);font-size:10.5px;}
+
+/* ── grade de parcelas ──────────────────────────────────── */
+.parcelas{margin-top:10px;border:1px solid var(--line);border-radius:3px;overflow:hidden;}
+.parcelas .cab{display:grid;grid-template-columns:42px 1fr 1fr;gap:6px;padding:5px 8px;
+  background:#f7f8f9;border-bottom:1px solid var(--line);font-size:10.5px;color:var(--ink3);font-weight:600;}
+.parcelas .lin{display:grid;grid-template-columns:42px 1fr 1fr;gap:6px;padding:4px 8px;align-items:center;}
+.parcelas .lin + .lin{border-top:1px solid var(--line2);}
+.parcelas .lin .n{font-size:11.5px;color:var(--ink2);font-variant-numeric:tabular-nums;}
+.parcelas input{padding:4px 6px;font-size:12px;}
+.parcelas .rodape{display:flex;justify-content:space-between;padding:6px 8px;border-top:1px solid var(--line);
+  background:#f7f8f9;font-size:11.5px;}
+.parcelas .rodape .dif{font-weight:700;font-variant-numeric:tabular-nums;}
+.parcelas .rodape .ok{color:var(--ink);}
+.parcelas .rodape .erro{color:var(--red);}
+
+/* ── tabela que TEM de caber na tela ─────────────────────
+   Largura fixa por coluna, declarada no `th` em porcentagem, e as
+   células de texto truncando com reticências.
+
+   Sem `table-layout:fixed` o navegador alarga a coluna de texto até
+   caber a frase inteira e empurra as últimas colunas — entre elas o
+   botão de Editar — para fora da tela: o botão existe, ninguém
+   alcança, e a casa inteira passa a rolar de lado. Com largura
+   fixa, o texto comprido é cortado com "..." e o nome inteiro fica
+   no balão do mouse, que é a troca certa: ler meio nome é menos
+   pior que não alcançar o botão.
+
+   `.trunca` vai nas células de texto — inclusive na linha de apoio
+   (`.sub`) dentro delas, que senão estica a célula por fora. */
+table.tab-cabe{table-layout:fixed;width:100%;}
+table.tab-cabe th{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+table.tab-cabe td.trunca,table.tab-cabe td.trunca .sub{
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+/* A grade do fechamento da folha: a mesma contenção, mais apertada
+   — são dezesseis colunas. `cv` são as colunas de valor e `ce` as de
+   digitação: mesma largura entre iguais, que é a simetria que todo
+   relatório desta casa segue. */
+table.tab-folha{font-size:11px;}
+table.tab-folha th,table.tab-folha td{padding:4px 3px;}
+table.tab-folha th.cv,table.tab-folha th.ce{width:6%;}
+table.tab-folha input.num{width:100%;min-width:0;padding:3px 4px;font-size:11px;}
+table.tab-folha td.col-acoes,table.tab-folha td:last-child{white-space:nowrap;}
+table.tab-folha button.btn-sm{padding:2px 5px;font-size:10.5px;}
+
+/* ── métricas ───────────────────────────────────────────── */
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px;}
+@media(max-width:760px){.metrics{grid-template-columns:repeat(2,1fr);}}
+.metric{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:9px 12px;}
+.metric .lbl{font-size:11px;color:var(--ink3);}
+.metric .val{font-size:18px;font-weight:650;margin-top:1px;font-variant-numeric:tabular-nums;letter-spacing:-.2px;}
+.metric .pe{font-size:10.5px;color:var(--ink3);}
+
+/* ── filtros e tabela ───────────────────────────────────── */
+.filtros{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px;}
+.filtros .f{min-width:126px;}
+/* Busca da esteira: ocupa o que sobra da linha, sem empurrar para fora. */
+.filtros .f-busca{flex:1 1 220px;max-width:420px;}
+.filtros .f-busca input{width:100%;}
+.filtros label{margin-top:0;}
+.filtros .btn-sm{padding:6px 10px;}
+.barra-lote{display:flex;align-items:center;gap:10px;background:var(--brand-soft);
+  border:1px solid var(--line);border-radius:3px;padding:6px 10px;margin-bottom:8px;font-size:12px;}
+.barra-lote .conta{font-weight:650;color:var(--brand);}
+
+.tabela-rolagem{overflow-x:auto;margin:0 -14px -14px;}
+/* A caixa que o sistema põe sozinho em volta de tabela solta. Sem
+   as margens negativas da `.tabela-rolagem`, que são do desenho do
+   cartão de Ativos e não servem a qualquer lugar. */
+.tabela-cabe{overflow-x:auto;max-width:100%;}
+/* Texto de apoio DENTRO de célula quebra linha. A regra geral de
+   `td` é não quebrar — certa para número, data e tag, que ficam
+   feios partidos ao meio. Mas a linha de situação do RPS em lote é
+   uma frase de 673px, e numa célula que não quebra ela esticava a
+   tabela inteira para 1579px. */
+td .sub{white-space:normal;}
+table{width:100%;border-collapse:collapse;font-size:12.5px;}
+th{text-align:left;font-size:10.5px;color:var(--ink3);padding:5px 8px;border-bottom:1px solid var(--line);
+  border-top:1px solid var(--line);font-weight:600;white-space:nowrap;background:#f7f8f9;}
+td{padding:4px 8px;border-bottom:1px solid var(--line2);line-height:1.35;white-space:nowrap;}
+tbody tr:nth-child(even) td{background:var(--zebra);}
+/* LINHA DE ALERTA, e não "linha ímpar de alerta". O fundo vermelho
+   vinha num `style` do próprio `<tr>` — e a zebra, que pinta o
+   `<td>`, cobria o aviso em metade das linhas. Resultado: a esteira
+   marcava em vermelho o que está parado há mais de 15 dias e
+   mostrava a marca só nas linhas ímpares. Pintando o `td`, a regra
+   disputa com a zebra em pé de igualdade e vence por vir depois. */
+tbody tr.atrasada td{background:#fff4f2;}
+tbody tr:hover td{background:#eef1f3;}
+tr.sel td{background:var(--brand-soft) !important;}
+tr.cancelada td{color:var(--ink3);}
+td.desc{max-width:420px;overflow:hidden;text-overflow:ellipsis;font-weight:500;}
+/* Na esteira a coluna de projeto cede espaco para a de cliente. */
+#fa-aba-esteira td.desc{max-width:260px;}
+.num{font-variant-numeric:tabular-nums;text-align:right;}
+.mono{font-variant-numeric:tabular-nums;}
+.sub{font-size:11px;color:var(--ink3);font-weight:400;}
+.acoes{display:flex;gap:3px;justify-content:flex-end;}
+/* ── CÉLULA DE AÇÕES É CÉLULA, NÃO CAIXA FLEX ────────────────────
+   `.acoes` nasceu para uma DIV dentro da célula, e é isso que o
+   contas a pagar faz: `<td class="col-acoes"><div class="acoes">`.
+   Mas quarenta e nove tabelas, em dezesseis módulos, puseram a
+   classe no PRÓPRIO `<td>` — e `display:flex` num `td` tira a
+   célula do layout da tabela: ela deixa de ser table-cell, perde o
+   alinhamento com a linha e passa a ser desenhada deslocada, meia
+   linha abaixo, como um retângulo branco solto que não acompanha
+   nem a altura nem a cor da linha a que pertence.
+
+   É o "quadro branco cortado" da esteira: não é um campo faltando
+   informação — é a célula dos botões, fora do lugar. A correção é
+   uma só, aqui: `td` com `.acoes` volta a ser célula de tabela, e
+   os botões voltam a ser elementos de linha.
+
+   A regra geral continua valendo para quem usa `.acoes` numa div,
+   que é o uso para o qual ela foi escrita. */
+td.acoes{display:table-cell;text-align:right;white-space:nowrap;vertical-align:middle;}
+td.acoes > button, td.acoes > a, td.acoes > span, td.acoes > label{
+  display:inline-block;vertical-align:middle;margin-left:3px;}
+td.acoes > :first-child{margin-left:0;}
+.vazio{text-align:center;color:var(--ink3);padding:24px;white-space:normal;}
+.vazio strong{display:block;color:var(--ink2);margin-bottom:2px;}
+
+.badge{font-size:10.5px;padding:0 5px;border-radius:2px;font-weight:600;display:inline-block;border:1px solid transparent;}
+.b-aberto{background:#fff;color:var(--ink2);border-color:var(--line);}
+.b-parcial{background:var(--amber-bg);color:var(--amber);border-color:#e3d7b8;}
+.b-enviado{background:var(--blue-bg);color:var(--blue);border-color:#c6d3e0;}
+.b-aguardando{background:var(--blue-bg);color:var(--blue);border-color:#c6d3e0;}
+.b-pago{background:var(--green-bg);color:var(--green);border-color:#c3d5ca;}
+.b-cancelado{background:var(--line2);color:var(--ink3);border-color:var(--line);}
+/* Situação do repasse de produtividade em três níveis, em tons leves:
+   lançado (vermelho claro), pago em parte (amarelo), pago (verde). */
+.sit-lancado{font-size:10.5px;padding:0 5px;border-radius:2px;font-weight:600;display:inline-block;background:#fdecec;color:#a33a3a;border:1px solid #f3c9c9;}
+.sit-parcial{font-size:10.5px;padding:0 5px;border-radius:2px;font-weight:600;display:inline-block;background:#fdf6dd;color:#8a6d1f;border:1px solid #efe0a8;}
+.sit-pago{font-size:10.5px;padding:0 5px;border-radius:2px;font-weight:600;display:inline-block;background:#e9f5ec;color:#2f6b45;border:1px solid #c3d5ca;}
+.sit-cancelado{font-size:10.5px;padding:0 5px;border-radius:2px;font-weight:600;display:inline-block;background:var(--line2);color:var(--ink3);border:1px solid var(--line);}
+.b-pendente{background:var(--amber-bg);color:var(--amber);border-color:#e3d7b8;}
+.b-aprovado{background:var(--green-bg);color:var(--green);border-color:#c3d5ca;}
+.b-reprovado{background:var(--red-bg);color:var(--red);border-color:#dcc3bf;}
+.atraso{color:var(--red);font-size:10.5px;font-weight:600;}
+
+/* ── modal ──────────────────────────────────────────────── */
+.modal-fundo{position:fixed;inset:0;background:rgba(21,26,31,.5);display:flex;align-items:center;
+  justify-content:center;padding:16px;z-index:50;}
+.modal{background:var(--surface);border-radius:var(--radius);width:100%;max-width:520px;
+  max-height:90vh;overflow-y:auto;overflow-x:hidden;}
+/* Nada dentro do modal pode ser mais largo que ele. */
+.modal *{max-width:100%;}
+.modal input,.modal select,.modal textarea{max-width:100%;}
+.modal .topo{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;
+  border-bottom:1px solid var(--line);background:#f7f8f9;}
+.modal .topo h3{font-size:13px;font-weight:650;}
+.modal .corpo{padding:14px;}
+.modal .corpo table td{white-space:normal;}
+.modal .rodape{padding:10px 14px;border-top:1px solid var(--line);display:flex;gap:7px;justify-content:flex-end;background:#f7f8f9;}
+.modal .rodape button{padding:7px 14px;font-size:12.5px;}
+.resumo-linha{display:flex;justify-content:space-between;gap:12px;padding:4px 0;font-size:12.5px;}
+.resumo-linha + .resumo-linha{border-top:1px solid var(--line2);}
+.resumo-linha .v{font-variant-numeric:tabular-nums;font-weight:600;text-align:right;}
+.destaque{background:#f7f8f9;border:1px solid var(--line);border-radius:3px;padding:8px 10px;margin-top:10px;}
+.historico{margin:0;padding-left:16px;font-size:11.5px;color:var(--ink2);}
+.historico li{margin-bottom:2px;}
+
+/* ── tela de aprovação (diretoria / sócio) ──────────────── */
+.ap-acoes{display:flex;gap:7px;align-items:center;margin:12px 0;}
+.ap-acoes .btn-linha:disabled{background:#9aa5ad;}
+.ap-grupo{border:1px solid var(--line);border-radius:3px;margin-bottom:10px;overflow:hidden;}
+.ap-grupo-cab{display:flex;justify-content:space-between;padding:6px 10px;background:#f2f4f5;
+  border-bottom:1px solid var(--line);font-size:12px;font-weight:650;}
+/* A fila de aprovação tinha o TÍTULO em duas colunas largas
+   (credor 1.1fr + descrição 2fr) e empurrava vencimento e valor
+   para fora da vista. Quem aprova decide por vencimento, valor,
+   meio de pagamento e situação — e era justamente isso que não
+   cabia.
+
+   Agora credor e descrição dividem UMA coluna flexível, um em
+   cima do outro, truncados; o resto tem largura fixa e sempre
+   aparece. */
+.ap-lin{display:grid;
+  grid-template-columns:22px minmax(0,1fr) 82px 104px 116px 92px auto;
+  gap:8px;align-items:center;padding:6px 10px;font-size:12.5px;cursor:pointer;}
+.ap-lin + .ap-lin{border-top:1px solid var(--line2);}
+.ap-lin:hover{background:var(--zebra);}
+.ap-lin.sel{background:var(--brand-soft);}
+.ap-lin input{width:auto;}
+.ap-lin > *{min-width:0;}
+.ap-lin .titulo{overflow:hidden;}
+.ap-lin .quem{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;}
+.ap-lin .oque{color:var(--ink3);font-size:11px;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;display:block;}
+.ap-lin .venc,.ap-lin .quanto{color:var(--ink);}
+.ap-lin .meio{color:var(--ink2);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;}
+/* Em tela estreita some o que dá para deduzir: a descrição e o
+   meio de pagamento. Vencimento, valor e situação ficam. */
+@media(max-width:900px){.ap-lin{grid-template-columns:22px minmax(0,1fr) 78px 100px 88px auto;}
+  .ap-lin .meio{display:none;}}
+@media(max-width:700px){.ap-lin{grid-template-columns:22px minmax(0,1fr) 100px auto;}
+  .ap-lin .venc,.ap-lin .oque{display:none;}}
+
+/* ── importação de produtividade ────────────────────────── */
+.pr-cab{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 12px;margin-top:6px;}
+/* ── as etapas lado a lado, na esteira ───────────────────────────
+   Eram um menu suspenso: três cliques para trocar de etapa, e as
+   opções escondidas até abrir. São seis, cabem numa linha, e a
+   contagem que antes só decorava virou o próprio botão. */
+.es-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12px;}
+.es-chips .chip{display:inline-flex;align-items:center;gap:6px;background:#fff;
+  border:1px solid var(--line);border-radius:3px;color:var(--ink2);
+  padding:5px 10px;font-size:12px;font-weight:500;cursor:pointer;}
+.es-chips .chip:hover{background:var(--wash);}
+.es-chips .chip b{font-variant-numeric:tabular-nums;color:var(--ink);}
+.es-chips .chip b.erro{color:var(--red);}
+/* A etapa escolhida é a única escura: duas marcas de seleção na
+   mesma linha fariam a pessoa procurar qual vale. */
+.es-chips .chip.sel{background:var(--brand);border-color:var(--brand);color:#fff;}
+.es-chips .chip.sel b, .es-chips .chip.sel b.erro{color:#fff;}
+.es-chips .es-sep{flex:1 1 auto;min-width:8px;}
+/* As duas pendências não são etapas: atravessam o filtro de
+   competência, e por isso não se parecem com as outras. */
+.es-chips .chip-falta{color:var(--red);border-color:#dcc3bf;background:var(--red-bg);font-weight:600;}
+.es-chips .chip-falta b{color:var(--red);}
+.es-chips .chip-falta:hover{background:#f0ddda;}
+.es-chips .chip-falta.sel{background:var(--red);border-color:var(--red);color:#fff;}
+.es-chips .chip-falta.sel b{color:#fff;}
+.es-chips .chip-atraso{color:var(--amber);border-color:#e3d7b8;background:var(--amber-bg);font-weight:600;}
+.es-chips .chip-atraso b{color:var(--amber);}
+.es-chips .chip-atraso.sel{background:var(--amber);border-color:var(--amber);color:#fff;}
+.es-chips .chip-atraso.sel b{color:#fff;}
+
+.pr-confere{display:flex;flex-wrap:wrap;gap:18px;margin-top:14px;padding:9px 12px;
+  background:#f7f8f9;border:1px solid var(--line);border-radius:3px;font-size:12px;color:var(--ink2);}
+.pr-confere b{color:var(--ink);font-variant-numeric:tabular-nums;margin-left:5px;}
+.pr-confere b.erro{color:var(--red);}
+.pr-confere b.ok-conf{color:var(--green, #1a7f37);font-weight:600;}
+
+.itens-sub{font-size:10.5px;color:var(--ink3);margin-top:2px;line-height:1.35;}
+.ajuda.erro{color:var(--red);}
+
+/* ── relatórios ─────────────────────────────────────────── */
+.rel-nav{display:flex;gap:4px;flex-wrap:wrap;}
+.rel-nav button{background:#fff;border:1px solid var(--line);color:var(--ink2);padding:5px 10px;font-size:12px;font-weight:500;}
+.rel-nav button[aria-pressed="true"]{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600;}
+/* Submódulos do faturamento: um nível ACIMA das abas — mais forte que
+   elas, para ninguém confundir "estou em Locações" com "estou numa aba". */
+.fa-sub{display:flex;gap:0;margin:0 0 10px;border-bottom:2px solid var(--line);}
+.fa-sub button{background:none;border:none;border-bottom:3px solid transparent;margin-bottom:-2px;
+  padding:8px 16px;font-size:14px;font-weight:600;color:var(--ink2);border-radius:0;}
+.fa-sub button[aria-selected="true"]{color:var(--brand);border-bottom-color:var(--brand);}
+.fa-semclass{display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:8px 12px;
+  border-left:3px solid var(--amber, #c98a00);background:#fff8e6;font-size:13px;}
+.fa-semclass button{margin-left:auto;}
+.rel-acoes{display:flex;gap:6px;margin-left:auto;}
+/* ── COLUNAS DE NÚMERO COM A MESMA LARGURA ────────────────────
+   A largura de uma coluna automática é a do seu conteúdo: no DRE do
+   ano todo, o mês com "1.234.567,89" fica largo e o mês vazio fica
+   estreito, e doze meses saem com doze larguras. Além de feio, o
+   olho perde a referência ao comparar mês a mês — que é a única
+   coisa que se faz nessa tabela.
+
+   A primeira coluna fica livre (os nomes de conta têm tamanhos
+   muito diferentes); as de número passam a ter largura própria e
+   igual entre si.
+
+   A largura comum sai de `--col-num`, que o `util.ajustarColunas`
+   calcula pelo espaço que a caixa tem: com doze meses mais o total,
+   treze colunas de 96px não cabem em tela nenhuma, e a tabela saía
+   pela direita. Elas continuam iguais entre si — só menores. O valor
+   aqui é só o de partida, para a tabela já nascer certa antes da
+   primeira medição. */
+table.rel th.num, table.rel td.num{
+  width:var(--col-num,96px);min-width:var(--col-num,96px);max-width:var(--col-num,96px);}
+table.rel th:first-child, table.rel td:first-child{width:auto;}
+table.tab-resultado th.num, table.tab-resultado td.num{
+  width:var(--col-num,120px);min-width:var(--col-num,120px);max-width:var(--col-num,120px);}
+table.tab-resultado th:first-child, table.tab-resultado td:first-child{width:auto;min-width:200px;}
+/* Muitas colunas: fonte e respiro menores devolvem uns 20px por
+   coluna. "1.234.567,89" continua inteiro — é o número que define o
+   piso. A descrição também cede, porque ela é a única que pode. */
+/* `table-layout:fixed` é o que faz o navegador OBEDECER às larguras.
+   No layout automático a largura de uma célula é uma sugestão: a
+   coluna de descrição ignorava o `max-width` e ficava com 200px onde
+   lhe foram dados 150, e a tabela saía 10px para fora por mais que as
+   colunas de número encolhessem. Vale só no modo apertado — nas
+   tabelas que já cabem, o automático acerta melhor. */
+table.rel.apertada, table.tab-resultado.apertada{font-size:11.5px;table-layout:fixed;}
+table.rel.apertada th, table.rel.apertada td,
+table.tab-resultado.apertada th, table.tab-resultado.apertada td{padding-left:4px;padding-right:4px;}
+/* O último degrau, para o ano inteiro em tela pequena. */
+table.rel.apertada.muito, table.tab-resultado.apertada.muito{font-size:10.5px;}
+table.rel.apertada.muito th, table.rel.apertada.muito td,
+table.tab-resultado.apertada.muito th, table.tab-resultado.apertada.muito td{
+  padding-left:3px;padding-right:3px;}
+/* A descrição passa a QUEBRAR em duas linhas em vez de empurrar a
+   tabela para fora: `white-space:nowrap` (o padrão das células aqui)
+   faz a largura mínima da coluna ser o texto inteiro, e era ela que
+   comia o espaço devolvido pelas colunas de número. Quebrar é melhor
+   que cortar com reticências — nome de conta cortado não se lê. */
+table.rel.apertada th:first-child, table.rel.apertada td:first-child,
+table.tab-resultado.apertada th:first-child, table.tab-resultado.apertada td:first-child{
+  min-width:var(--col-desc,150px) !important;max-width:var(--col-desc,150px);
+  white-space:normal;overflow-wrap:anywhere;}
+/* A linha do cliente é o total do grupo: ela se lê antes das
+   filhas, e sem peso visual as duas se confundem. */
+table.tab-resultado tr.res-cliente td{background:#f2f4f5;font-weight:650;
+  border-top:1px solid var(--line);}
+table.rel td{border-bottom:1px solid var(--line2);}
+table.rel td.g{font-weight:650;background:#f2f4f5;}
+table.rel tr.total td{font-weight:700;border-top:1px solid var(--ink3);background:#f2f4f5;}
+
+@media print{
+  header,nav.abas,.barra-modulo,.filtros,.rel-nav,.rel-acoes,.aviso,.acoes,.barra-lote{display:none !important;}
+  body{background:#fff;font-size:11px;}
+  .card{border:none;padding:0;}
+}
+
+
+/* ── Cadastros: menu agrupado, tudo visível ─────────────── */
+/* `minmax(0, 1fr)`, e não `1fr`.
+
+   Esta é a causa de metade das telas que passavam da janela. Um
+   item de grade tem `min-width: auto` por padrão: ele cresce até
+   caber o conteúdo, ignorando a largura da coluna. Com uma tabela
+   de 1.481px dentro, a coluna de 1fr virava 1.481px, empurrava a
+   grade e o corpo da página — que tem `overflow-x: hidden` e, em
+   vez de rolar, CORTAVA as últimas colunas na borda.
+
+   `minmax(0, …)` devolve o mínimo a zero: a coluna obedece a
+   largura disponível, e quem rola passa a ser a tabela dentro da
+   sua própria caixa. */
+.cad-layout { display: grid; grid-template-columns: 214px minmax(0, 1fr); gap: 18px; align-items: start; }
+.cad-layout > * { min-width: 0; }
+.cad-menu { position: sticky; top: 8px; }
+.cad-menu .grupo { font-size: 10.5px; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--muted); margin: 14px 0 5px 2px; }
+.cad-menu .grupo:first-child { margin-top: 0; }
+.cad-menu button { display: flex; align-items: baseline; gap: 6px; width: 100%;
+  text-align: left; background: none; border: 0; border-radius: 7px;
+  padding: 7px 9px; font: inherit; font-size: 12.5px; color: var(--ink);
+  cursor: pointer; line-height: 1.25; }
+.cad-menu button:hover { background: var(--wash); }
+.cad-menu button[aria-pressed="true"] { background: var(--ink); color: #fff; font-weight: 600; }
+.cad-menu button .qtd { margin-left: auto; font-size: 11px; color: var(--muted);
+  font-variant-numeric: tabular-nums; }
+.cad-menu button[aria-pressed="true"] .qtd { color: rgba(255,255,255,.72); }
+@media (max-width: 760px) {
+  .cad-layout { grid-template-columns: 1fr; gap: 10px; }
+  .cad-menu { position: static; display: flex; flex-wrap: wrap; gap: 4px; }
+  .cad-menu .grupo { width: 100%; margin: 8px 0 2px; }
+  .cad-menu button { width: auto; border: 1px solid var(--line); }
+}
+
+/* ── Financeiro: duas áreas, para não misturar pagar com receber ── */
+/* As áreas ocupam a linha inteira e as sub-abas vêm ABAIXO delas, não
+   ao lado: lado a lado, as sub-abas ficavam espremidas com barra de
+   rolagem própria. Todos os botões têm a mesma largura e nenhum quebra
+   o texto em duas linhas. */
+.areas { display: flex; gap: 6px; padding: 4px 0 8px; width: 100%; flex-wrap: wrap; }
+.areas button { background: none; border: 1px solid var(--line); border-radius: 999px;
+  padding: 6px 14px; font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer;
+  white-space: nowrap; min-width: 128px; text-align: center; }
+.areas button:hover { background: var(--wash); }
+.areas button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink);
+  color: #fff; font-weight: 600; }
+/* o lembrete fica encostado à direita, fora das abas do dia a dia */
+.abas .aba-lembrete { margin-left: auto; opacity: .72; }
+.abas .aba-lembrete:hover { opacity: 1; }
+
+/* título previsto: presente na lista, visualmente mais leve */
+.b-previsto { background: #eef2ff; color: #3730a3; }
+.b-substituido { background: #f3f4f6; color: #6b7280; text-decoration: line-through; }
+
+/* Campo com erro de validação: a marca fica até a pessoa corrigir,
+   ao contrário do toast, que some sozinho em cinco segundos. */
+.campo-erro,
+.campo-erro:focus{border-color:var(--red);background:var(--red-bg);outline-color:var(--red);}
+
+/* Painel de pendências da página inicial (abaixo dos módulos) */
+#home-pendencias{margin-top:14px;}
+.pend-grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;}
+.pend{text-align:left;background:var(--bg2);border:1px solid var(--line);border-left-width:3px;
+      border-radius:3px;padding:9px 11px;cursor:pointer;font:inherit;}
+.pend:hover{background:#fff;}
+.pend-n{font-size:20px;font-weight:700;line-height:1.1;}
+.pend-t{font-size:12px;font-weight:600;margin-top:2px;}
+.pend-x{font-size:11px;color:var(--ink3);margin-top:2px;line-height:1.35;}
+
+/* Telas largas em notebook de 1366 px: perfis, projetos e rescisão
+   estouravam a largura e a pessoa perdia colunas à direita. */
+@media (max-width: 1440px) {
+  .tabela-rolagem { overflow-x: auto; }
+  #tab-perfis table, #cad-saida table, #dp-rc-resultado table { min-width: 0; }
+  .row3 { grid-template-columns: 1fr 1fr; }
+  .filtros { flex-wrap: wrap; }
+}
+@media (max-width: 1200px) {
+  .row3, .row2 { grid-template-columns: 1fr; }
+}
+
+/* Timbrado dos relatórios: empresa, nome do relatório e período */
+.rel-timbre{border-bottom:2px solid var(--ink);padding-bottom:8px;margin-bottom:12px;}
+.rel-timbre .rel-emp{font-size:12px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;}
+.rel-timbre h2{border:0;padding:0;}
+@media print{ .filtros, .rel-acoes, #rel-tipo { display:none !important; } .rel-timbre{break-inside:avoid;} }
+
+/* Esteira do faturamento: etapa cumprida x pendente */
+.et{text-align:center;color:var(--ink3);font-size:13px;}
+.et-ok{color:#1b7f3b;font-weight:700;}
+.et .sub{font-weight:400;color:var(--ink3);}
+
+/* Situação neutra: nem pendência nem conquista (ex.: especialidade sem
+   produtividade no mês dentro de um grupo de faturamento) */
+.badge.sit-neutro{background:var(--bg2);color:var(--ink3);border:1px solid var(--line);}
+
+/* Conciliação: cada lado da comparação numa célula só, pra leitura não
+   pular entre colunas distantes */
+.cn-lado{vertical-align:top;min-width:200px;}
+.cn-lado .num{font-variant-numeric:tabular-nums;}
+.cn-lado .desc{font-size:12px;margin-top:1px;}
+
+/* Resumo compacto do financeiro, no lugar dos cartões grandes */
+.resumo-fin{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline;
+  padding:8px 12px;margin:0 0 10px;background:var(--bg2);border:1px solid var(--line);
+  border-radius:8px;font-size:13px;}
+.resumo-fin b{font-size:15px;font-variant-numeric:tabular-nums;}
+.resumo-fin .erro{color:var(--red);}
+
+/* Caixa do saldo bancário: rótulo, valor, data. Nada além disso — a
+   projeção do dia mora no relatório de fluxo de caixa diário. */
+.saldo-dia{display:inline-block;padding:12px 18px;margin:0 0 12px;
+  background:var(--surface);border:1px solid var(--line);border-radius:10px;min-width:230px;}
+.saldo-dia .rot{font-size:12.5px;color:var(--ink3);}
+.saldo-dia .valor{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;
+  line-height:1.25;margin:2px 0 1px;}
+.saldo-dia .det{font-size:12px;color:var(--ink3);}
+
+/* Contas a pagar: as caixas do topo lado a lado, quebrando para
+   baixo quando a tela estreita. Nunca rolagem lateral. */
+.cp-caixas{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch;}
+.cp-caixas #cp-totais{display:contents;}
+.cp-caixas .saldo-dia{margin:0 0 12px;min-width:196px;flex:0 1 auto;}
+/* Vencido chama atenção; previsto se afasta, porque não é dívida. */
+.cp-caixas .cx-vencido .valor{color:var(--red);}
+.cp-caixas .cx-previsto{border-style:dashed;}
+.cp-caixas .cx-previsto .valor{color:var(--ink3);}
+
+/* A previsão de folha não é título: a linha fica mais leve e com a
+   marca listrada, para ninguém confundir com conta a pagar de
+   verdade ao bater o olho. */
+tr.linha-previsao{background:repeating-linear-gradient(135deg,
+  var(--surface), var(--surface) 7px, var(--wash) 7px, var(--wash) 14px);}
+tr.linha-previsao td{color:var(--ink2);}
+
+/* Contas a pagar: a situação não pode empurrar as ações para fora da
+   tela. Coluna estreita, e a coluna de ações ancorada à direita. */
+td.col-situacao, th.col-situacao{max-width:150px;}
+td.col-situacao .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+td.col-acoes, th.col-acoes{position:sticky;right:0;background:var(--surface);
+  box-shadow:-6px 0 6px -6px rgba(0,0,0,.18);white-space:nowrap;}
+tr:hover td.col-acoes{background:var(--wash);}
+td.col-acoes .acoes{display:flex;gap:4px;justify-content:flex-end;align-items:center;}
+@media print{ td.col-acoes, th.col-acoes{display:none;} }
+
+/* Fechamento de produtividade agrupado no contas a pagar */
+tr.linha-grupo{background:#f4f7f9;}
+tr.linha-grupo td{border-top:2px solid var(--line);}
+tr.linha-filha td:nth-child(2){padding-left:26px;}
+tr.linha-filha{background:#fcfdfe;}
+.btn-abrir{background:none;border:0;cursor:pointer;font-size:13px;color:var(--ink3);padding:0 4px;}
+
+/* Fechamento agrupado na fila de aprovação */
+.ap-lin-grupo{background:#f4f7f9;font-size:13px;}
+.ap-lin-filha{background:#fcfdfe;}
+.ap-lin-filha .quem{padding-left:22px;}
+
+/* Inventário de ativos: a coluna de valor e a de ações não podem sumir
+   quando a tabela rola de lado */
+table.tab-ativos td:nth-last-child(2), table.tab-ativos th:nth-last-child(2){white-space:nowrap;}
+/* LARGURA COM TETO, e texto cortado com reticências em vez de
+   empurrar a tabela. A coluna de botões é `sticky` — ela flutua
+   por cima do que rola embaixo —, então toda largura que sobra
+   numa coluna de texto vira conteúdo escondido debaixo dos botões.
+   Era isso que cobria "Onde está". */
+table.tab-ativos td.desc{max-width:190px;}
+table.tab-ativos td, table.tab-ativos th{max-width:190px;}
+table.tab-ativos td.desc, table.tab-ativos td.sub{overflow:hidden;text-overflow:ellipsis;}
+table.tab-ativos td.sub{max-width:130px;}
+/* Os botões em DUAS LINHAS dentro da célula. Em linha única eles
+   somavam 384px de largura grudada; empilhados em duas, 230px — e
+   a tabela inteira passa a caber sem rolar, que é o que faz a
+   coluna grudada parar de cobrir alguma coisa. Nenhum botão foi
+   tirado: o que mudou foi a forma, não o que dá para fazer. */
+/* `display:flex` — que a regra geral `.acoes` aplica — era o que
+   mantinha os botões numa linha só. Caixa flex não quebra linha sem
+   `flex-wrap`, então eles continuavam somando 420px e transbordando
+   da célula; e como a coluna é `sticky`, o que transborda é PINTADO
+   POR CIMA de "Onde está". O `max-width` não segurava nada: largura
+   de célula em tabela automática é sugestão, e flex item que não
+   cabe vaza.
+   Aqui a célula volta a ser célula de tabela de verdade, e os botões
+   voltam a ser elementos de linha, que quebram sozinhos. */
+table.tab-ativos td.acoes{display:table-cell;white-space:normal;text-align:right;
+  max-width:230px;width:230px;}
+table.tab-ativos td.acoes button{display:inline-block;margin:1px 0 1px 3px;float:none;}
+
+/* Coluna de marcação: estreita e fixa. Ela entra antes da Tag e não
+   pode roubar largura de "Onde está", que é a coluna que já vivia
+   apertada nesta tabela. */
+table.tab-ativos th.col-marca,table.tab-ativos td.col-marca{width:28px;min-width:28px;
+  padding-left:4px;padding-right:0;text-align:center;}
+table.tab-ativos tr.sel>td{background:#eef4ff;}
+/* A barra da seleção repete o visual da linha de conferência, com
+   os botões à direita — mesma gramática das outras telas. */
+.sel-barra{align-items:center;gap:8px;flex-wrap:wrap;}
+.sel-barra button{margin-left:auto;}
+.sel-barra button + button{margin-left:0;}
+/* Em tela estreita, as duas colunas de MENOR uso saem — e o dado
+   continua na Ficha do equipamento. Esconder coluna é pior que
+   mostrar tudo; é melhor que correr a tela para o lado, porque o
+   que está fora da vista não é conferido e nem se sabe que existe.
+   Os cortes são largos de propósito: num monitor comum nada some. */
+@media (max-width: 1200px) { table.tab-ativos .col-locacao { display: none; } }
+@media (max-width: 1080px) { table.tab-ativos .col-contratante { display: none; } }
+/* Abaixo disto a tabela ainda não cabia: a Categoria e o Valor de
+   aquisição são os próximos a sair, nessa ordem, porque é por tag,
+   equipamento, situação e lugar que se procura um equipamento. */
+@media (max-width: 1040px) {
+  table.tab-ativos td.desc { max-width: 150px; }
+  table.tab-ativos td.acoes { max-width: 120px; }
+}
+table.tab-ativos td:last-child, table.tab-ativos th:last-child{position:sticky;right:0;
+  background:var(--surface);box-shadow:-6px 0 6px -6px rgba(0,0,0,.18);}
+
+/* ── janela larga: documento que se OLHA ───────────────────
+   O modal comum tem 520px porque é feito para formulário. Uma
+   certidão nessa largura obriga a apertar os olhos ou a baixar o
+   arquivo — que é justamente o que a janela existe para evitar.
+
+   Aqui o modal vira coluna flexível de altura fixa: o visor ocupa
+   o que sobra entre o topo e o rodapé, e NÃO empurra a página. O
+   `.modal.modal-largo` tem dois nomes de propósito, para ganhar
+   das regras de `.modal` sem depender da ordem do arquivo. */
+.modal.modal-largo{max-width:min(1100px,96vw);height:90vh;max-height:90vh;
+  display:flex;flex-direction:column;overflow:hidden;}
+.modal.modal-largo .corpo{flex:1;min-height:0;padding:0;display:flex;}
+.visor{flex:1;min-height:0;display:flex;flex-direction:column;background:#f1f2f4;}
+.visor .visor-barra{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:7px 12px;border-bottom:1px solid var(--line);background:#f7f8f9;font-size:12px;}
+.visor .visor-barra .nome{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.visor iframe{flex:1;min-height:0;width:100%;border:0;background:#525659;}
+.visor img{flex:1;min-height:0;width:100%;object-fit:contain;background:#525659;}
+.visor .visor-aviso{flex:1;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:10px;padding:30px;text-align:center;color:var(--ink3);}
+
+/* Crachá do painel que abre o documento. Só ganha a mão quem TEM
+   arquivo: ponteiro em crachá que não abre nada é promessa falsa. */
+.hb-chip-abre{cursor:pointer;}
+.hb-chip-abre:hover{filter:brightness(.94);}
+.hb-chip-abre:focus-visible{outline:2px solid var(--ink);outline-offset:1px;}
+
+/* Etiqueta de patrimônio com QR e painel de indicadores */
+/* A PRÉVIA ESTÁ NO TAMANHO REAL: as medidas são as mesmas da
+   impressão, em milímetros, e não uma aproximação em pixel. Quem
+   olha a janela vê a etiqueta do tamanho que vai sair — e descobre
+   ali, não depois de gastar a folha, que uma descrição longa não
+   cabe. As regras repetem as da impressão de propósito: lá elas
+   vivem embutidas na janela nova, que não enxerga este arquivo. */
+.etiqueta-previa{display:flex;justify-content:center;padding:6px 0 12px;}
+.etiqueta-previa .et{width:85mm;height:55mm;box-sizing:border-box;padding:3.5mm;
+  display:flex;gap:3.5mm;align-items:center;overflow:hidden;background:#fff;color:#000;
+  border:1px solid var(--line);border-radius:4px;}
+.etiqueta-previa .et-qr{width:30mm;height:30mm;flex:0 0 30mm;}
+.etiqueta-previa .et-qr svg{width:100%;height:100%;display:block;}
+.etiqueta-previa .et-dados{min-width:0;flex:1;text-align:left;}
+.etiqueta-previa .et-empresa{font-size:2.4mm;text-transform:uppercase;letter-spacing:.2mm;color:#555;}
+.etiqueta-previa .et-tag{font:700 7mm/1.05 ui-monospace,Consolas,monospace;margin:.3mm 0;}
+.etiqueta-previa .et-desc{font-size:3.1mm;line-height:1.15;display:-webkit-box;
+  -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+.etiqueta-previa .et-sub{font-size:2.4mm;color:#444;line-height:1.2;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;}
+.etiqueta-previa .et-chamado{margin-top:.8mm;color:#666;white-space:normal;line-height:1.1;}
+.etiqueta-previa .et-erro{font-size:2.4mm;color:var(--red);}
+.ind-grade{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 12px;}
+.ind-card{flex:1 1 150px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surface);}
+.ind-card .rot{font-size:12px;color:var(--ink3);}
+.ind-card .valor{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;}
+.ind-card .det{font-size:11px;color:var(--ink3);}
+
+/* Estimativa editável na esteira do faturamento */
+input.est-inline{width:120px;text-align:right;padding:4px 6px;font-variant-numeric:tabular-nums;
+  border:1px dashed var(--line);background:transparent;}
+input.est-inline:focus{border-style:solid;background:var(--surface);}
+
+/* Descrição da NF na autorização: texto longo é comum */
+.modal textarea{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;
+  resize:vertical;min-height:90px;}
+
+/* Bloqueio de pagamento na conferência da produtividade */
+label.bloq-pg{font-weight:400;font-size:12px;display:inline-flex;gap:5px;align-items:center;white-space:nowrap;}
+label.bloq-pg input{width:auto;margin:0;}
+
+/* ── matriz de acesso (Administração › Perfis) ───────────
+   Perfil na linha, UM módulo por coluna. A célula mostra as letras
+   do que o perfil tem (V M $ A) em vez de caixas de marcar: a tabela
+   é para LER de relance, e a edição acontece no clique.
+
+   Todas as colunas de módulo têm a mesma largura, fixada no HTML —
+   `table-layout: fixed` faz o navegador respeitar isso e truncar o
+   título em vez de esticar a coluna do nome maior. Era a queixa da
+   tela antiga: três sub-colunas por módulo, nenhuma alinhada com a
+   de cima. */
+.matriz-acesso { table-layout: fixed; }
+.matriz-acesso th.mat-mod {
+  text-align: center;
+  border-left: 2px solid var(--line);
+  font-size: 11px;
+  padding: 6px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.matriz-acesso td.mat-c {
+  text-align: center;
+  padding: 6px 2px;
+  border-left: 2px solid var(--line);
+  white-space: nowrap;
+}
+/* As letras do nível: quadradinhos de largura igual, para a coluna
+   ficar alinhada mesmo quando um perfil tem quatro níveis e o outro
+   tem um só. */
+.matriz-acesso .niv {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  line-height: 15px;
+  margin: 0 1px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  background: var(--realce);
+  color: var(--suave);
+}
+.matriz-acesso .niv-ver { background: #e8eef3; color: #41576b; }
+.matriz-acesso .niv-mover { background: #e2efe4; color: #2f6b3c; }
+.matriz-acesso .niv-financeiro { background: #fdf0d9; color: #8a5a10; }
+/* Aprovação é a segunda mão, e por isso tem destaque próprio: é o
+   nível que o auditor vai procurar primeiro. */
+.matriz-acesso .niv-aprovar { background: #ede0f6; color: #5c3a86; }
+.matriz-acesso td.mat-edit { cursor: pointer; }
+.matriz-acesso td.mat-edit:hover,
+.matriz-acesso td.mat-edit:focus {
+  background: var(--realce);
+  outline: 2px solid var(--acento);
+  outline-offset: -2px;
+}
+.matriz-acesso tbody tr:hover td { background: var(--realce); }
+.legenda-matriz { margin: 0 0 8px; line-height: 1.6; }
+
+/* Posição de estoque: colunas de largura fixa, números alinhados */
+.tab-estoque td.num, .tab-estoque th.num { white-space: nowrap; }
+
+/* Material que passa do saldo da sala e vem de outro estoque do
+   hospital: marcado na própria linha, já que a lista não é
+   redesenhada enquanto o operador digita. */
+tr.puxa-hospital td { background: var(--amber-bg); }
+
+/* Movimentações: colunas de texto com teto, para a tabela caber na
+   tela sem rolagem lateral. O texto inteiro fica no title. */
+.col-motivo { max-width: 190px; }
+.col-material { max-width: 200px; }
+.col-paciente { max-width: 150px; }
+.col-doc { max-width: 110px; }
+.col-user { max-width: 110px; }
+.col-arm { max-width: 90px; }
+.col-motivo, .col-motivo div, .col-material, .col-paciente, .col-doc, .col-user, .col-arm {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ── tela de login ──────────────────────────────────────
+   Ocupa a tela inteira por cima de tudo: enquanto não há sessão,
+   não há sistema. */
+#tela-login {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: var(--fundo, #f4f6f7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+#tela-login .login-caixa {
+  background: #fff;
+  border: 1px solid var(--line, #dfe4e7);
+  border-radius: 10px;
+  padding: 28px 26px;
+  width: 100%;
+  max-width: 360px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .07);
+}
+#tela-login .login-marca {
+  font-size: 12px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--suave, #6b7a85);
+  margin-bottom: 6px;
+}
+#tela-login h1 { font-size: 19px; margin: 0 0 16px; }
+#tela-login label {
+  display: block;
+  font-size: 12px;
+  color: var(--suave, #6b7a85);
+  margin: 12px 0 4px;
+}
+#tela-login input { width: 100%; }
+#tela-login button { width: 100%; margin-top: 18px; }
+#tela-login .login-erro {
+  background: #fdeaea;
+  border: 1px solid #f0c2c2;
+  color: #8a2b2b;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+#tela-login .login-ajuda {
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--suave, #6b7a85);
+  text-align: center;
+}
+
+/* A TELA DA ESPERA, entre o login aceito e o sistema montado.
+
+   Cobre tudo (`inset:0`) de propósito: o que havia antes era o
+   cabeçalho sozinho sobre o cinza, e cabeçalho sem nada embaixo é
+   lido como sistema quebrado, não como sistema carregando. */
+/* Acima do login (9999) de propósito. No caminho normal o login já
+   saiu quando esta tela entra, mas "normalmente não se encontram"
+   não é garantia: se um dia se encontrarem, quem tem de aparecer é
+   a espera — a outra é uma tela de pedir senha que já foi dada. */
+#tela-carregando {
+  position: fixed; inset: 0; z-index: 10000;
+  background: var(--fundo, #f4f6f7);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+#tela-carregando .carregando-caixa {
+  background: #fff; border: 1px solid var(--line, #dfe4e7); border-radius: 10px;
+  padding: 28px 26px; width: 100%; max-width: 360px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .07);
+}
+#tela-carregando .login-marca {
+  font-size: 12px; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--suave, #6b7a85); margin-bottom: 6px;
+}
+#tela-carregando h1 { font-size: 19px; margin: 0 0 12px; }
+#tela-carregando .carregando-txt { font-size: 13px; color: var(--ink2); margin: 10px 0 10px; }
+#tela-carregando .sub { font-size: 12px; color: var(--ink3); margin: 10px 0 0; }
+#tela-carregando .login-erro {
+  background: #fdeaea; border: 1px solid #f0c2c2; color: #8a2b2b;
+  border-radius: 6px; padding: 8px 10px; font-size: 13px; margin: 0 0 4px;
+}
+#tela-carregando button { width: 100%; margin-top: 12px; }
+/* A fita anda com a contagem real de tabelas lidas. Barra que se
+   move sozinha sem medir nada é decoração, e decoração que finge
+   progresso ensina a não acreditar na próxima. */
+#tela-carregando .carregando-barra {
+  height: 4px; background: var(--line2, #e5e9ec); border-radius: 999px; overflow: hidden;
+}
+#tela-carregando .carregando-barra i {
+  display: block; height: 100%; width: 0; background: var(--brand, #1f3a4d);
+  border-radius: 999px; transition: width .18s linear;
+}
+
+/* Nome da pessoa no topo: é um botão, abre "Meus dados". */
+.btn-usuario {
+  background: none;
+  border: none;
+  font-weight: 700;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 6px;
+  margin: 0 4px;
+  border-radius: 4px;
+  font-size: inherit;
+}
+.btn-usuario:hover { background: rgba(0, 0, 0, .07); text-decoration: underline; }
+.leitura {
+  padding: 7px 9px;
+  background: var(--realce, #f2f5f6);
+  border: 1px solid var(--line, #dfe4e7);
+  border-radius: 6px;
+  font-size: 13px;
+}
+table.compacta th, table.compacta td { padding: 3px 8px; font-size: 12px; }
+
+/* O aviso fica ACIMA do modal (que é 9999). Com camada menor, o
+   erro de um formulário aparecia atrás da própria janela que o
+   gerou: a pessoa clicava em Salvar e nada parecia acontecer. */
+#toast { z-index: 10050 !important; }
+
+/* Faixa de "não foi gravado". Fica no topo até a gravação
+   funcionar: um aviso que some em cinco segundos não serve para
+   dizer que o lançamento não está salvo. */
+/* A versão que ESTA ABA está rodando. Discreta: serve para
+   conferir, não para ler o dia inteiro. */
+.tag-versao { opacity: .62; font-variant-numeric: tabular-nums; }
+
+/* Versão nova publicada enquanto a aba estava aberta. Mesma
+   gramática da faixa de "não salvo", em outra cor: aquilo é perda,
+   isto é desatualização. */
+#faixa-versao {
+  position: sticky; top: 0; z-index: 9001;
+  background: #1f3a4d; color: #fff;
+  padding: 9px 16px; font-size: 13px;
+  display: flex; align-items: center; gap: 12px; justify-content: center;
+}
+#faixa-versao button { flex: 0 0 auto; }
+
+#faixa-nao-salvo {
+  display: none;
+  position: sticky;
+  top: 0;
+  z-index: 9000;
+  background: #8a2b2b;
+  color: #fff;
+  padding: 9px 16px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+#faixa-nao-salvo b { color: #fff; }
+
+/* ── Marca ──────────────────────────────────────────────────────
+   O SVG usa `currentColor` no anel e no texto, então a cor vem do
+   contexto: branco sobre o topo escuro, azul institucional sobre
+   papel. Só o traço da órbita e a esfera têm cor própria — são o
+   acento da identidade. */
+.marca { display:flex; align-items:center; text-decoration:none; color:#fff;
+  flex:0 0 auto; margin-right:4px; }
+.marca-svg { height:30px; width:auto; display:block; }
+.marca:focus-visible { outline:2px solid #fff; outline-offset:3px; border-radius:3px; }
+
+/* Em tela estreita, só o símbolo: a assinatura ficaria ilegível e
+   roubaria a largura de que o nome da empresa precisa. */
+@media (max-width:620px) {
+  .marca-svg { height:26px; }
+  .marca-svg text { display:none; }
+  .marca-svg { width:46px; }
+}
+
+/* A marca no papel: relatórios, PDF e impressão. Fundo branco, então
+   a cor é a institucional. */
+.marca-doc { color:var(--brand); display:flex; align-items:center;
+  gap:10px; margin-bottom:10px; }
+.marca-doc svg { height:34px; width:auto; }
+
+/* ── Topo com a marca ───────────────────────────────────────────
+   O gradiente é sutil de propósito: dá profundidade sem virar
+   enfeite numa barra que fica na frente da pessoa o dia inteiro. */
+header {
+  background: linear-gradient(100deg, var(--brand-ink) 0%, var(--brand) 46%, #27465c 100%);
+  box-shadow: 0 1px 0 rgba(0,0,0,.12);
+  gap: 14px;
+}
+header .tag {
+  background: rgba(255,255,255,.1);
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 3px; padding: 2px 8px; font-size: 11.5px;
+}
+header .sessao { margin-left: auto; }
+
+/* A barra de módulo ganha um fio na cor de acento, ligando a
+   identidade ao corpo da tela sem pintar nada de azul-claro. */
+.barra-modulo { box-shadow: inset 0 2px 0 -1px var(--acento, #00B4FF); }
+
+:root { --acento: #00B4FF; }
+
+/* Foco visível na cor de acento — era azul do navegador, destoando
+   do resto. */
+input:focus, select:focus, textarea:focus {
+  border-color: var(--acento);
+  box-shadow: 0 0 0 2px rgba(0,180,255,.18);
+}
+
+/* No topo entra só o símbolo e o nome: a assinatura, a 30px de
+   altura, vira um borrão cinza que ninguém lê e ainda rouba largura
+   do nome da empresa. Ela aparece onde há espaço — relatórios,
+   PDF, tela de login. */
+header .marca-img { height: 32px; width: auto; display: block; }
+
+header .sessao { white-space: nowrap; }
+header .sessao > span { display: none; }
+
+/* A arte da marca. No topo ela aparece a 32px de altura — com a
+   assinatura inclusa, porque é a arte original e ela foi desenhada
+   para ser lida nesse conjunto. */
+.marca-img { height: 32px; width: auto; display: block; }
+@media (max-width: 620px) { .marca-img { height: 26px; } }
+
+/* ── Esteira do faturamento: cabe na tela ───────────────────────
+   Eram oito colunas com títulos longos, e a pessoa tinha de rolar
+   para o lado para ver o fim da linha — numa tela cujo propósito é
+   justamente bater o olho e ver onde cada projeto parou. */
+/* A coluna de cliente: a esteira nao diz de quem e o projeto sem
+   ela, e a de projeto tinha folga de sobra (420px de maximo para
+   nomes que raramente passam de 30 caracteres). */
+.col-cliente { width: 160px; max-width: 160px; overflow: hidden;
+               text-overflow: ellipsis; white-space: nowrap; }
+.col-comp   { width: 74px; }
+.col-prod   { width: 92px; }
+.col-val    { width: 104px; }
+.col-etapa  { width: 76px; font-size: 11px; }
+.col-parado { width: 62px; }
+.col-acoes  { width: 1%; white-space: nowrap; }
+/* As colunas de etapa guardam data ou visto: texto menor e centrado
+   lê melhor que número alinhado à direita. */
+table td.col-etapa, table th.col-etapa { text-align: center; }
+
+/* ── Caixas de marcar: rótulo ao lado, nunca soltas ─────────────
+   Checkbox sem rótulo visível ao lado é caixa órfã: a pessoa vê o
+   quadradinho e procura a que se refere. O texto que estava numa
+   coluna vizinha ia parar fora da tela quando o grid apertava. */
+.marcar {
+  display: flex; align-items: center; gap: 8px;
+  font-weight: 400; font-size: 13px; line-height: 1.35;
+  padding: 6px 0;
+}
+.marcar input[type="checkbox"] {
+  width: 17px; height: 17px; flex: 0 0 auto; margin: 0;
+}
+.marcar span { min-width: 0; }
+
+/* Nenhuma tela rola para o lado. Onde há tabela larga, a rolagem
+   fica DENTRO do container dela, não no corpo da página. */
+html, body { overflow-x: hidden; }
+.tabela-rolagem { overflow-x: auto; max-width: 100%; }
+
+/* ── Caixas de marcar não são campos de texto ───────────────────
+   A regra geral dá 100% de largura a todo input — o que faz sentido
+   para texto e número, e nenhum para checkbox. O quadradinho
+   esticava pela linha inteira e empurrava o rótulo para fora da
+   tela: era por isso que apareciam "checkboxes perdidos" com o
+   texto longe, ou nem visível.
+
+   Vale em todo o sistema, não só no formulário de admissão. */
+input[type="checkbox"], input[type="radio"] {
+  width: 17px; height: 17px; min-width: 17px;
+  flex: 0 0 auto; margin: 0 2px 0 0; padding: 0;
+  vertical-align: -3px;
+}
+
+/* Rótulo que contém uma caixa de marcar vira linha: quadradinho e
+   texto lado a lado, sempre. */
+label:has(> input[type="checkbox"]),
+label:has(> input[type="radio"]) {
+  display: flex; align-items: flex-start; gap: 7px;
+  font-weight: 400; line-height: 1.4;
+}
+
+/* ── Ambiente de teste: topo laranja ────────────────────────────
+   Dois sistemas idênticos em abas vizinhas é pedido de confusão.
+   A cor é o aviso que funciona sem ninguém ler nada — e no
+   financeiro, lançar no lugar errado só aparece no fechamento,
+   quando já virou retrabalho de dias. */
+.ambiente-teste header {
+  background: linear-gradient(100deg, #8a4a00 0%, #b35c00 46%, #c76a0a 100%);
+}
+.ambiente-teste .barra-modulo {
+  box-shadow: inset 0 2px 0 -1px #ff9800;
+}
+.selo-teste {
+  background: #fff; color: #8a4a00;
+  font-weight: 700; font-size: 11px; letter-spacing: .06em;
+  padding: 3px 9px; border-radius: 3px; text-transform: uppercase;
+}
+
+/* Busca de material: campo com a lista filtrando enquanto se
+   digita, e o botão de cadastrar ao lado — não no fim da lista
+   suspensa, onde seria preciso rolar cem itens para achá-lo. */
+.busca-mat { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.busca-mat input[list] { flex: 1 1 auto; min-width: 0; }
+.busca-mat .btn-sm { flex: 0 0 auto; white-space: nowrap; }
+
+/* Médico com pagamento bloqueado no fechamento: cor própria, não a
+   mesma de "lançado". Quem está bloqueado é justamente o que exige
+   decisão — some no meio dos outros é como o bloqueio é esquecido
+   até o dia do pagamento. */
+.badge.sit-bloqueado {
+  background: #fdecea; color: #962d22; border: 1px solid #f0b4ab; font-weight: 600;
+}
+
+/* ── Campo que faltou preencher ─────────────────────────────────
+   Borda vermelha fina some num formulário cheio. O que a pessoa
+   precisa é achar o campo num relance, sem ler tudo de novo — daí
+   a borda mais grossa e o halo em volta. */
+.campo-erro,
+.campo-erro:focus {
+  border: 2px solid var(--red) !important;
+  background: var(--red-bg);
+  box-shadow: 0 0 0 3px rgba(150, 45, 34, .14);
+  outline: none;
+}
+/* O rótulo acompanha: o olho vai primeiro ao texto, não à caixa. */
+.campo-erro-rotulo { color: var(--red); font-weight: 650; }
+
+/* ── Habilitação ────────────────────────────────────────────────
+   Três regras, e nenhuma delas é componente novo: o módulo usa a
+   tabela, o cartão de indicador, os crachás e a caixa tracejada de
+   importação que o resto do sistema já usa. Isto é só o que não
+   existia.
+
+   `.hb-velho` é o documento que uma renovação substituiu. Ele
+   continua na lista de propósito — provar regularidade numa data
+   passada exige o documento daquela data —, mas não pode competir
+   visualmente com o que vale hoje. */
+.hb-titulo { font-size: 12px; margin: 16px 0 6px; color: var(--ink3);
+  text-transform: uppercase; letter-spacing: .5px; }
+.hb-velho td { color: var(--ink3); background: #fafbfb; }
+.hb-velho td.desc { font-weight: 400; }
+/* O arquivo arrastado por cima da caixa: sem este retorno visual, a
+   pessoa solta o PDF no meio da página e o navegador o abre numa
+   aba, saindo do formulário. */
+.importar.sobre { border-color: var(--brand); border-style: solid; background: #eef3f7; }
+/* `.tabela-rolagem` nasceu para ser a ÚLTIMA coisa do cartão: a
+   margem negativa embaixo encosta a tabela no fim dele. Nas telas
+   de Habilitação vem texto depois, e sem isto a linha de ajuda
+   subia por cima da última linha da tabela. */
+#hb-saida .tabela-rolagem { margin-bottom: 0; }
+
+/* Bloco inteiro em falta — o rateio de centro de custo é vários
+   selects criados na hora, sem id próprio: dá para apontar o
+   bloco, e é o que a pessoa precisa para saber onde olhar. */
+.bloco-erro {
+  border: 2px solid var(--red); background: var(--red-bg);
+  box-shadow: 0 0 0 3px rgba(150, 45, 34, .14);
+  border-radius: 4px; padding: 4px;
+}
+
+/* Chips do checklist de Documentação: quebram a linha em vez de
+   empurrar a tela, e dois cartões viram um quando não cabem. */
+/* Com o cartão "Vencem em 7 dias" fora, sobraram dois quadros numa
+   fileira que os faz crescer até preencher a linha — e um "0" de
+   22px no meio de meia tela de branco parece erro de montagem. Aqui
+   dentro eles param de esticar; nos outros módulos, que têm quatro
+   ou cinco, a régua de sempre continua valendo. */
+#hb-saida .ind-card { flex: 0 1 216px; }
+
+/* A LISTA DO QUE VENCE PRIMEIRO.
+
+   A coluna dos dias tem LARGURA FIXA, e é o motivo de ela existir
+   separada do nome: com largura própria, "faltam 3 dias" e "faltam
+   28 dias" começam na mesma vertical e o olho desce a coluna em vez
+   de caçar o número dentro de cada frase.
+
+   A grade usa `minmax(0, …)` nas colunas de texto e corta com
+   reticências. Nome de empresa é comprido — "HJM DOM PEDRO GESTÃO E
+   SERVIÇOS EM SAÚDE LTDA" — e sem o piso zero a linha empurraria a
+   tela para o lado. */
+.hb-proximos { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
+  background: var(--surface); margin: 0 0 12px; }
+.hb-prox-rot { font-size: 10px; font-weight: 700; color: var(--ink3);
+  text-transform: uppercase; letter-spacing: .6px; margin-bottom: 8px; }
+.hb-prox-lista { display: grid; gap: 2px; }
+.hb-prox-linha { display: grid; align-items: baseline; gap: 10px; padding: 5px 6px;
+  border-radius: 6px; font-size: 12px;
+  grid-template-columns: 104px minmax(0, 1.4fr) minmax(0, 1fr) 84px; }
+.hb-prox-linha:nth-child(odd) { background: var(--brand-soft); }
+.hb-prox-linha > span { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.hb-prox-dias { font-variant-numeric: tabular-nums; font-weight: 650; color: var(--ink2); }
+.hb-prox-dias.curto { color: var(--red); }
+.hb-prox-doc { font-weight: 550; }
+.hb-prox-emp { color: var(--ink3); }
+.hb-prox-data { font-variant-numeric: tabular-nums; color: var(--ink3); text-align: right; }
+/* Abaixo de uns 560px as quatro colunas não cabem sem apertar o
+   nome do documento até virar reticência. Viram duas linhas: prazo
+   e documento em cima, empresa e data embaixo. */
+@media (max-width: 560px) {
+  .hb-prox-linha { grid-template-columns: 104px minmax(0, 1fr); row-gap: 2px; }
+  .hb-prox-emp { grid-column: 2; }
+  .hb-prox-data { grid-column: 1; grid-row: 2; text-align: left; }
+}
+.hb-cartoes { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 10px; margin-bottom: 4px; }
+.hb-cartao { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
+  background: var(--surface); min-width: 0; }
+.hb-cartao-nome { font-weight: 650; font-size: 13px; margin-bottom: 8px; }
+/* OS CRACHÁS EM GRADE, não em fluxo.
+
+   Em fluxo, cada retângulo fica do tamanho do seu texto: "CNPJ" ao
+   lado de "Documentos dos sócios (RG, CPF, residência)" produz uma
+   colcha de pedaços desiguais, e ler a cor exige percorrer cada um.
+   Em colunas de largura igual as cores se alinham verticalmente, e
+   o bloco se lê de uma vez — que é a pergunta real: "este grupo
+   está todo verde?".
+ 
+   `minmax(0, 1fr)` e não `minmax(170px, 1fr)` na segunda metade:
+   com piso maior que a coluna disponível a grade estoura o cartão e
+   a tela corre para o lado, que é o que este módulo não faz. */
+.hb-chips { display: grid; gap: 5px; margin-bottom: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr)); }
+.hb-chip { padding: 3px 8px; font-size: 11px; line-height: 1.45; white-space: normal;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  min-height: 30px; min-width: 0; overflow-wrap: anywhere; }
+/* O título da categoria dentro do cartão da empresa: é o que
+   transforma trinta crachás em quatro blocos conferíveis. */
+.hb-grupo-rot { font-size: 10px; font-weight: 700; color: var(--ink3);
+  text-transform: uppercase; letter-spacing: .6px;
+  margin: 2px 0 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+.hb-cartao .hb-grupo-rot:first-of-type { border-top: 0; padding-top: 0; }
+/* A linha de título de bloco no cofre: marca a categoria inteira. */
+.hb-bloco td { background: var(--brand-soft); font-size: 12px; padding: 5px 8px; }
+.hb-bloco .hb-marca b { font-size: 12px; }
+.hb-marca { font-weight: 400; font-size: 12px; display: inline-flex; gap: 5px;
+  align-items: center; white-space: nowrap; }
+.hb-marca input { width: auto; }
+
+/* ── Contas a pagar e a receber: treze colunas em 1280px ──
+   Com a coluna Situação (v133) a tabela passou a querer 1619px numa
+   caixa de 1214, e esta tela nao rola de lado. O espaco estava em
+   Fornecedor (420px) e Descricao (346px), que esticavam ate o teto
+   de `td.desc` por causa de um nome comprido.
+
+   Eles QUEBRAM LINHA em vez de cortar com reticencias: este
+   relatorio e impresso, e no papel nao existe passar o mouse para
+   ver o resto. Linha mais alta e melhor que dado escondido. */
+table.tab-apr td.desc{
+  max-width:170px; white-space:normal; word-break:break-word;
+  overflow:visible; text-overflow:clip;
+}
+
+/* ── lista de escolha com busca (U.selectComBusca) ─────── */
+.sel-busca{position:relative;}
+.sel-busca .sel-busca-oculto{display:none;}
+.sel-busca-txt{width:100%;}
+.sel-busca-lista{position:absolute;z-index:60;left:0;right:0;top:100%;margin:2px 0 0;padding:2px 0;list-style:none;
+  max-height:300px;overflow-y:auto;background:var(--surface);border:1px solid var(--line);border-radius:3px;
+  box-shadow:0 6px 18px rgba(0,0,0,.12);min-width:260px;}
+.sel-busca-lista li{padding:6px 9px;font-size:12.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sel-busca-lista li.sel{font-weight:650;}
+.sel-busca-lista li.ativo,.sel-busca-lista li[data-i]:hover{background:var(--brand-soft);}
+.sel-busca-lista li.vazio{color:var(--ink3);cursor:default;}
+/* v224: faixa do cliente (optgroup) com os projetos dele recuados */
+.sel-busca-lista li.grupo{font-weight:650;font-size:12px;color:var(--ink2);background:var(--bg,#f6f7f9);cursor:default;
+  white-space:normal;padding:6px 9px 4px;border-top:1px solid var(--line);}
+.sel-busca-lista li.grupo:first-child{border-top:0;}
+.sel-busca-lista li.em-grupo{padding-left:20px;}
+
+/* v203 — CNPJ do cliente na esteira e o bloco "cliente que vai ser faturado" */
+/* A coluna nova cabe tirando folga das vizinhas: o projeto (que
+   tinha 260px para nomes de 25 letras) e o cliente, cujo nome
+   inteiro fica no `title`. */
+.col-cnpj { width: 116px; white-space: nowrap; font-size: 11px; letter-spacing: -0.2px; }
+td.col-val input.est-inline, td input.est-inline { width: 100px; }
+table th.col-proj, table td.col-proj { width: 190px; max-width: 190px; white-space: normal; }
+table th.col-cliente, table td.col-cliente { width: 120px; max-width: 120px; }
+.cliente-faturado { border: 1px solid var(--line); border-left: 4px solid var(--brand); background: var(--brand-soft);
+  border-radius: var(--radius); padding: 8px 12px; margin: 0 0 12px; }
+.cliente-faturado .nome { font-weight: 600; font-size: 14px; }
+.cliente-faturado.erro { border-left-color: var(--red); background: var(--red-bg); }
+
+/* v205 — "Não tem" (produtividade / faturamento) na lista de projetos */
+td.pj-naotem label { display: flex; align-items: center; gap: 4px; font-weight: 400; font-size: 11.5px; margin: 0; white-space: nowrap; }
+td.pj-naotem input { width: auto; margin: 0; }
+
+/* v211: a linha do grupo abre com clique em qualquer ponto */
+tr[data-abre-linha], tr.linha-grupo, tr:has(> td > [data-dg-abre]) { cursor: pointer; }
+
+/* v216: busca de médico nos pagamentos antecipados */
+.pa-res{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card,#fff);border:1px solid var(--line);
+  border-radius:6px;max-height:280px;overflow:auto;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.pa-op{padding:7px 10px;cursor:pointer}
+.pa-op:hover{background:var(--hover,#f2f4f7)}
+.pa-novo{border-top:1px solid var(--line);color:var(--brand)}
+
+/* v217: formulário do pagamento antecipado, aberto pelo botão */
+.pa-form{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:0 0 14px;background:var(--card,#fff)}
+
+#pa-tab{table-layout:fixed;width:100%}
+#pa-tab td{overflow-wrap:anywhere}
+
+/* v224 — contas a receber cabe na tela: cliente, projeto e situação
+   cortam com reticências (o nome inteiro fica no "title"), e os botões
+   Baixar / Editar / Cancelar empilham na última coluna em vez de
+   empurrar a tabela para o lado. */
+table.rc-tab{width:100%;}
+table.rc-tab td,table.rc-tab th{padding-left:6px;padding-right:6px;}
+table.rc-tab td.desc{max-width:230px;}
+table.rc-tab td.rc-proj{max-width:140px;overflow:hidden;text-overflow:ellipsis;}
+table.rc-tab td.rc-sit{max-width:150px;}
+table.rc-tab td.rc-sit .sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* v306: botões em DUAS colunas — um embaixo do outro, quatro botões
+   deixavam cada linha da tabela com a altura de quatro. */
+table.rc-tab td.acoes{white-space:normal;width:1%;}
+table.rc-tab td.acoes .rc-acoes{display:grid;grid-template-columns:repeat(2,auto);gap:3px;justify-content:end;}
+table.rc-tab td.acoes .rc-acoes > button{display:block;width:100%;margin:0;white-space:nowrap;}
+table.rc-tab td.rc-chk,table.rc-tab th.rc-chk{width:22px;padding-right:0;}
+
+/* v226 — produto com o mesmo saldo em dois armazéns (Posição e custos) */
+tr.alerta td{background:#fff7e6;}
+
+/* v229 — conciliação: grupo de produtividade nos vínculos concretos */
+tr.cn-grupo{cursor:pointer;background:var(--bg,#f6f7f9);}
+tr.cn-grupo td{border-top:1px solid var(--line);}
+tr.cn-no-grupo td:nth-child(2){padding-left:18px;}
+tr.cn-separa td{background:transparent;padding-top:12px;font-size:12px;}
+
+/* v233: filtro de várias escolhas (marcar mais de uma situação) */
+.filtros .f .rotulo{display:block;font-size:12px;font-weight:600;color:var(--muted,#666);margin-bottom:4px;}
+.f-marcas{display:flex;flex-wrap:wrap;gap:6px;}
+.f-marcas label{display:inline-flex;align-items:center;gap:6px;margin:0;padding:5px 10px;border:1px solid var(--line,#d8d8d8);
+  border-radius:999px;background:#fff;font-weight:400;cursor:pointer;white-space:nowrap;}
+.f-marcas label input{width:auto;margin:0;}
+.f-marcas label.sel{background:var(--brand);border-color:var(--brand);color:#fff;}
+
+/* v262: natureza nova na hora, e a tela do plano */
+.sel-busca-lista li.sel-busca-extra{color:var(--brand);font-weight:650;border-top:1px solid var(--line);}
+.sel-busca-lista li.sel-busca-extra:hover{background:var(--brand-soft);}
+.nat-rapida{position:fixed;z-index:70;width:320px;background:var(--surface);border:1px solid var(--line);border-radius:4px;
+  box-shadow:0 8px 24px rgba(0,0,0,.18);padding:10px 12px;}
+.nat-rapida-tit{font-weight:650;margin-bottom:4px;}
+.nat-rapida .erro{margin-top:4px;}
+.nat-plano td{padding:5px 8px;}
+.nat-plano tr.nat-grupo td{background:var(--bg,#f6f7f9);border-top:1px solid var(--line);}
+.nat-form{border:1px solid var(--line);border-radius:4px;padding:10px;margin:8px 0;}
+
+/* v266: competência do título na conciliação */
+.cn-comp{font-size:11.5px;color:var(--ink2);margin-bottom:2px;}
+
+/* v268: produtividade — totais do topo e confirmado x aguardando */
+.pr-totais { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.pr-totais > div { background: var(--surface, #fff); border: 1px solid var(--line, #e3e6ea); border-radius: 8px; padding: 8px 12px; }
+.pr-totais span { display: block; font-size: 12px; color: var(--muted, #667085); }
+.pr-totais b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.pr-totais em { display: block; font-style: normal; font-size: 12px; color: var(--red, #b42318); }
+@media (max-width: 700px) { .pr-totais { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+table.pr-lotes tr.pr-conf > td { background: var(--green-bg); }
+table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
+.btn-sm.btn-conf { background: var(--green-bg); border-color: #c3d5ca; color: var(--green); }
+.btn-sm.btn-naoconf { background: var(--amber-bg); border-color: #e3d7b8; color: var(--amber); }
