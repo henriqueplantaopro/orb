@@ -11423,9 +11423,12 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v139 — a janela da NF sugere a retencao lida do XML',
     /id="nf-ret-box"/.test(cts) && /let retSugeridas = null;/.test(cts) &&
     /ERP\.nfe\.ler\(fr\.result/.test(cts), '');
-  verificar('v139 — e so lanca a retencao se a pessoa marcar',
-    /usar && usar\.checked && retSugeridas/.test(cts) &&
-    /id="nf-ret-usar"[^>]*checked/.test(cts), '');
+  /* v313: a retencao passou a ser digitada por tributo (o XML so
+     PREENCHE os campos, a vista, com o resumo bruto/retido/liquido
+     antes de salvar). So e lancada quando o que esta nos campos
+     difere do que ja esta gravado. */
+  verificar('v139/v313 — a retencao so e lancada quando os campos mudam, e o liquido aparece antes',
+    /mudouRet\(\)/.test(cts) && /id="nf-ret-resumo"/.test(cts) && /preenchida pela leitura da nota; confira/.test(cts), '');
   /* Pago antes da nota e o caso NORMAL aqui: a retencao nao tem
      como entrar, e a janela precisa dizer isso em vez de recusar
      com erro depois que a pessoa ja marcou. */
@@ -12797,6 +12800,27 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   S.setUsuario('u5');
   const semPerm = S.pode('lancar') ? { erro: 'ok' } : S.importarTitulosLote(L);
   verificar('v309 — perfil sem "lançar" não importa', !!semPerm.erro, JSON.stringify(semPerm));
+  S.setUsuario('u1');
+})();
+
+// ── v314: retenção sem discriminar trava o pagamento até discriminar ──
+(function () {
+  S.setUsuario('u5');
+  const p = S.st.parcelas.find(function (x) { return x.status === 'aberto' && x.aprovacao === 'aprovado' && !S.pagoDe(x.id) && !S.emCursoDe(x.id).length &&
+    S.st.parcelas.filter(function (y) { return y.titulo_id === x.titulo_id && ['cancelado', 'substituido'].indexOf(y.status) < 0; }).length === 1 &&
+    !S.st.retencoesRegistradas.some(function (r) { return r.titulo_id === x.titulo_id && !r.cancelada; }) && x.valor > 1000; });
+  const v0 = p.valor;
+  const r1 = S.informarRetencao(p.id, { retencoes: [{ tributo: 'A_DISCRIMINAR', valor: 300 }] });
+  verificar('v314 — retido só pelo total: o valor a pagar já sai líquido', r1.ok && Math.abs(p.valor - (v0 - 300)) < 0.005 && S.retencaoADiscriminar(p.id) === 300, JSON.stringify(r1));
+  verificar('v314 — retido a discriminar não vai para guia', !S.retencoesPendentes().some(function (r) { return r.titulo_id === p.titulo_id; }), '');
+  const pg = S.registrarPagamento(p.id, { data: '2026-12-14', valor: p.valor, banco: (D.bancos[0] || {}).id });
+  verificar('v314 — pagamento recusado até discriminar', !!pg.erro && pg.discriminar === true, JSON.stringify(pg));
+  const ruim = S.discriminarRetencao(p.id, [{ tributo: 'IRRF', valor: 250 }]);
+  verificar('v314 — discriminação que não fecha é recusada', !!ruim.erro && S.retencaoADiscriminar(p.id) === 300, JSON.stringify(ruim));
+  const bom = S.discriminarRetencao(p.id, [{ tributo: 'IRRF', valor: 200 }, { tributo: 'ISS', valor: 100 }]);
+  verificar('v314 — discriminada: IRRF e ISS entram na fila das guias, valor a pagar não muda',
+    bom.ok && S.retencaoADiscriminar(p.id) === 0 && Math.abs(p.valor - (v0 - 300)) < 0.005 &&
+    S.retencoesPendentes().filter(function (r) { return r.titulo_id === p.titulo_id; }).length === 2, JSON.stringify(bom));
   S.setUsuario('u1');
 })();
 

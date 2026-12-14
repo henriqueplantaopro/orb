@@ -765,6 +765,8 @@ ERP.store = (function () {
       (f.codigo === 'pix' && c && c.pix && U.so(c.pix).length >= 11 &&
        U.so(c.pix) === U.so(c.documento))
     );
+    const aDisc = retencaoADiscriminar(par);
+    if (aDisc > 0.004) e.push('retenção de ' + U.brl(aDisc) + ' a discriminar por tributo');
     if (c && c.documento && usaDocumento) {
       const doc = U.documentoNormalizado(c.documento);
       const ok = doc.length === 14 ? U.cnpjValido(doc)
@@ -1187,6 +1189,7 @@ ERP.store = (function () {
      as funções abaixo consultam essa reserva e fecham a guia. */
 
   const NOMES_TRIBUTO = { ISS: 'ISS', IRRF: 'IRRF', PIS: 'PIS', COFINS: 'COFINS', CSLL: 'CSLL', INSS: 'INSS',
+    A_DISCRIMINAR: 'Retido (a discriminar)',
     CSRF: 'PIS/COFINS/CSLL (DARF 5952)' };
   /* PIS, COFINS e CSLL retidos saem num DARF único (código 5952) — na
      fila e na guia eles andam juntos como "CSRF"; cada registro guarda o
@@ -1271,6 +1274,10 @@ ERP.store = (function () {
     filtro = filtro || {};
     return st.retencoesRegistradas.filter(function (r) {
       if (r.guia_id || r.cancelada) return false;
+      /* v314: retido sem discriminar não vai para guia nenhuma — o
+         financeiro distribui por tributo antes de pagar, e aí cada
+         parte entra na guia certa. */
+      if (r.tributo === RET_A_DISCRIMINAR) return false;
       if (filtro.tributo && grupoTributo(r.tributo) !== grupoTributo(filtro.tributo)) return false;
       if (filtro.competencia && r.competencia !== filtro.competencia) return false;
       if (filtro.municipio !== undefined && (r.municipio || '') !== filtro.municipio) return false;
@@ -4040,6 +4047,14 @@ ERP.store = (function () {
        risco de pagar duas vezes). Do extrato, registra-se o fato; o
        pagamento fica marcado com o que estava pendente, para a gestão ver. */
     if (travaProd && !d.de_extrato) return { erro: travaProd.texto };
+    /* v314: retido sem discriminar trava o pagamento (não a baixa
+       que vem do extrato — aí o dinheiro já saiu). */
+    const semDiscriminar = !d.de_extrato ? retencaoADiscriminar(p) : 0;
+    if (semDiscriminar > 0.004) {
+      return { erro: 'A NF tem ' + U.brl(semDiscriminar) + ' de retenção sem discriminar por tributo. ' +
+        'Discrimine (IR, ISS, PIS…) antes de pagar — botão "Discriminar retenção" na linha do título.',
+        discriminar: true };
+    }
     if (travaProd && d.de_extrato) {
       d.obs = (d.obs ? d.obs + ' · ' : '') + 'pago antes de: ' + travaProd.curto;
     }
@@ -12213,14 +12228,92 @@ ERP.store = (function () {
      retenção (toda da primeira? rateada?), e isso é decisão de quem
      lança, não minha. Nesse caso o caminho é o Lançamento, onde a
      grade de parcelas é editável à mão. */
+  /* ── v314: RETENÇÃO SEM DISCRIMINAR ─────────────────────────
+     Quem lança a NF do médico registra só o TOTAL retido quando o
+     sistema não reconhece os tributos da nota. O valor do médico já
+     fica certo (bruto − retido); o que falta é saber quanto é IR, ISS,
+     PIS… — e isso o financeiro diz na hora de pagar. Até lá o
+     pagamento é recusado e o título aparece como pendente. */
+  const RET_A_DISCRIMINAR = 'A_DISCRIMINAR';
+  const TRIBUTOS_DISCRIMINAVEIS = ['IRRF', 'ISS', 'INSS', 'PIS', 'COFINS', 'CSLL'];
+  function retencaoADiscriminar(pOuId) {
+    const p = typeof pOuId === 'string' ? parcela(pOuId) : pOuId;
+    if (!p) return 0;
+    return Math.round(st.retencoesRegistradas.filter(function (r) {
+      return r.titulo_id === p.titulo_id && !r.cancelada && r.tributo === RET_A_DISCRIMINAR;
+    }).reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100;
+  }
+  function discriminarRetencao(parcelaId, lista) {
+    const p = parcela(parcelaId);
+    if (!p) return { erro: 'Parcela não encontrada.' };
+    if (!pode('pagar') && !pode('lancar')) return { erro: 'Seu perfil não discrimina retenção.' };
+    const gerais = st.retencoesRegistradas.filter(function (r) {
+      return r.titulo_id === p.titulo_id && !r.cancelada && r.tributo === RET_A_DISCRIMINAR;
+    });
+    if (!gerais.length) return { erro: 'Este título não tem retenção a discriminar.' };
+    const total = Math.round(gerais.reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100;
+    const limpas = (lista || []).map(function (r) {
+      return { tributo: r.tributo, valor: Math.round((Number(r.valor) || 0) * 100) / 100 }; })
+      .filter(function (r) { return r.valor > 0.004; });
+    if (limpas.some(function (r) { return TRIBUTOS_DISCRIMINAVEIS.indexOf(r.tributo) < 0 || !isFinite(r.valor); })) {
+      return { erro: 'Tributo ou valor inválido.' };
+    }
+    const soma = Math.round(limpas.reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100;
+    if (Math.abs(soma - total) > 0.004) {
+      return { erro: 'A distribuição soma ' + U.brl(soma) + ' e o retido na nota é ' + U.brl(total) +
+        ' — precisa fechar exatamente.' };
+    }
+    const base = gerais[0];
+    gerais.forEach(function (r) { r.cancelada = true; r.cancelada_em = U.hoje(); });
+    limpas.forEach(function (ret) {
+      st.retencoesRegistradas.push({
+        id: novoId('ret'), tributo: ret.tributo, valor: ret.valor,
+        titulo_id: base.titulo_id, credor: base.credor, nf_documento: base.nf_documento || p.doc || '',
+        conta: base.conta, municipio: ret.tributo === 'ISS' ? (base.municipio || '') : '',
+        competencia: base.competencia, rateio: (base.rateio || []).map(function (r) { return { centro: r.centro, pct: r.pct }; }),
+        guia_id: null, criado_em: new Date()
+      });
+    });
+    const t = st.titulos.find(function (x) { return x.id === p.titulo_id; });
+    if (t) {
+      const outras = (t.retencoes || []).filter(function (r) { return r.tributo !== RET_A_DISCRIMINAR; });
+      t.retencoes = outras.concat(limpas);
+    }
+    logar('parcela', p.id, 'discriminou a retenção',
+      U.brl(total) + ' = ' + limpas.map(function (r) { return r.tributo + ' ' + U.brl(r.valor); }).join(', '));
+    return { ok: true, total: total, retencoes: limpas };
+  }
+  function podeInformarRetencao(p) {
+    if (!p) return false;
+    if (pode('lancar')) return true;
+    return p.origem === 'produtividade' && podeMover('produtividade') && projetoVisivelProdutividade(p.centro);
+  }
+  /* O que já está retido no título (o que ainda vale), por tributo —
+     para a tela abrir com os valores e o bruto certos. */
+  function retencaoDoTitulo(parcelaId) {
+    const p = parcela(parcelaId);
+    if (!p) return null;
+    const t = st.titulos.find(function (x) { return x.id === p.titulo_id; }) || {};
+    const lista = st.retencoesRegistradas.filter(function (r) { return r.titulo_id === p.titulo_id && !r.cancelada; });
+    const retido = Math.round(lista.reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100;
+    /* Sem retenção, o bruto é o valor da parcela; com retenção, a
+       parcela já é o líquido e o bruto é o da nota. */
+    const bruto = retido > 0.004 && t.valor_bruto ? t.valor_bruto : Math.round(p.valor * 100) / 100;
+    return { bruto: bruto, retido: retido, liquido: Math.round((bruto - retido) * 100) / 100,
+      por_tributo: lista.reduce(function (o, r) { o[r.tributo] = Math.round(((o[r.tributo] || 0) + r.valor) * 100) / 100; return o; }, {}),
+      em_guia: lista.some(function (r) { return r.guia_id; }) };
+  }
   function informarRetencao(parcelaId, d) {
     d = d || {};
     const p = parcela(parcelaId);
     if (tituloSigiloso(p)) {
       return { erro: 'Título de pessoal — só quem tem acesso a dados pessoais informa retenção.' };
     }
-    if (!pode('lancar')) return { erro: 'Seu perfil não informa retenção.' };
+    /* v313: quem lança a produtividade informa a retenção da NF do
+       médico PJ, como já anexa a NF (v285) — mesma régua do
+       `informarNF`: só repasse de produtividade, do projeto que ela vê. */
     if (!p) return { erro: 'Parcela não encontrada.' };
+    if (!podeInformarRetencao(p)) return { erro: 'Seu perfil não informa retenção.' };
     if (p.status === 'cancelado') return { erro: 'Parcela cancelada não recebe retenção.' };
     if (p.status === 'pago') {
       return { erro: 'Parcela já paga — estorne o pagamento antes de informar a retenção.' };
@@ -26899,7 +26992,7 @@ ERP.store = (function () {
     /* Cadastros são gravados direto pela tela (não passam por uma
        função de domínio). Enquanto for assim, ao menos deixam rastro. */
     logarCadastro: logar,
-    gerarParcelas, criarTitulo, credorAutomaticoTributo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
+    gerarParcelas, criarTitulo, retencaoADiscriminar, discriminarRetencao, TRIBUTOS_DISCRIMINAVEIS, podeInformarRetencao, retencaoDoTitulo, credorAutomaticoTributo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,

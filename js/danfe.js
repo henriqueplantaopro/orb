@@ -617,5 +617,107 @@ ERP.danfe = (function () {
   /* `textoDoPDF` sai para fora porque a Habilitação precisa da MESMA
      extração para ler certidão. Duplicar daria duas versões da
      dança do worker, e a de lá envelheceria calada. */
-  return { ler: ler, lerChave: lerChave, acharItens: acharItens, textoDoPDF: textoDoPDF };
+  /* ── v314: RETENÇÕES DA NFS-e, LIDAS DO PDF ─────────────────
+     A NF do médico PJ chega em PDF, e desde 2026 é a NFS-e do padrão
+     nacional — o DANFSe tem leiaute fixo (NT 008/2026): cada campo é
+     um rótulo numa faixa e o valor na faixa de baixo, na mesma coluna.
+     Aqui se lê, pela coluna, IRRF, contribuição previdenciária (INSS),
+     contribuições sociais (PIS/COFINS/CSLL), o ISSQN quando retido, o
+     total das retenções e o valor do serviço.
+
+     SÓ DIZ "RECONHECI" QUANDO A CONTA FECHA: a soma do que foi lido
+     por tributo tem de bater com o "Total das Retenções" da própria
+     nota. Não bateu (leiaute diferente, campo que não achei), devolve
+     só o total — para quem lança registrar o retido sem discriminar,
+     e o financeiro distribui na hora de pagar. Palpite em imposto
+     vira guia errada. */
+  const semAc = s2 => String(s2 || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toUpperCase().replace(/\s+/g, ' ').trim();
+  function abaixoNaColuna(linhas, rotulo) {
+    for (let i = 0; i < (linhas || []).length; i++) {
+      const l = linhas[i];
+      const rot = (l.frag || []).find(function (z) { return rotulo.test(semAc(z.txt)); });
+      if (!rot) continue;
+      let melhor = null;
+      linhas.forEach(function (o) {
+        if (o.pagina !== l.pagina) return;
+        const dy = l.y - o.y;
+        if (dy <= 0 || dy > 30) return;
+        (o.frag || []).forEach(function (z) {
+          const dx = Math.abs(z.x - rot.x);
+          if (dx > 45) return;                 // coluna do rótulo, não a vizinha
+          if (!melhor || dy < melhor.dy || (dy === melhor.dy && dx < melhor.dx)) melhor = { txt: z.txt, dy: dy, dx: dx };
+        });
+      });
+      return { achou: true, txt: melhor ? melhor.txt : '' };
+    }
+    return { achou: false, txt: '' };
+  }
+  function dinheiro(txt) {
+    const t = String(txt || '').replace(/R\$\s*/i, '').trim();
+    if (!t || t === '-' || /^[-–—]+$/.test(t)) return 0;
+    if (!/^\d{1,3}(\.\d{3})*,\d{2}$|^\d+,\d{2}$/.test(t)) return null;
+    return Math.round(Number(t.replace(/\./g, '').replace(',', '.')) * 100) / 100;
+  }
+  function retencoesDoTexto(t) {
+    const linhas = t.linhas || [];
+    const txt = semAc(t.texto || '');
+    const r = { padrao: null, reconhecido: false, retencoes: [], total: null, bruto: null, motivo: '' };
+    if (/TRIBUTACAO FEDERAL/.test(txt) && /TOTAL DAS RETENCOES/.test(txt)) {
+      r.padrao = 'nacional';
+      const campo = function (re) { const a = abaixoNaColuna(linhas, re); return a.achou ? a.txt : null; };
+      const tot = campo(/^TOTAL DAS RETENCOES/);
+      r.total = dinheiro(tot);
+      r.bruto = dinheiro(campo(/^VALOR DA OPERACAO ?\/ ?SERVICO$/));
+      const irrf = dinheiro(campo(/^IRRF$/));
+      const inss = dinheiro(campo(/^CONTRIBUICAO PREVIDENCIARIA - RETIDA$/));
+      const csrf = dinheiro(campo(/^CONTRIBUICOES SOCIAIS - RETIDAS$/));
+      const descCs = semAc(campo(/^DESCRICAO CONTRIB\.? SOCIAIS - RETIDAS$/) || '');
+      const issRet = semAc(campo(/^RETENCAO DO ISSQN$/) || '');
+      const iss = /RETIDO PELO/.test(issRet) && !/NAO RETIDO/.test(issRet) ? dinheiro(campo(/^ISSQN APURADO$/)) : 0;
+      if ([irrf, inss, csrf, iss, r.total].some(function (v) { return v === null; })) {
+        r.motivo = 'algum valor da nota não pôde ser lido';
+        return r;
+      }
+      const push = function (tr, v) { if (v > 0.004) r.retencoes.push({ tributo: tr, valor: Math.round(v * 100) / 100 }); };
+      push('IRRF', irrf); push('INSS', inss); push('ISS', iss);
+      if (csrf > 0.004) {
+        /* PIS, COFINS e CSLL vêm somados num campo. Separa pela
+           proporção legal (0,65 / 3 / 1) quando bate com o serviço;
+           senão, pelos que a descrição diz que foram retidos. */
+        const partes = (window.ERP.nfse && r.bruto) ? ERP.nfse.separarCsrf(r.bruto, csrf) : null;
+        if (partes) { push('PIS', partes.PIS); push('COFINS', partes.COFINS); push('CSLL', partes.CSLL); }
+        else {
+          const quais = [['PIS', 0.65], ['COFINS', 3], ['CSLL', 1]].filter(function (q) {
+            const m = descCs.match(/^[0-9 -]*([A-Z\/]+) RETID/);
+            const lista = m ? m[1].split('/') : ['PIS', 'COFINS', 'CSLL'];
+            return lista.indexOf(q[0]) > -1;
+          });
+          const soma = quais.reduce(function (a, q) { return a + q[1]; }, 0) || 1;
+          let usado = 0;
+          quais.forEach(function (q, i) {
+            const v = i === quais.length - 1 ? Math.round((csrf - usado) * 100) / 100 : Math.round(csrf * q[1] / soma * 100) / 100;
+            usado += v; push(q[0], v);
+          });
+        }
+      }
+      const soma = Math.round(r.retencoes.reduce(function (a, x) { return a + x.valor; }, 0) * 100) / 100;
+      r.reconhecido = Math.abs(soma - (r.total || 0)) <= 0.02;
+      if (!r.reconhecido) {
+        r.motivo = 'os tributos lidos (' + ERP.util.num(soma) + ') não fecham com o total das retenções da nota';
+        r.retencoes = [];
+      }
+      return r;
+    }
+    r.motivo = 'a nota não está no leiaute do DANFSe nacional';
+    return r;
+  }
+  function retencoesNFSe(buffer) {
+    return textoDoPDF(buffer).then(retencoesDoTexto, function (e) {
+      return { reconhecido: false, retencoes: [], total: null, motivo: 'não consegui ler o PDF (' + e.message + ')' };
+    });
+  }
+
+  return { ler: ler, lerChave: lerChave, acharItens: acharItens, textoDoPDF: textoDoPDF,
+           retencoesNFSe: retencoesNFSe, retencoesDoTexto: retencoesDoTexto };
 })();
