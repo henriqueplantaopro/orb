@@ -16,7 +16,11 @@
    O QUE ELE CALCULA, LINHA A LINHA
 
    Receita bruta        o que foi faturado (ou recebido, no caixa)
-   (−) Impostos         retenção na fonte + imposto próprio
+   (−) Impostos         na competência, estimado pelas alíquotas do
+                        cadastro do projeto (a mesma conta da aba
+                        Resultado); projeto sem alíquota cadastrada
+                        fica com a retenção na fonte + guia lançada.
+                        No caixa, o que foi pago de verdade
    (−) Custo direto     repasse médico e locação; nos projetos de
                         equipamento, a depreciação mensal — um bem de
                         R$ 360.000 em 36 meses custa R$ 10.000/mês ao
@@ -121,6 +125,24 @@
     return c ? (cod + ' ' + c.nome) : (cod || 'sem natureza');
   };
 
+  /* ── alíquota do projeto na competência ─────────────────
+     A soma ISS + PIS/COFINS + IRPJ + CSLL do cadastro, respeitando a
+     vigência: alíquota alterada "a partir de" um mês não reescreve
+     os meses anteriores. O ERP entrega o centro com o histórico já
+     aberto; o aplicativo lê da tabela, onde ele fica em `extra`. */
+  function aliquotaDe(c, comp) {
+    if (!c) return 0;
+    const hist = c.impostos_hist || (c.extra && c.extra.impostos_hist) || [];
+    let imp = c.impostos || {};
+    if (comp && Array.isArray(hist) && hist.length) {
+      const h = hist.filter(function (x) { return x && x.ate >= comp; })
+        .sort(function (a, b) { return String(a.ate).localeCompare(String(b.ate)); })[0];
+      if (h) imp = h.impostos || {};
+    }
+    const n = k => Number(imp[k]) || 0;
+    return Math.round((n('iss') + n('pis_cofins') + n('irpj') + n('csll')) * 10000) / 10000;
+  }
+
   /* ── o rateio de uma parcela entre centros ───────────────
      Mesma divisão que o resto do sistema usa, com a sobra de
      centavos na última parte: 1 dividido em três 33,33/33,33/33,34
@@ -183,6 +205,12 @@
     const detReceita = {};
     meses.forEach(function (m) { receita[m] = 0; retido[m] = 0; detReceita[m] = []; });
 
+    /* Imposto estimado pelas alíquotas do projeto (só competência).
+       `usouEstimativa` é da empresa inteira, não do alvo: é ele que
+       decide se as guias lançadas no mês somam ou não (ver adiante). */
+    const estimado = {}, detEstimado = {}, usouEstimativa = {};
+    meses.forEach(function (m) { estimado[m] = 0; detEstimado[m] = []; usouEstimativa[m] = false; });
+
     /* O faturamento POR PROJETO do período inteiro é a base do
        rateio das despesas gerais. Ele é calculado sobre a empresa
        TODA, não só sobre o alvo — senão, ao filtrar um projeto, ele
@@ -214,9 +242,27 @@
           fatPorCentro[l.centro] = fatPorCentro[l.centro] || {};
           fatPorCentro[l.centro][mes] = (fatPorCentro[l.centro][mes] || 0) + b;
           fatMes[mes] += b;
+          /* Competência com alíquota cadastrada: o imposto do mês é
+             a alíquota sobre a nota — a retenção é só a parte dele que
+             o cliente já segurou, não um imposto a mais. */
+          const pct = caixa ? 0 : aliquotaDe(porId[l.centro], mes);
+          if (pct > 0) usouEstimativa[mes] = true;
           if (!noAlvo(l.centro)) return;
           receita[mes] += b;
-          retido[mes] += q;
+          if (pct > 0) {
+            const e = Math.round(b * pct / 100);
+            estimado[mes] += e;
+            detEstimado[mes].push({
+              rotulo: (r.cliente_nome || '') + (r.numero ? ' · NF ' + r.numero : '') +
+                ' · ' + fmt(pct) + '% sobre ' + fmt(real(b)),
+              conta: '', conta_nome: 'estimado pelas alíquotas do projeto',
+              centro: l.centro,
+              centro_nome: (porId[l.centro] || {}).curto || (porId[l.centro] || {}).nome || '—',
+              valor: real(e)
+            });
+          } else {
+            retido[mes] += q;
+          }
           detReceita[mes].push({
             rotulo: rotulo || ((r.cliente_nome || '') + (r.numero ? ' · NF ' + r.numero : '')),
             centro: l.centro,
@@ -262,6 +308,9 @@
     /* No caixa, o que vale é o pagamento; na competência, a parcela.
        O índice abaixo liga um ao outro. */
     const pagosPorParcela = {};
+    /* Guias de imposto que ficaram fora da soma na competência. */
+    const guiaFora = {};
+    meses.forEach(function (m) { guiaFora[m] = 0; });
     if (caixa) {
       (dados.pagamentos || []).forEach(function (pg) {
         if (!pg || pg.estornado) return;
@@ -321,6 +370,12 @@
 
           if (tipo === 'deducao') {
             if (!noAlvo(parte.centro) && alvo) return;
+            /* Na competência com imposto estimado, a guia paga é o
+               mesmo imposto chegando por outro caminho (a HJM apura
+               no caixa: a guia de dezembro paga o faturamento de
+               novembro). Somar as duas contaria duas vezes. A guia
+               vale no regime de caixa. */
+            if (!caixa && usouEstimativa[ev.mes]) { guiaFora[ev.mes] += v; return; }
             imposto[ev.mes] += v; detImposto[ev.mes].push(item);
             return;
           }
@@ -355,6 +410,10 @@
        porquê para quem ler.) */
     meses.forEach(function (m) {
       if (caixa) return;
+      if (estimado[m] > 0) {
+        imposto[m] += estimado[m];
+        detEstimado[m].forEach(function (i) { detImposto[m].push(i); });
+      }
       if (retido[m] > 0) {
         imposto[m] += retido[m];
         detImposto[m].push({ rotulo: 'Retenções na fonte sobre as notas do mês',
@@ -470,6 +529,8 @@
     });
 
     const receitaTotal = somar(receita);
+    const fora = somar(guiaFora);
+    const comEstimativa = meses.some(function (m) { return usouEstimativa[m]; });
     return {
       meses: meses,
       regime: caixa ? 'caixa' : 'competencia',
@@ -486,6 +547,15 @@
         linha('investimento', 'Investimentos no período (−)', invest, detInvest, 'abaixo'),
         { observacao: montarObservacao(somar(lucro), somar(invest), caixa) }
       ),
+      /* O que a linha de imposto quer dizer neste regime — para a
+         tela não deixar a pessoa adivinhar por que dois números não
+         batem. */
+      observacao_imposto: caixa ? '' : (comEstimativa
+        ? 'Impostos estimados pelas alíquotas do cadastro de cada projeto, como na aba Resultado' +
+          (fora > 0 ? '. As guias pagas no período (R$ ' + fmt(fora) +
+            ') ficam no regime de caixa, para não contar o mesmo imposto duas vezes.' : '.') +
+          ' Projeto sem alíquota cadastrada entra só com a retenção na fonte.'
+        : ''),
       margem: receitaTotal > 0
         ? Math.round((somar(lucro) / receitaTotal) * 1000) / 10
         : null,

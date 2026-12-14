@@ -12730,4 +12730,46 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v215 — a tela de importação da produtividade tem "Fechar arquivo"', /id="pr-fechar"/.test(ih), '');
 })();
 
+// ── v308: DRE na competência com imposto pelas alíquotas do projeto ──
+(function () {
+  const DRE = require(__dirname + '/js/dre-gerencial.js');
+  const plano = [
+    { cod:'1', nivel:1, tipo:'receita' }, { cod:'2', nivel:1, tipo:'deducao' },
+    { cod:'2.01', nivel:2, pai:'2' }, { cod:'3', nivel:1, tipo:'custo' }, { cod:'3.01', nivel:2, pai:'3' }
+  ];
+  const centros = [
+    { id:'pa', tipo:'projeto', cliente:'c1', impostos:{ iss:2, pis_cofins:3.65, irpj:2.4, csll:2.16 },
+      extra:{ impostos_hist:[{ ate:'2026-10', impostos:{ iss:5 } }] } },
+    { id:'pb', tipo:'projeto', cliente:'c2', impostos:{} },
+    { id:'mz', tipo:'matriz' }
+  ];
+  const receber = [
+    { id:'r1', centro:'pa', competencia:'2026-11', valor_bruto:100000, valor_retido:4000, status:'faturado', origem:'nota' },
+    { id:'r2', centro:'pa', competencia:'2026-10', valor_bruto:100000, valor_retido:4000, status:'faturado', origem:'nota' },
+    { id:'r3', centro:'pb', competencia:'2026-11', valor_bruto:50000, valor_retido:1000, status:'faturado', origem:'nota' }
+  ];
+  const parcelas = [
+    { id:'g1', centro:'mz', comp:'2026-11', valor:3000, status:'pago', conta:'2.01' },
+    { id:'k1', centro:'pa', comp:'2026-11', valor:60000, status:'pago', conta:'3.01' }
+  ];
+  const dados = { plano, centros, receber, parcelas, pagamentos:[{ id:'x', parcela_id:'g1', data:'2026-11-20', valor:3000, situacao:'liquidado' }] };
+  const L = (r, id) => r.linhas.find(x => x.id === id).total;
+  const a = DRE.calcular(dados, { de:'2026-11', ate:'2026-11', cliente:'c1' });
+  verificar('v308 — competência: imposto = alíquota do projeto (10,21% de 100.000), não a retenção', L(a,'imposto') === 10210, L(a,'imposto'));
+  verificar('v308 — o custo do projeto continua no DRE', L(a,'custo') === 60000, L(a,'custo'));
+  const o = DRE.calcular(dados, { de:'2026-10', ate:'2026-10', cliente:'c1' });
+  verificar('v308 — vigência: outubro usa a alíquota que valia até outubro (5%)', L(o,'imposto') === 5000, L(o,'imposto'));
+  const b = DRE.calcular(dados, { de:'2026-11', ate:'2026-11', cliente:'c2' });
+  verificar('v308 — projeto sem alíquota fica com a retenção na fonte', L(b,'imposto') === 1000, L(b,'imposto'));
+  const e = DRE.calcular(dados, { de:'2026-11', ate:'2026-11' });
+  verificar('v308 — empresa: a guia paga não soma de novo na competência', L(e,'imposto') === 11210, L(e,'imposto'));
+  verificar('v308 — e a tela explica por quê', /guias pagas no período \(R\$ 3\.000,00\)/.test(e.observacao_imposto || ''), e.observacao_imposto);
+  const cx = DRE.calcular(dados, { de:'2026-11', ate:'2026-11', regime:'caixa' });
+  verificar('v308 — no caixa vale a guia paga, sem estimativa', L(cx,'imposto') === 3000 && !cx.observacao_imposto, L(cx,'imposto'));
+  const caminhoApp = __dirname + '/../orb-app/app.js';
+  const ga = require('fs').existsSync(caminhoApp) ? require('fs').readFileSync(caminhoApp, 'utf8') : '';
+  if (ga) verificar('v308 — o aplicativo lê as tabelas em páginas (o Supabase corta em 1.000 linhas)',
+    /\.range\(de, de \+ PAGINA - 1\)/.test(ga) && /tudo\(\(\) => c\.from\('parcelas'\)/.test(ga), '');
+})();
+
 concluir();

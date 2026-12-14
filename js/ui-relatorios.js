@@ -1567,6 +1567,9 @@ ERP.relatorios = (function () {
     if (inv.observacao) {
       html += '<div class="ajuda" style="margin-top:10px">' + U.esc(inv.observacao) + '</div>';
     }
+    if (r.observacao_imposto) {
+      html += '<div class="ajuda" style="margin-top:10px">' + U.esc(r.observacao_imposto) + '</div>';
+    }
     /* Quando há filtro, a régua do rateio precisa estar à vista:
        senão o número da despesa geral é um valor que apareceu. */
     if (r.alvo) {
