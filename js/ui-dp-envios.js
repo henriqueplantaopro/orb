@@ -240,7 +240,13 @@ ERP.dpEnvios = (function () {
     const box = U.el('dp-aba-tributos');
     const comp = compDe('tributos');
     const pode = S.podeLancarDP();
-    const orgaos = D.credores.filter(function (c) { return c.tipo === 'orgao' && c.ativo !== false; });
+    /* v312: órgãos primeiro, e depois os demais fornecedores — no
+       cadastro real a Receita e a Caixa estão como fornecedor, e a
+       lista só de "órgão" chegava vazia. */
+    const orgaos = D.credores.filter(function (c) {
+      return c.ativo !== false && ['medico', 'funcionario', 'socio', 'autonomo'].indexOf(c.tipo) < 0; })
+      .sort(function (a, b) {
+        return ((b.tipo === 'orgao') - (a.tipo === 'orgao')) || String(a.nome).localeCompare(String(b.nome)); });
     const prev = S.guiasPrevistasDaFolha(comp);
     const ROT = { fgts: 'FGTS da folha', 'inss-patronal': 'INSS patronal da folha', guia: 'INSS + IRRF retidos da folha' };
     box.innerHTML = cabecalho('tributos', 'Tributos', 'guias reais da competência, com o PDF, para o financeiro pagar') +
@@ -248,7 +254,7 @@ ERP.dpEnvios = (function () {
         '<div class="row3"><div><label for="trib-tipo">Tributo *</label><select id="trib-tipo"><option value="">Escolher…</option>' +
           Object.keys(S.TRIBUTOS_DP).map(function (k) { return '<option value="' + k + '">' + U.esc(S.TRIBUTOS_DP[k].nome) + '</option>'; }).join('') +
           '</select></div>' +
-        '<div><label for="trib-credor">Quem recebe</label><select id="trib-credor"><option value="">automático (órgão do tributo)</option>' +
+        '<div><label for="trib-credor">Quem recebe</label><select id="trib-credor"><option value="">automático — escolha o tributo</option>' +
           orgaos.map(function (c) { return '<option value="' + c.id + '">' + U.esc(c.nome) + '</option>'; }).join('') + '</select></div>' +
         '<div><label for="trib-desc">Complemento</label><input id="trib-desc" placeholder="opcional"></div></div>' +
         '<div class="row3"><div><label for="trib-valor">Valor da guia *</label><input class="num" id="trib-valor" inputmode="decimal" placeholder="0,00"></div>' +
@@ -285,6 +291,14 @@ ERP.dpEnvios = (function () {
     };
     U.el('trib-tipo').addEventListener('change', function () {
       const tp = S.TRIBUTOS_DP[this.value] || { folha: [] };
+      /* O "automático" diz a quem vai: guia mandada sem saber o
+         destinatário é a que volta com o pagamento no lugar errado. */
+      const auto = this.value ? S.credorAutomaticoTributo(this.value) : null;
+      const op = U.el('trib-credor').options[0];
+      op.textContent = !this.value ? 'automático — escolha o tributo'
+        : auto ? 'automático — ' + auto.nome : 'escolha quem recebe (este tributo não tem automático)';
+      const selC = U.el('trib-credor');
+      if (selC._buscaAtualizar) selC._buscaAtualizar();
       box.querySelectorAll('[data-trib-subst]').forEach(function (c) { c.checked = tp.folha.indexOf(c.dataset.tipo) > -1; });
       difer();
     });
