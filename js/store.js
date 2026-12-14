@@ -26803,7 +26803,12 @@ ERP.store = (function () {
      + vencimento + valor): a mesma planilha importada duas vezes é
      recusada pela trava de duplicidade de importação. */
   function refImportacao(l) {
-    return 'importacao|' + l.credor + '|' + String(l.documento || '').trim() + '|' + l.venc + '|' +
+    /* v311: a competência entra na impressão digital. Dois títulos
+       sem NF, do mesmo fornecedor, mesmo valor e mesmo vencimento, mas
+       de meses diferentes (o aluguel de carro de agosto e o de
+       setembro, a parcela do imposto de março e a de agosto) são
+       títulos diferentes — e eram recusados como "linha repetida". */
+    return 'importacao|' + l.credor + '|' + String(l.documento || '').trim() + '|' + l.comp + '|' + l.venc + '|' +
       String(Math.round(Number(l.valor) * 100));   // centavos: chave de máquina, não exibida
   }
   function conferirImportacaoTitulos(linhas) {
@@ -26825,7 +26830,7 @@ ERP.store = (function () {
       if (vistos[ref]) return err('linha repetida na planilha (igual à linha ' + vistos[ref] + ')');
       vistos[ref] = n;
       if (st.titulos.some(function (t) { return t.origem_ref === ref && tituloNaoCancelado(t); })) {
-        return err('já importada antes (mesmo fornecedor, documento, vencimento e valor)');
+        return err('já importada antes (mesmo fornecedor, documento, competência, vencimento e valor)');
       }
     });
     return erros;
