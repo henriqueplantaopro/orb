@@ -4188,6 +4188,68 @@ ERP.store = (function () {
     return { ok: true, status: p.status, situacao: situacao, id: idPg };
   }
 
+  /* ── v315: BAIXA MANUAL ─────────────────────────────────────
+     Para o pagamento que JÁ SAIU fora do sistema: conta que só o sócio
+     acessa, banco cujo extrato não se importa. Não passa pela fila de
+     autorização nem pela remessa — o dinheiro já saiu; aqui se registra
+     de qual conta e em que dia, e o título fica pago.
+
+     Por pular a autorização, é de quem autoriza (diretoria/sócio) ou
+     de quem recebeu a ação própria "Dar baixa manual". O título não
+     aprovado é aprovado junto, por quem tem alçada para isso — a baixa
+     manual é o registro de uma decisão que já foi tomada. Fica na
+     trilha como "baixa manual". */
+  function podeBaixaManual() {
+    return !!usuario() && (pode('admin') || pode('aprovar') || pode('baixa_manual'));
+  }
+  function baixaManual(pid, d) {
+    d = d || {};
+    if (!podeBaixaManual()) return { erro: 'Seu perfil não dá baixa manual. Peça à diretoria ou ao sócio.' };
+    const p = parcela(pid);
+    if (!p) return { erro: 'Parcela não encontrada.' };
+    if (p.status === 'pago') return { erro: 'Este título já está pago.' };
+    if (p.status === 'previsto') return { erro: 'É uma previsão — efetive (com o valor real) antes de dar baixa.' };
+    if (emCursoDe(pid).length) {
+      return { erro: 'Esta parcela já tem pagamento solicitado ou em remessa. Desfaça a solicitação antes, ' +
+        'para não pagar duas vezes.' };
+    }
+    if (!d.data) return { erro: 'Informe o dia em que foi pago.' };
+    if (!d.banco) return { erro: 'Informe de qual conta saiu o pagamento.' };
+    if (p.aprovacao !== 'aprovado') {
+      if (!pode('aprovar')) return { erro: 'O título ainda não foi aprovado — peça à diretoria antes da baixa.' };
+      const ap = aprovar([pid]);
+      if (ap && ap.erro) return ap;
+      if (p.aprovacao !== 'aprovado') return { erro: 'Não foi possível aprovar o título antes da baixa.' };
+    }
+    const r = registrarPagamento(pid, {
+      data: d.data, valor: d.valor !== undefined ? d.valor : saldoDe(p),
+      juros: d.juros || 0, multa: d.multa || 0, desconto: d.desconto || 0,
+      banco: d.banco, doc: d.doc || '', obs: 'Baixa manual' + (d.obs ? ' — ' + d.obs : ''),
+      forma: 'Baixa manual', situacao: 'liquidado', confirmar_cruzamento: d.confirmar_cruzamento
+    });
+    if (r && r.ok) {
+      const pg = pagamento(r.id);
+      if (pg) { pg.baixa_manual = true; pg.aprovado_por = (usuario() || {}).nome || ''; pg.aprovado_em = new Date(); }
+      logar('conta_pagar', pid, 'baixa manual', U.brl(pg ? pg.valor : 0) + ' em ' + U.fData(d.data) + ' · ' +
+        ((D.banco(d.banco) || {}).apelido || ''));
+    }
+    return r;
+  }
+  function baixaManualLote(ids, d) {
+    if (!podeBaixaManual()) return { erro: 'Seu perfil não dá baixa manual.' };
+    let n = 0, valor = 0;
+    const erros = [];
+    (ids || []).forEach(function (id) {
+      const p = parcela(id);
+      if (!p) return;
+      const saldo = saldoDe(p);
+      const r = baixaManual(id, { data: d.data, banco: d.banco, obs: d.obs });
+      if (r.ok) { n++; valor += saldo; }
+      else erros.push((descricaoVisivel(p) || p.descricao || '') + ': ' + r.erro);
+    });
+    return { ok: true, n: n, valor: Math.round(valor * 100) / 100, erros: erros };
+  }
+
   /* Solicitação em lote: é assim que o dia a dia funciona — marcar tudo
      que vence hoje e o que está atrasado e mandar de uma vez. */
   function solicitarLote(ids, d) {
@@ -26992,7 +27054,7 @@ ERP.store = (function () {
     /* Cadastros são gravados direto pela tela (não passam por uma
        função de domínio). Enquanto for assim, ao menos deixam rastro. */
     logarCadastro: logar,
-    gerarParcelas, criarTitulo, retencaoADiscriminar, discriminarRetencao, TRIBUTOS_DISCRIMINAVEIS, podeInformarRetencao, retencaoDoTitulo, credorAutomaticoTributo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
+    gerarParcelas, criarTitulo, podeBaixaManual, baixaManual, baixaManualLote, retencaoADiscriminar, discriminarRetencao, TRIBUTOS_DISCRIMINAVEIS, podeInformarRetencao, retencaoDoTitulo, credorAutomaticoTributo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,

@@ -152,6 +152,10 @@ ERP.contas = (function () {
     U.el('flt-limpar').addEventListener('click', limpar);
     U.el('lote-aprovar').addEventListener('click', aprovarLote);
     U.el('lote-pagar').addEventListener('click', abrirLotePagar);
+    U.el('lote-baixa-manual').addEventListener('click', function () {
+      const ids = Array.from(selecionadas).filter(function (id) { const p = S.parcela(id); return p && baixavelManual(p); });
+      if (ids.length) abrirBaixaManual(ids);
+    });
     U.el('lote-vencidas').addEventListener('click', selecionarVencidas);
     U.el('lote-limpar').addEventListener('click', () => { selecionadas.clear(); render(); });
     U.el('btn-exportar-contas').addEventListener('click', exportar);
@@ -475,6 +479,9 @@ ERP.contas = (function () {
       U.el('lote-vencidas').style.display = podeVencidas ? '' : 'none';
       U.el('lote-pagar').style.display = (paraPagar.length && S.pode('pagar')) ? '' : 'none';
       U.el('lote-pagar').textContent = 'Solicitar pagamento de ' + paraPagar.length;
+      const paraBaixa = escolhidas.filter(baixavelManual);
+      U.el('lote-baixa-manual').style.display = paraBaixa.length && S.podeBaixaManual() ? '' : 'none';
+      U.el('lote-baixa-manual').textContent = 'Baixa manual de ' + paraBaixa.length;
       U.el('lote-limpar').style.display = selecionadas.size ? '' : 'none';
     } else {
       barra.style.display = 'none';
@@ -702,6 +709,7 @@ ERP.contas = (function () {
              abrirBaixa(pid);
            },
            discriminar: function (pid) { abrirDiscriminar(pid); },
+           'baixa-manual': function (pid) { abrirBaixaManual([pid]); },
            autorizar: autorizarUm, desfazer: desfazerSolicitacao,
            editar: abrirEditar, efetivar: abrirEfetivar,
            cancelar: abrirCancelar, ver: abrirDetalhe, nf: abrirNF,
@@ -872,6 +880,8 @@ ERP.contas = (function () {
             : btn('Falta NF', 'btn-nf-falta', 'nf', p.id))
         : btn(temNf ? 'NF' : 'NF —', 'btn-nf-na', 'nf', p.id));
     }
+    /* v315: pagamento feito fora do sistema — baixa direto. */
+    if (baixavelManual(p) && S.podeBaixaManual()) b.push(btn('Baixa manual', '', 'baixa-manual', p.id));
     /* v314: retenção lançada só pelo total — quem paga discrimina. */
     if (p.status !== 'cancelado' && p.status !== 'pago' && S.retencaoADiscriminar(p) > 0.004 && (S.pode('pagar') || S.pode('lancar'))) {
       b.push(btn('Discriminar retenção', 'btn-nf-falta', 'discriminar', p.id));
@@ -2700,6 +2710,84 @@ ERP.contas = (function () {
     });
   }
 
-  return { montar, render, importarPlanilha, abrirDiscriminar, preFiltrar, verDetalhe: abrirDetalhe, voltarPagamento: abrirVoltarPagamento, verNota, saldoBancarioResumoHTML, abrirAba,
+  /* ── v315: BAIXA MANUAL ──────────────────────────────────────
+     Pagamento que já saiu fora do sistema: escolhe a conta e o dia, e
+     o título fica pago. Um título: dá para ajustar valor, juros e
+     multa. Vários: cada um pelo saldo, todos na mesma conta e dia. */
+  const baixavelManual = p => p && ['pago', 'previsto', 'cancelado', 'substituido'].indexOf(p.status) < 0 &&
+    !S.emCursoDe(p.id).length;
+  function abrirBaixaManual(ids, antes) {
+    const ps = ids.map(function (id) { return S.parcela(id); }).filter(Boolean);
+    if (!ps.length) return;
+    const um = ps.length === 1 ? ps[0] : null;
+    const ant = antes || {};
+    const total = ps.reduce(function (a, p) { return a + S.saldoDe(p); }, 0);
+    const aDisc = ps.filter(function (p) { return S.retencaoADiscriminar(p) > 0.004; });
+    ERP.app.modal({
+      titulo: um ? 'Baixa manual' : 'Baixa manual de ' + ps.length + ' títulos',
+      corpo:
+        '<div class="ajuda" style="margin:0 0 10px">Para pagamento que <b>já saiu</b> fora do sistema (conta que só o sócio acessa, ' +
+          'extrato que não se importa). Não passa pela autorização nem pela remessa: o título fica <b>pago</b> na data e conta informadas.</div>' +
+        (um
+          ? '<div class="resumo-linha"><span>' + U.esc(ERP.lancamento.nomeCredor(um.credor) || '') + ' — ' + U.esc(S.descricaoVisivel(um)) +
+              '</span><span class="v">' + U.brl(S.saldoDe(um)) + '</span></div>'
+          : '<div class="resumo-linha"><span>' + ps.length + ' título(s), cada um pelo saldo</span><span class="v">' + U.brl(total) + '</span></div>') +
+        (aDisc.length ? '<div class="aviso" style="margin:8px 0">' + aDisc.length + ' título(s) com retenção a discriminar — ' +
+          'esses não entram: discrimine a retenção antes.</div>' : '') +
+        '<div class="row2"><div><label for="bm-data">Pago em</label><input type="date" id="bm-data" max="' + U.hoje() + '" value="' +
+          (ant.data || U.hoje()) + '"></div>' +
+        '<div><label for="bm-banco">Saiu da conta</label><select id="bm-banco"><option value="">— escolha a conta —</option>' +
+          D.bancos.filter(function (b) { return b.ativo !== false || b.id === ant.banco; }).map(function (b) {
+            return '<option value="' + b.id + '"' + (ant.banco === b.id ? ' selected' : '') + '>' + U.esc(b.apelido) +
+              (b.empresa ? ' · ' + U.esc((D.empresaPor(b.empresa) || {}).apelido || '') : '') + '</option>';
+          }).join('') + '</select></div></div>' +
+        (um
+          ? '<div class="row3"><div><label for="bm-valor">Valor pago (principal)</label><input id="bm-valor" class="num" inputmode="decimal" value="' +
+              U.num(ant.valor !== undefined ? ant.valor : S.saldoDe(um)) + '"></div>' +
+            '<div><label for="bm-juros">Juros</label><input id="bm-juros" class="num" inputmode="decimal" value="' + U.num(ant.juros || 0) + '"></div>' +
+            '<div><label for="bm-multa">Multa</label><input id="bm-multa" class="num" inputmode="decimal" value="' + U.num(ant.multa || 0) + '"></div></div>'
+          : '') +
+        '<label for="bm-obs">Observação</label><input id="bm-obs" placeholder="opcional — ex.: pago pelo sócio no app do banco" value="' +
+          U.esc(ant.obs || '') + '">',
+      acoes: [{ txt: 'Dar baixa', cls: 'btn-pagar', fn: function () {
+        const dados = { data: U.val('bm-data'), banco: U.val('bm-banco'), obs: U.val('bm-obs') };
+        if (!dados.banco) return ERP.app.aviso('Escolha de qual conta saiu o pagamento.', 'erro');
+        if (um) {
+          dados.valor = U.parseValor(U.val('bm-valor'));
+          dados.juros = U.parseValor(U.val('bm-juros'));
+          dados.multa = U.parseValor(U.val('bm-multa'));
+          const r = S.baixaManual(um.id, dados);
+          if (r.erro && r.cruzamento) {
+            const cz = r.cruzamento || {};
+            return ERP.app.modal({
+              titulo: 'Pagamento entre empresas do grupo',
+              fecharTxt: 'Cancelar a baixa',
+              corpo: '<div class="ajuda">A nota está em nome da <b>' + U.esc(cz.tomadora_nome || '—') + '</b> e o pagamento saiu da conta da <b>' +
+                U.esc(cz.pagadora_nome || '—') + '</b>. Confirmando, fica registrada uma conta corrente entre as duas empresas.</div>',
+              acoes: [{ txt: '← Voltar e trocar a conta', cls: 'btn-sm', fn: function () { ERP.app.fecharModal(); abrirBaixaManual(ids, dados); } },
+                { txt: 'Confirmar a baixa', cls: 'btn-pagar', fn: function () {
+                  const r2 = S.baixaManual(um.id, Object.assign({}, dados, { confirmar_cruzamento: true }));
+                  if (ERP.app.erroDoRetorno(r2)) return;
+                  ERP.app.fecharModal(); render();
+                  ERP.app.aviso('Baixa manual registrada — título pago em ' + U.fData(dados.data) + '.', 'ok');
+                } }]
+            });
+          }
+          if (ERP.app.erroDoRetorno(r)) return;
+          ERP.app.fecharModal(); render();
+          return ERP.app.aviso('Baixa manual registrada — título pago em ' + U.fData(dados.data) + '.', 'ok');
+        }
+        const r = S.baixaManualLote(ps.map(function (p) { return p.id; }), dados);
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        selecionadas.clear();
+        render();
+        ERP.app.aviso(r.n + ' título(s) baixado(s) — ' + U.brl(r.valor) + '.' +
+          (r.erros.length ? ' Não entraram ' + r.erros.length + ': ' + r.erros.join(' · ') : ''), r.erros.length ? 'erro' : 'ok');
+      } }]
+    });
+  }
+
+  return { montar, render, importarPlanilha, abrirDiscriminar, abrirBaixaManual, preFiltrar, verDetalhe: abrirDetalhe, voltarPagamento: abrirVoltarPagamento, verNota, saldoBancarioResumoHTML, abrirAba,
            abrirNF: abrirNF, editar: abrirEditar };
 })();
