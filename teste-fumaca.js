@@ -12824,4 +12824,19 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   S.setUsuario('u1');
 })();
 
+// ── v315: baixa manual ──
+(function () {
+  S.setUsuario('u1');
+  verificar('v315 — assistente (só solicita) não dá baixa manual', !S.podeBaixaManual(), '');
+  S.setUsuario('u2');
+  const p = S.st.parcelas.find(function (x) { return x.status === 'aberto' && x.aprovacao === 'aprovado' && !S.emCursoDe(x.id).length &&
+    S.retencaoADiscriminar(x) < 0.01 && !S.tituloSigiloso(x); });
+  const r = S.baixaManual(p.id, { data: '2026-12-10', banco: D.bancos[0].id, obs: 'sócio' });
+  const pg = S.st.pagamentos.find(function (g) { return g.id === r.id; });
+  verificar('v315 — baixa manual quita o título como liquidado, sem fila de autorização', r.ok && p.status === 'pago' && pg.situacao === 'liquidado' && pg.baixa_manual === true, JSON.stringify(r));
+  const de = S.baixaManual(p.id, { data: '2026-12-10', banco: D.bancos[0].id });
+  verificar('v315 — título já pago não recebe outra baixa', !!de.erro, JSON.stringify(de));
+  S.setUsuario('u1');
+})();
+
 concluir();

@@ -91,6 +91,9 @@ ERP.dados = (function () {
     { id: 'lancar',        nome: 'Lançar título e nota',            grupo: 'Financeiro' },
     { id: 'pagar',         nome: 'Solicitar e registrar pagamento', grupo: 'Financeiro' },
     { id: 'aprovar',       nome: 'Aprovar pagamento',               grupo: 'Financeiro' },
+    /* v315: pagamento já feito fora do sistema (conta que só o sócio
+       acessa, extrato que não importa) — baixa direto como pago. */
+    { id: 'baixa_manual',  nome: 'Dar baixa manual (pagamento já feito fora do sistema)', grupo: 'Financeiro' },
     { id: 'cancelar',      nome: 'Cancelar parcela',                grupo: 'Financeiro' },
     { id: 'estornar',      nome: 'Estornar pagamento',              grupo: 'Financeiro' },
     { id: 'faturar',       nome: 'Importar notas e faturar',        grupo: 'Financeiro' },
