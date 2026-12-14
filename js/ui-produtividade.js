@@ -1330,7 +1330,13 @@ ERP.produtividade = (function () {
         return '<tr><td class="desc">' + U.esc(ERP.lancamento.nomeCredor(p.credor) || '—') + '</td>' +
           '<td class="num">' + qtd + '</td>' +
           '<td class="num">' + (ehProcedimento(p) ? '—' : Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0')) + '</td>' +
-          '<td class="num">' + U.brl(p.valor) + '</td>' +
+          '<td class="num">' + U.brl(p.valor) + (function () {
+            /* v313: com retenção na NF do PJ, o valor da linha já é o
+               líquido — mostra de onde ele vem. */
+            const rt = S.retencaoDoTitulo(p.id);
+            return rt && rt.retido > 0.004
+              ? '<div class="sub">NF ' + U.brl(rt.bruto) + ' − retido ' + U.brl(rt.retido) + '</div>' : '';
+          })() + '</td>' +
           '<td class="num">' + (pago > 0.004 ? U.brl(pago) : '—') + '</td>' +
           '<td><span class="badge ' + s.cls + '">' + s.txt + '</span>' +
             (s.motivo ? '<div class="sub">' + U.esc(s.motivo) + '</div>' : '') +

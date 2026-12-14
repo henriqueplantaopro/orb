@@ -695,7 +695,13 @@ ERP.contas = (function () {
     tb.querySelectorAll('[data-acao]').forEach(b => {
       b.addEventListener('click', function () {
         const { acao, id } = this.dataset;
-        ({ aprovar: aprovarUma, reprovar: abrirReprovar, pagar: abrirBaixa,
+        ({ aprovar: aprovarUma, reprovar: abrirReprovar,
+           pagar: function (pid) {
+             /* retido sem discriminar: discrimina primeiro, e a baixa abre em seguida */
+             if (S.retencaoADiscriminar(S.parcela(pid)) > 0.004) return abrirDiscriminar(pid, function () { abrirBaixa(pid); });
+             abrirBaixa(pid);
+           },
+           discriminar: function (pid) { abrirDiscriminar(pid); },
            autorizar: autorizarUm, desfazer: desfazerSolicitacao,
            editar: abrirEditar, efetivar: abrirEfetivar,
            cancelar: abrirCancelar, ver: abrirDetalhe, nf: abrirNF,
@@ -866,6 +872,10 @@ ERP.contas = (function () {
             : btn('Falta NF', 'btn-nf-falta', 'nf', p.id))
         : btn(temNf ? 'NF' : 'NF —', 'btn-nf-na', 'nf', p.id));
     }
+    /* v314: retenção lançada só pelo total — quem paga discrimina. */
+    if (p.status !== 'cancelado' && p.status !== 'pago' && S.retencaoADiscriminar(p) > 0.004 && (S.pode('pagar') || S.pode('lancar'))) {
+      b.push(btn('Discriminar retenção', 'btn-nf-falta', 'discriminar', p.id));
+    }
     b.push(btn('Ver', '', 'ver', p.id));
     return b.join('');
   }
@@ -907,36 +917,128 @@ ERP.contas = (function () {
       if (!atual) return 'parcela não encontrada';
       if (atual.status === 'pago') return 'a parcela já foi paga';
       if (S.pagoDe(id) > 0.004) return 'a parcela tem baixa parcial';
-      if (!S.pode('lancar')) return 'seu perfil não informa retenção';
+      if (!S.podeInformarRetencao(atual)) return 'seu perfil não informa retenção';
+      if (S.emCursoDe(id).length) return 'há pagamento em andamento';
       return null;
     };
 
+    /* v313: RETENÇÃO DIGITADA, NÃO SÓ LIDA DO XML.
+
+       A NF do médico PJ chega em PDF quase sempre, e a retenção (IR,
+       ISS…) só estava ao alcance de quem anexava XML. Sem ela, o
+       título ficava com o valor cheio e o pagamento do líquido não
+       batia na conciliação — e a saída era reimportar a produtividade,
+       perdendo as NFs já anexadas dos outros médicos.
+
+       Aqui a pessoa digita o retido por tributo; o XML, quando há,
+       só preenche os campos. A tela mostra bruto, retido e o que o
+       médico/fornecedor passa a receber antes de salvar. */
+    const TRIBS = ['IRRF', 'ISS', 'INSS', 'PIS', 'COFINS', 'CSLL'];
+    const retAtual = S.retencaoDoTitulo(id) || { bruto: p.valor, retido: 0, liquido: p.valor, por_tributo: {}, em_guia: false };
+    const lerCampos = function () {
+      const discr = TRIBS.map(function (t) { return { tributo: t, valor: U.parseValor(U.val('nf-ret-' + t) || '0') || 0 }; })
+        .filter(function (r) { return r.valor > 0.004; });
+      if (discr.length) return discr;
+      /* v314: sem discriminar — só o total. O financeiro distribui
+         por tributo na hora de pagar. */
+      const tot = U.parseValor(U.val('nf-ret-total') || '0') || 0;
+      return tot > 0.004 ? [{ tributo: 'A_DISCRIMINAR', valor: tot }] : [];
+    };
+    let leituraPdf = null;   // o que a leitura do PDF disse, para a tela explicar
+    const mudouRet = function () {
+      const novos = lerCampos();
+      const a = retAtual.por_tributo;
+      if (novos.length !== Object.keys(a).length) return true;
+      return novos.some(function (r) { return Math.abs((a[r.tributo] || 0) - r.valor) > 0.004; });
+    };
+    const resumoRet = function () {
+      const el = U.el('nf-ret-resumo');
+      if (!el) return;
+      const soma = Math.round(lerCampos().reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100;
+      const liq = Math.round((retAtual.bruto - soma) * 100) / 100;
+      el.innerHTML = 'Valor da nota (bruto) <b>' + U.brl(retAtual.bruto) + '</b> · retido <b>' + U.brl(soma) +
+        '</b> · ' + (p.origem === 'produtividade' ? 'o médico' : 'o fornecedor') + ' recebe <b' +
+        (liq <= 0 ? ' style="color:var(--red,#962d22)"' : '') + '>' + U.brl(liq) + '</b>';
+    };
     const blocoRetencao = function () {
       const cx = U.el('nf-ret-box');
       if (!cx) return;
-      if (!retSugeridas || !retSugeridas.length) { cx.innerHTML = ''; return; }
-      const soma = retSugeridas.reduce(function (a, r) { return Math.round((a + r.valor) * 100) / 100; }, 0);
-      const trava = impedimentoRetencao();
+      const trava = retAtual.em_guia ? 'a retenção já foi recolhida em guia' : impedimentoRetencao();
+      const sugeridas = retSugeridas && retSugeridas.length ? retSugeridas : null;
+      const valorDe = function (t) {
+        if (sugeridas) {
+          return sugeridas.filter(function (r) { return r.tributo === t; })
+            .reduce(function (a, r) { return a + r.valor; }, 0);
+        }
+        return retAtual.por_tributo[t] || 0;
+      };
       cx.innerHTML =
-        '<div class="nf-lida" style="margin-top:10px"><b>A nota traz retenção de imposto.</b>' +
-          '<div style="margin-top:4px">' + retSugeridas.map(function (r) {
-            return U.esc(r.tributo) + ' ' + U.brl(r.valor); }).join(' &nbsp;·&nbsp; ') +
-          ' &nbsp;=&nbsp; <b>' + U.brl(soma) + '</b></div>' +
+        '<div class="nf-lida" style="margin-top:10px"><b>Retenção de impostos na nota</b>' +
+          (sugeridas ? ' <span class="sub">— preenchida pela leitura da nota; confira</span>' : '') +
+          (leituraPdf && !leituraPdf.reconhecido
+            ? '<div class="ajuda" style="color:var(--amber,#8a6d00)">Não reconheci os tributos retidos nesta nota (' +
+              U.esc(leituraPdf.motivo || 'leiaute diferente') + ').' +
+              (leituraPdf.total > 0.004 ? ' O total das retenções que a nota mostra (' + U.brl(leituraPdf.total) +
+                ') já está no campo "Total retido".' : ' Se houver retenção, digite o total retido.') +
+              ' O financeiro discrimina por tributo na hora de pagar.</div>' : '') +
+          (leituraPdf && leituraPdf.reconhecido && !sugeridas
+            ? '<div class="ajuda">Li a nota: sem retenção de impostos.</div>' : '') +
+          (leituraPdf && leituraPdf.bruto > 0.004 && Math.abs(leituraPdf.bruto - retAtual.bruto) > 0.01
+            ? '<div class="ajuda" style="color:var(--red,#962d22)">Atenção: a nota é de ' + U.brl(leituraPdf.bruto) +
+              ' e o valor a pagar neste título é ' + U.brl(retAtual.bruto) + '. Confira antes de salvar.</div>' : '') +
           (trava
-            ? '<div class="ajuda">Não dá para lançar agora porque ' + U.esc(trava) + '. ' +
-              'Os valores ficam aqui para conferência; a retenção se lança pelo título, ' +
-              'estornando o pagamento antes.</div>'
-            : '<label style="font-weight:400;margin-top:6px;display:flex;gap:7px;align-items:flex-start">' +
-              '<input type="checkbox" id="nf-ret-usar" style="width:auto" checked> ' +
-              'Lançar estas retenções no título. O fornecedor passa a receber ' +
-              U.brl(Math.round((p.valor - soma) * 100) / 100) + ' e o imposto fica retido.</label>') +
+            ? '<div class="ajuda">Não dá para mexer na retenção agora porque ' + U.esc(trava) + '.' +
+              (retAtual.retido > 0.004 ? ' Retido hoje: ' + U.brl(retAtual.retido) + '.' : '') + '</div>'
+            : '<div class="row3" style="margin-top:6px">' + TRIBS.map(function (t) {
+                const v = valorDe(t);
+                return '<div><label for="nf-ret-' + t + '" style="font-weight:400">' + t + '</label>' +
+                  '<input class="num" id="nf-ret-' + t + '" inputmode="decimal" placeholder="0,00" value="' +
+                  (v > 0.004 ? U.num(v) : '') + '"></div>';
+              }).join('') + '</div>' +
+              '<div class="row3" style="margin-top:6px"><div><label for="nf-ret-total" style="font-weight:400">' +
+                'Total retido (sem discriminar)</label><input class="num" id="nf-ret-total" inputmode="decimal" placeholder="0,00" value="' +
+                (function () {
+                  if (sugeridas) return '';
+                  if (leituraPdf && !leituraPdf.reconhecido && leituraPdf.total > 0.004) return U.num(leituraPdf.total);
+                  const g = retAtual.por_tributo.A_DISCRIMINAR || 0;
+                  return g > 0.004 ? U.num(g) : '';
+                })() + '"></div>' +
+                '<div style="grid-column:span 2" class="ajuda">Use quando não souber quanto é de cada imposto. ' +
+                'Preencher os campos acima limpa este, e vice-versa.</div></div>' +
+              '<div class="ajuda" id="nf-ret-resumo" style="margin-top:6px"></div>') +
         '</div>';
+      if (!trava) {
+        cx.querySelectorAll('input').forEach(function (inp) {
+          inp.addEventListener('input', function () {
+            /* um jeito ou outro: discriminado OU total */
+            if (inp.id === 'nf-ret-total') { if (inp.value.trim()) TRIBS.forEach(function (t) { U.setVal('nf-ret-' + t, ''); }); }
+            else if (inp.value.trim()) U.setVal('nf-ret-total', '');
+            resumoRet();
+          });
+        });
+        resumoRet();
+      }
     };
 
     /* Lê o XML para saber se tem retenção. Só XML: do PDF não se
        extrai isso com confiança, e um palpite sobre imposto retido
        vira guia errada. */
     const lerRetencoesDoArquivo = function (arq) {
+      leituraPdf = null;
+      /* v314: a NFS-e do médico vem em PDF (DANFSe nacional, leiaute
+         fixo) — os tributos retidos são lidos da própria nota. */
+      if (/\.pdf$/i.test(arq.name) && ERP.danfe && ERP.danfe.retencoesNFSe) {
+        retSugeridas = null;
+        const este = arq;
+        arq.arrayBuffer().then(function (buf) { return ERP.danfe.retencoesNFSe(buf); }).then(function (r) {
+          const atual = U.el('nf-arq') && U.el('nf-arq').files && U.el('nf-arq').files[0];
+          if (atual !== este) return;            // trocou de arquivo no meio da leitura
+          leituraPdf = r || null;
+          retSugeridas = r && r.reconhecido && r.retencoes.length ? r.retencoes : null;
+          blocoRetencao();
+        }, function () { leituraPdf = { reconhecido: false, motivo: 'não consegui ler o PDF' }; blocoRetencao(); });
+        return;
+      }
       if (!/\.xml$/i.test(arq.name)) { retSugeridas = null; return blocoRetencao(); }
       const fr = new FileReader();
       fr.onload = function () {
@@ -1014,12 +1116,17 @@ ERP.contas = (function () {
              perder o anexo por causa de uma retenção recusada
              obrigaria a anexar tudo de novo. O recado é separado. */
           let avisoRet = '';
-          const usar = U.el('nf-ret-usar');
-          if (usar && usar.checked && retSugeridas && retSugeridas.length) {
-            const rr = S.informarRetencao(id, { retencoes: retSugeridas });
+          if (U.el('nf-ret-' + TRIBS[0]) && mudouRet()) {
+            const rr = S.informarRetencao(id, { retencoes: lerCampos(), valor_bruto: retAtual.bruto,
+              documento: U.val('nf-doc') || undefined });
             avisoRet = rr.erro
               ? ' A nota foi salva, mas a retenção não: ' + rr.erro
-              : ' Retenção lançada — o fornecedor recebe ' + U.brl(rr.parcela ? rr.parcela.valor : 0) + '.';
+              : rr.retido > 0.004
+                ? ' Retenção de ' + U.brl(rr.retido) + ' lançada — ' + (p.origem === 'produtividade' ? 'o médico' : 'o fornecedor') +
+                  ' recebe ' + U.brl(rr.liquido) + '.' +
+                  (lerCampos().some(function (r) { return r.tributo === 'A_DISCRIMINAR'; })
+                    ? ' O financeiro discrimina por tributo antes de pagar.' : '')
+                : ' Retenção retirada — volta a receber ' + U.brl(rr.liquido) + '.';
           }
           ERP.app.fecharModal();
           ERP.app.atualizarContadores();
@@ -1049,6 +1156,7 @@ ERP.contas = (function () {
           });
         }); };
         ligarDocs();
+        blocoRetencao();
         if (U.el('nf-doc-arq')) U.el('nf-doc-arq').addEventListener('change', async function () {
           const tipo = U.val('nf-doc-tipo') || 'outro';
           const fs = Array.prototype.slice.call(this.files || []);
@@ -2549,6 +2657,49 @@ ERP.contas = (function () {
     });
   }
 
-  return { montar, render, importarPlanilha, preFiltrar, verDetalhe: abrirDetalhe, voltarPagamento: abrirVoltarPagamento, verNota, saldoBancarioResumoHTML, abrirAba,
+  /* ── v314: DISCRIMINAR A RETENÇÃO NA HORA DE PAGAR ─────────────
+     A NF veio com retenção que o sistema não reconheceu, e quem
+     lançou registrou só o total. O valor do médico/fornecedor já está
+     certo; aqui se diz quanto é de cada imposto, para cada parte cair
+     na guia certa. Tem de fechar no centavo com o total. */
+  function abrirDiscriminar(pid, depois) {
+    const p = S.parcela(pid);
+    if (!p) return;
+    const total = S.retencaoADiscriminar(p);
+    const TR = S.TRIBUTOS_DISCRIMINAVEIS;
+    const anexo = S.anexoDaParcela(p);
+    ERP.app.modal({
+      titulo: 'Discriminar a retenção · ' + U.esc(ERP.lancamento.nomeCredor(p.credor) || ''),
+      corpo: '<p>A nota tem <b>' + U.brl(total) + '</b> retidos, lançados sem dizer de qual imposto. ' +
+          'Distribua por tributo (confira na NF). O valor a pagar não muda: ' + U.brl(p.valor) + '.</p>' +
+        (anexo && !anexo.so_nome ? '<button class="btn-sm" id="dr-ver-nf">Abrir a NF</button>' : '') +
+        '<div class="row3" style="margin-top:8px">' + TR.map(function (t) {
+          return '<div><label for="dr-' + t + '">' + t + '</label><input class="num" id="dr-' + t + '" inputmode="decimal" placeholder="0,00"></div>';
+        }).join('') + '</div>' +
+        '<div class="ajuda" id="dr-soma" style="margin-top:6px"></div>',
+      acoes: [{ txt: depois ? 'Discriminar e seguir para o pagamento' : 'Discriminar', cls: 'btn-aprovar', fn: function () {
+        const lista = TR.map(function (t) { return { tributo: t, valor: U.parseValor(U.val('dr-' + t) || '0') || 0 }; });
+        const r = S.discriminarRetencao(pid, lista);
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        render();
+        ERP.app.aviso('Retenção discriminada: ' + r.retencoes.map(function (x) { return x.tributo + ' ' + U.brl(x.valor); }).join(', ') + '.', 'ok');
+        if (typeof depois === 'function') depois();
+      } }],
+      aposAbrir: function () {
+        const soma = function () {
+          const s2 = Math.round(TR.reduce(function (a, t) { return a + (U.parseValor(U.val('dr-' + t) || '0') || 0); }, 0) * 100) / 100;
+          const falta = Math.round((total - s2) * 100) / 100;
+          U.el('dr-soma').innerHTML = 'Distribuído ' + U.brl(s2) + ' de ' + U.brl(total) +
+            (Math.abs(falta) > 0.004 ? ' · <b style="color:var(--red,#962d22)">' + (falta > 0 ? 'faltam ' : 'passou ') + U.brl(Math.abs(falta)) + '</b>' : ' · fechado');
+        };
+        TR.forEach(function (t) { U.el('dr-' + t).addEventListener('input', soma); });
+        soma();
+        if (U.el('dr-ver-nf')) U.el('dr-ver-nf').addEventListener('click', function () { verNota(p); });
+      }
+    });
+  }
+
+  return { montar, render, importarPlanilha, abrirDiscriminar, preFiltrar, verDetalhe: abrirDetalhe, voltarPagamento: abrirVoltarPagamento, verNota, saldoBancarioResumoHTML, abrirAba,
            abrirNF: abrirNF, editar: abrirEditar };
 })();
