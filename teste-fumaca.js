@@ -12792,6 +12792,8 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v309 — a mesma planilha não entra duas vezes', de.erro && de.erros.length === 2 && /já importada/.test(de.erros[0].erro), JSON.stringify(de));
   const rep = S.conferirImportacaoTitulos([L[0], Object.assign({}, L[0], { linha: 9 })]);
   verificar('v309 — linha repetida dentro da planilha é apontada', rep.some(function (e) { return e.linha === 9 && /repetida/.test(e.erro); }), JSON.stringify(rep));
+  const mesesDif = S.conferirImportacaoTitulos([Object.assign({}, L[1], { linha: 10, comp: '2026-08' }), Object.assign({}, L[1], { linha: 11, comp: '2026-09' })]);
+  verificar('v311 — mesmo fornecedor, valor e vencimento, competências diferentes: não é repetida', !mesesDif.length, JSON.stringify(mesesDif));
   S.setUsuario('u5');
   const semPerm = S.pode('lancar') ? { erro: 'ok' } : S.importarTitulosLote(L);
   verificar('v309 — perfil sem "lançar" não importa', !!semPerm.erro, JSON.stringify(semPerm));

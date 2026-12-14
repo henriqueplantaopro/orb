@@ -1162,6 +1162,12 @@ ERP.persistencia = (function () {
       const o = doBanco(l, nome);
       Object.keys(l.extra).forEach(function (k) {
         if (l.extra[k] === null || cols.indexOf(k) >= 0) return;
+        /* v310: `extra` dentro do extra é o resíduo antigo que o
+           `doBanco` descarta DE PROPÓSITO desde a v302. Não é campo
+           perdido — contá-lo acendia a faixa vermelha "não foi
+           gravado no banco" em toda carga, para empresas, centros e
+           o que mais tivesse o aninhamento velho, sem nada errado. */
+        if (k === 'extra') return;
         if (o[k] === undefined) perdidos[k] = true;
       });
     });
@@ -2258,7 +2264,7 @@ ERP.persistencia = (function () {
     if (sombra[nome]) delete sombra[nome][id];
   }
 
-  return { iniciar: iniciar, reservarIds: reservarIds, sincronizar: sincronizar, carregar: carregar, preBuscar: preBuscar,
+  return { iniciar: iniciar, camposPerdidos: camposPerdidos, reservarIds: reservarIds, sincronizar: sincronizar, carregar: carregar, preBuscar: preBuscar,
            limparMovimentoLocal: limparMovimentoLocal,
            aindaNaoGravados: aindaNaoGravados, refotografar: refotografar,
            esquecerDaFoto: esquecerDaFoto, gravando: () => salvando,
