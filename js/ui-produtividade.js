@@ -12,7 +12,10 @@ ERP.produtividade = (function () {
   let partesPendentes = [];   // v304: as outras partes do mesmo arquivo (Cálculo Iron: FUP, APS)
   let loteAberto = null;
   let fLote = {};   // filtros da aba de lançamentos
-  let soFicaramParaTras = true; /* v268: abre filtrado */   // aba Pendentes: só quem ficou de fora de fechamento já pago   // id do lote (já lançado) aberto no detalhe
+  let soFicaramParaTras = true; /* v268: abre filtrado */
+  /* v316: projetos abertos na aba Pendentes. Começa tudo fechado —
+     a lista de médicos de todos os projetos juntos não se lia. */
+  const ppAbertos = new Set();   // aba Pendentes: só quem ficou de fora de fechamento já pago   // id do lote (já lançado) aberto no detalhe
 
   /* ── HISTÓRICO (v269) ───────────────────────────────────
      Só o administrador. Lê a aba "Lançar" da planilha de histórico
@@ -737,7 +740,9 @@ ERP.produtividade = (function () {
           (soFicaramParaTras ? 'Ver todos os pendentes' : 'Só quem ficou para trás em fechamento já pago (' +
             linhas.filter(function (x) { return x.loteTevePagamento; }).length + ')') + '</button>' +
       '</div>' +
-      '<div class="ajuda">' + mostrar.length + ' médico(s) · ' + U.brl(total) + ' em aberto</div>' +
+      '<div class="ajuda">' + mostrar.length + ' médico(s) · ' + U.brl(total) + ' em aberto' +
+        (mostrar.length ? ' · clique no projeto para ver os médicos · ' +
+          '<a href="#" id="pp-abrir-todos">abrir todos</a> · <a href="#" id="pp-fechar-todos">fechar todos</a>' : '') + '</div>' +
       (mostrar.length
         ? '<table><thead><tr><th>Médico</th><th>Regime</th><th>Projeto</th><th>Competência</th><th class="num">Valor</th>' +
           '<th class="num">Pago</th><th class="num">Falta</th><th>Situação</th><th>Trava</th><th></th></tr></thead><tbody>' +
@@ -757,9 +762,20 @@ ERP.produtividade = (function () {
             return ordem.map(function (k) {
               const g = grupos[k];
               const tot = Math.round(g.reduce(function (a, x) { return a + x.saldo; }, 0) * 100) / 100;
-              return '<tr class="cn-grupo"><td colspan="6"><b>' + U.esc(k) + '</b> <span class="sub">· ' + g.length +
-                  ' médico(s)</span></td><td class="num"><b>' + U.brl(tot) + '</b></td><td colspan="3"></td></tr>' +
-                g.map(linhaPendente).join('');
+              const ab = ppAbertos.has(k);
+              /* v316: o projeto é uma linha só; os médicos ficam
+                 escondidos e aparecem ao clicar. O cabeçalho já diz o
+                 que importa sem abrir: quantos, quanto falta e quantas
+                 notas estão faltando. */
+              const faltaNf = g.filter(function (x) {
+                return S.regimeExigeNota(S.regimeDoCredor(x.p.credor)) && !S.temNota(x.p); }).length;
+              const travados = g.filter(function (x) { return x.trava.length; }).length;
+              return '<tr class="cn-grupo pp-grupo" data-pp-proj="' + U.esc(k) + '" style="cursor:pointer" title="' +
+                  (ab ? 'Esconder' : 'Ver') + ' os médicos deste projeto"><td colspan="6"><b>' + (ab ? '▾ ' : '▸ ') + U.esc(k) +
+                  '</b> <span class="sub">· ' + g.length + ' médico(s)' +
+                  (faltaNf ? ' · ' + faltaNf + ' sem NF' : '') + (travados ? ' · ' + travados + ' com trava' : '') +
+                  '</span></td><td class="num"><b>' + U.brl(tot) + '</b></td><td colspan="3"></td></tr>' +
+                (ab ? g.map(linhaPendente).join('') : '');
             }).join('');
           })() + '</tbody></table>'
         : '<div class="vazio"><strong>Ninguém pendente.</strong>' + (soFicaramParaTras
@@ -816,6 +832,21 @@ ERP.produtividade = (function () {
            pessoa anexa a nota e a tela continua dizendo que falta. */
         ERP.contas.abrirNF(this.dataset.lpNf, function () { renderPendentes(); });
       });
+    });
+    document.querySelectorAll('#pr-aba-pendentes [data-pp-proj]').forEach(function (tr) {
+      tr.addEventListener('click', function () {
+        const k = this.dataset.ppProj;
+        if (ppAbertos.has(k)) ppAbertos.delete(k); else ppAbertos.add(k);
+        renderPendentes();
+      });
+    });
+    if (U.el('pp-abrir-todos')) U.el('pp-abrir-todos').addEventListener('click', function (e) {
+      e.preventDefault();
+      document.querySelectorAll('#pr-aba-pendentes [data-pp-proj]').forEach(function (tr) { ppAbertos.add(tr.dataset.ppProj); });
+      renderPendentes();
+    });
+    if (U.el('pp-fechar-todos')) U.el('pp-fechar-todos').addEventListener('click', function (e) {
+      e.preventDefault(); ppAbertos.clear(); renderPendentes();
     });
     if (U.el('pp-so-atras')) U.el('pp-so-atras').addEventListener('click', function () { soFicaramParaTras = !soFicaramParaTras; renderPendentes(); });
   }
