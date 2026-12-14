@@ -155,6 +155,11 @@ ERP.contas = (function () {
     U.el('lote-vencidas').addEventListener('click', selecionarVencidas);
     U.el('lote-limpar').addEventListener('click', () => { selecionadas.clear(); render(); });
     U.el('btn-exportar-contas').addEventListener('click', exportar);
+    const bImp = U.el('btn-importar-contas');
+    if (bImp) {
+      bImp.style.display = S.pode('lancar') ? '' : 'none';
+      bImp.addEventListener('click', importarPlanilha);
+    }
     U.el('btn-imprimir-contas').addEventListener('click', function () { window.print(); });
     document.querySelectorAll('#ct-aba-nav button').forEach(function (b) {
       b.addEventListener('click', function () { aplicarAba(this.dataset.ctaba); });
@@ -2381,6 +2386,169 @@ ERP.contas = (function () {
   /* A produtividade abre a MESMA janela de nota fiscal, em vez de
      ter uma cópia sua. Duas janelas para o mesmo ato acabariam
      divergindo — e é nesta que a sugestão de retenção mora. */
-  return { montar, render, preFiltrar, verDetalhe: abrirDetalhe, voltarPagamento: abrirVoltarPagamento, verNota, saldoBancarioResumoHTML, abrirAba,
+  /* ── v309: importar contas a pagar de uma planilha ──────────
+     Lê a aba "Títulos a lançar" (o modelo que a prévia da importação do
+     TOTVS gera), mostra o que vai entrar e só lança quando TODAS as
+     linhas estão certas. Quem decide fornecedor, natureza, centro e
+     empresa é a planilha — corrigida lá, não aqui —, e a conferência
+     é a mesma do store, que recusa o lote inteiro se uma linha falhar.
+
+     Fornecedor e empresa vêm pelo CÓDIGO (as colunas técnicas no fim
+     da planilha): nome de fornecedor varia de grafia, código não. O
+     centro vem pelo NOME, porque é o campo que a pessoa corrige à mão
+     na planilha; o código é só a reserva. */
+  function chaveCab(s) {
+    return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ').trim();
+  }
+  function lerLinhaImportacao(row, i) {
+    const k = {};
+    Object.keys(row).forEach(function (h) { k[chaveCab(h)] = row[h]; });
+    const txt = v => String(v === undefined || v === null ? '' : v).trim();
+    const iso = function (v) {
+      if (v instanceof Date && !isNaN(v)) {
+        return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
+      }
+      /* Data do Excel chega como número de série (dias desde
+         30/12/1899). Convertida em UTC: pelo fuso local, 25/11 virava
+         24/11 — o mesmo dia a menos que o leitor com `cellDates`
+         produzia. */
+      if (typeof v === 'number' && v > 20000 && v < 80000) {
+        const d = new Date((Math.round(v) - 25569) * 86400000);
+        return d.toISOString().slice(0, 10);
+      }
+      const m = txt(v).match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      if (m) return m[3] + '-' + m[2] + '-' + m[1];
+      return txt(v).slice(0, 10);
+    };
+    const comp = function (v) {
+      if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0');
+      const s2 = txt(v);
+      let m = s2.match(/^(\d{1,2})\/(\d{4})$/);
+      if (m) return m[2] + '-' + m[1].padStart(2, '0');
+      m = s2.match(/^(\d{4})-(\d{2})/);
+      return m ? m[1] + '-' + m[2] : s2;
+    };
+    const valor = function (v) {
+      if (typeof v === 'number') return Math.round(v * 100) / 100;
+      const s2 = txt(v).replace(/[R$\s]/g, '');
+      return Math.round(Number(s2.indexOf(',') >= 0 ? s2.replace(/\./g, '').replace(',', '.') : s2) * 100) / 100;
+    };
+    const conta = function (v) {
+      /* O Excel transforma "6.10" em 6,1 quando a célula vira número. */
+      if (typeof v === 'number') {
+        const c = Math.round(v * 100);
+        return Math.floor(c / 100) + '.' + String(c % 100).padStart(2, '0');
+      }
+      return txt(v);
+    };
+    const nomeCentro = txt(k['centro de custo']);
+    const porNome = D.centros.find(function (c) { return c.nome === nomeCentro || c.curto === nomeCentro; });
+    const codCr = txt(k['codigo fornecedor']);
+    const nomeCr = txt(k['fornecedor no erp']);
+    const cr = (codCr && D.credor(codCr)) ||
+      D.credores.find(function (c) { return c.nome === nomeCr; });
+    const codEmp = txt(k['codigo empresa']);
+    const nomeEmp = txt(k['empresa']);
+    const emp = D.empresas.find(function (e) { return e.id === codEmp; }) ||
+      D.empresas.find(function (e) { return e.apelido === nomeEmp; });
+    return {
+      linha: txt(k['linha totvs']) || (i + 2),
+      credor: cr ? cr.id : '', credor_nome: nomeCr,
+      empresa: emp ? emp.id : '', empresa_nome: nomeEmp,
+      documento: txt(k['documento']),
+      descricao: txt(k['descricao']),
+      comp: comp(k['competencia']),
+      venc: iso(k['vencimento']),
+      valor: valor(k['valor']),
+      conta: conta(k['natureza']),
+      centro: porNome ? porNome.id : txt(k['codigo centro']),
+      centro_nome: nomeCentro
+    };
+  }
+  function importarPlanilha() {
+    if (!S.pode('lancar')) return ERP.app.aviso('Seu perfil não lança contas a pagar.', 'erro');
+    let linhas = [];
+    const desenhar = function (erros) {
+      const porLinha = {};
+      (erros || []).forEach(function (e) { (porLinha[e.linha] = porLinha[e.linha] || []).push(e.erro); });
+      const total = linhas.reduce(function (a, l) { return a + (Number(l.valor) || 0); }, 0);
+      const ruins = Object.keys(porLinha).length;
+      U.el('imp-saida').innerHTML =
+        '<div class="ajuda" style="margin:10px 0">' + linhas.length + ' título(s) · ' + U.brl(total) +
+          (ruins ? ' · <b style="color:var(--red,#962d22)">' + ruins + ' linha(s) com problema — corrija na planilha e escolha o arquivo de novo</b>'
+                 : ' · tudo conferido') + '</div>' +
+        '<div style="max-height:52vh;overflow:auto"><table class="rel"><thead><tr>' +
+          '<th>Linha</th><th>Fornecedor</th><th>Documento</th><th>Comp.</th><th>Vencimento</th>' +
+          '<th class="num">Valor</th><th>Natureza</th><th>Centro de custo</th><th>Empresa</th><th>Conferência</th>' +
+        '</tr></thead><tbody>' +
+        linhas.map(function (l) {
+          const e = porLinha[l.linha];
+          return '<tr' + (e ? ' style="background:var(--red-bg,#f8edeb)"' : '') + '>' +
+            '<td>' + U.esc(l.linha) + '</td>' +
+            '<td>' + U.esc(l.credor ? (D.credor(l.credor) || {}).nome : l.credor_nome) + '</td>' +
+            '<td>' + U.esc(l.documento || 'sem NF') + '</td>' +
+            '<td>' + U.esc(/^\d{4}-\d{2}$/.test(l.comp) ? U.fComp(l.comp) : l.comp) + '</td>' +
+            '<td>' + U.esc(/^\d{4}-\d{2}-\d{2}$/.test(l.venc) ? U.fData(l.venc) : l.venc) + '</td>' +
+            '<td class="num">' + U.num(l.valor) + '</td>' +
+            '<td>' + U.esc(l.conta) + '</td>' +
+            '<td>' + U.esc(l.centro_nome || ((D.centro(l.centro) || {}).nome) || '') + '</td>' +
+            '<td>' + U.esc(l.empresa ? (D.empresas.find(function (x) { return x.id === l.empresa; }) || {}).apelido : l.empresa_nome) + '</td>' +
+            '<td>' + (e ? U.esc(e.join('; ')) : 'ok') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+      const b = U.el('imp-lancar');
+      if (b) {
+        b.disabled = !linhas.length || !!ruins;
+        b.textContent = linhas.length ? 'Lançar ' + linhas.length + ' título(s) — ' + U.brl(total) : 'Lançar';
+      }
+    };
+    ERP.app.modal({
+      titulo: 'Importar contas a pagar de planilha',
+      largo: true,
+      corpo: '<div class="ajuda">Use o modelo da prévia de importação (aba <b>Títulos a lançar</b>). ' +
+        'Cada linha vira um título em aberto, com uma parcela. Se alguma linha tiver problema, nada é lançado.</div>' +
+        '<input type="file" id="imp-arq" accept=".xlsx,.xls" aria-label="Planilha de contas a pagar" style="margin-top:10px">' +
+        '<div id="imp-saida"></div>',
+      acoes: [{ txt: 'Lançar', cls: 'btn-aprovar', fn: function () {
+        const b = U.el('imp-lancar'); if (b) b.disabled = true;
+        const r = S.importarTitulosLote(linhas);
+        if (r.erro) { desenhar(r.erros || []); return ERP.app.aviso(r.erro, 'erro'); }
+        ERP.app.fecharModal();
+        render();
+        ERP.app.aviso(r.lancados + ' título(s) lançado(s).' +
+          (r.falhas.length ? ' Não entraram ' + r.falhas.length + ': ' +
+            r.falhas.map(function (f) { return 'linha ' + f.linha + ' (' + f.erro + ')'; }).join('; ') : ''),
+          r.falhas.length ? 'erro' : 'ok');
+      } }],
+      aposAbrir: function () {
+        const rod = document.querySelector('#modal-fundo .rodape .btn-aprovar');
+        if (rod) { rod.id = 'imp-lancar'; rod.disabled = true; }
+        U.el('imp-arq').addEventListener('change', function () {
+          const f = this.files && this.files[0];
+          if (!f) return;
+          const leitor = new FileReader();
+          leitor.onload = function () {
+            try {
+              const wb = XLSX.read(new Uint8Array(leitor.result), { type: 'array' });
+              const nome = wb.SheetNames.find(function (n) { return chaveCab(n) === 'titulos a lancar'; }) || wb.SheetNames[0];
+              const rows = XLSX.utils.sheet_to_json(wb.Sheets[nome], { defval: '' })
+                .filter(function (r) {
+                  const k = {}; Object.keys(r).forEach(function (h) { k[chaveCab(h)] = r[h]; });
+                  return String(k['fornecedor no erp'] || '').trim() !== '';
+                });
+              linhas = rows.map(lerLinhaImportacao);
+              desenhar(S.conferirImportacaoTitulos(linhas));
+            } catch (e) {
+              linhas = [];
+              U.el('imp-saida').innerHTML = '<div class="dif">Não consegui ler a planilha: ' + U.esc(e.message) + '</div>';
+            }
+          };
+          leitor.readAsArrayBuffer(f);
+        });
+      }
+    });
+  }
+
+  return { montar, render, importarPlanilha, preFiltrar, verDetalhe: abrirDetalhe, voltarPagamento: abrirVoltarPagamento, verNota, saldoBancarioResumoHTML, abrirAba,
            abrirNF: abrirNF, editar: abrirEditar };
 })();

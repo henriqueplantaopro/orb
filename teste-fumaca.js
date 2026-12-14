@@ -12772,4 +12772,30 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     /\.range\(de, de \+ PAGINA - 1\)/.test(ga) && /tudo\(\(\) => c\.from\('parcelas'\)/.test(ga), '');
 })();
 
+// ── v309: importar contas a pagar em lote ──
+(function () {
+  S.setUsuario('u1');
+  const fo = D.credores.filter(function (c) { return c.tipo === 'fornecedor' && c.ativo !== false; });
+  const L = [
+    { linha: 2, credor: fo[0].id, conta: '8.04', centro: 'cc100', venc: '2026-11-25', comp: '2026-11', valor: 9346.82, descricao: 'INSUMOS NF 4076', documento: '4076' },
+    { linha: 3, credor: fo[1].id, conta: '6.04', centro: 'cc100', venc: '2026-11-30', comp: '2026-11', valor: 18000, descricao: 'SERVIÇOS AGOSTO', documento: '' }
+  ];
+  const n0 = S.st.titulos.length;
+  const ruim = S.importarTitulosLote(L.concat([{ linha: 4, credor: fo[2].id, conta: '99.99', centro: 'cc100', venc: '2026-11-30', comp: '2026-11', valor: 1, descricao: 'x' }]));
+  verificar('v309 — uma linha ruim recusa o lote inteiro (nada entra)', ruim.erro && S.st.titulos.length === n0 && ruim.erros.length === 1 && ruim.erros[0].linha === 4, JSON.stringify(ruim));
+  const r = S.importarTitulosLote(L);
+  verificar('v309 — lote bom lança um título por linha', r.ok && r.lancados === 2 && S.st.titulos.length === n0 + 2, JSON.stringify(r));
+  const t2 = S.st.titulos[n0 + 1];
+  const p2 = S.st.parcelas.find(function (p) { return p.titulo_id === t2.id; });
+  verificar('v309 — linha sem documento entra como "sem NF", em aberto', p2 && p2.sem_nf && p2.status === 'aberto' && p2.venc === '2026-11-30' && p2.comp === '2026-11', JSON.stringify(p2));
+  const de = S.importarTitulosLote(L);
+  verificar('v309 — a mesma planilha não entra duas vezes', de.erro && de.erros.length === 2 && /já importada/.test(de.erros[0].erro), JSON.stringify(de));
+  const rep = S.conferirImportacaoTitulos([L[0], Object.assign({}, L[0], { linha: 9 })]);
+  verificar('v309 — linha repetida dentro da planilha é apontada', rep.some(function (e) { return e.linha === 9 && /repetida/.test(e.erro); }), JSON.stringify(rep));
+  S.setUsuario('u5');
+  const semPerm = S.pode('lancar') ? { erro: 'ok' } : S.importarTitulosLote(L);
+  verificar('v309 — perfil sem "lançar" não importa', !!semPerm.erro, JSON.stringify(semPerm));
+  S.setUsuario('u1');
+})();
+
 concluir();

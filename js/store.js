@@ -26786,6 +26786,73 @@ ERP.store = (function () {
     st.usuarioId = guardaUsuario;
   }
 
+  /* ── v309: importar contas a pagar em lote (planilha) ──────
+     Para trazer o contas a pagar de outro sistema (o TOTVS) sem
+     digitar título por título. Cada linha vira um título com uma
+     parcela, pelo MESMO `criarTitulo` do lançamento manual: as travas
+     de natureza, centro, competência fechada e previsão substituída
+     valem igual.
+
+     Tudo ou nada na conferência: se uma linha tem problema (fornecedor
+     que não existe, natureza fora do plano, data inválida), NADA entra
+     e a pessoa vê a lista do que corrigir. Lançar metade de uma
+     planilha deixa a dúvida de quais entraram — e reimportar a mesma
+     planilha depois dobraria a outra metade.
+
+     `origem_ref` é a impressão digital da linha (fornecedor + documento
+     + vencimento + valor): a mesma planilha importada duas vezes é
+     recusada pela trava de duplicidade de importação. */
+  function refImportacao(l) {
+    return 'importacao|' + l.credor + '|' + String(l.documento || '').trim() + '|' + l.venc + '|' +
+      String(Math.round(Number(l.valor) * 100));   // centavos: chave de máquina, não exibida
+  }
+  function conferirImportacaoTitulos(linhas) {
+    const erros = [];
+    const vistos = {};
+    (linhas || []).forEach(function (l, i) {
+      const n = l.linha || (i + 1);
+      const err = function (m) { erros.push({ linha: n, erro: m }); };
+      if (!l.credor || !D.credor(l.credor)) return err('fornecedor não encontrado no cadastro');
+      if (!l.conta || !D.plano.some(function (c) { return c.cod === l.conta; })) return err('natureza ' + (l.conta || '(vazia)') + ' não existe no plano de contas');
+      if (!l.centro || !D.centro(l.centro)) return err('centro de custo não encontrado');
+      if (l.empresa && !D.empresas.some(function (e) { return e.id === l.empresa; })) return err('empresa não encontrada');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(l.venc || '')) || !dataExiste(String(l.venc))) return err('vencimento inválido');
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(l.comp || ''))) return err('competência inválida');
+      const v = Number(l.valor);
+      if (!isFinite(v) || v <= 0) return err('valor inválido');
+      if (!String(l.descricao || '').trim()) return err('sem descrição');
+      const ref = refImportacao(l);
+      if (vistos[ref]) return err('linha repetida na planilha (igual à linha ' + vistos[ref] + ')');
+      vistos[ref] = n;
+      if (st.titulos.some(function (t) { return t.origem_ref === ref && tituloNaoCancelado(t); })) {
+        return err('já importada antes (mesmo fornecedor, documento, vencimento e valor)');
+      }
+    });
+    return erros;
+  }
+  function importarTitulosLote(linhas) {
+    if (!pode('lancar')) return { erro: 'Seu perfil não lança contas a pagar.' };
+    if (!linhas || !linhas.length) return { erro: 'A planilha não tem títulos.' };
+    const erros = conferirImportacaoTitulos(linhas);
+    if (erros.length) return { erro: erros.length + ' linha(s) com problema — nada foi lançado.', erros: erros };
+    const feitos = [], falhas = [];
+    linhas.forEach(function (l, i) {
+      const doc = String(l.documento || '').trim();
+      const r = criarTitulo({
+        descricao: String(l.descricao).trim().slice(0, 300),
+        documento: doc, sem_nf: !doc,
+        tipo_titulo: l.tipo_titulo || (doc ? 'nf' : 'boleto'),
+        credor: l.credor, emissao: l.emissao || l.venc, conta: l.conta, centro: l.centro,
+        empresa_tomadora: l.empresa || undefined,
+        origem: 'importacao', origem_ref: refImportacao(l),
+        obs: l.obs || ''
+      }, [{ num: 1, venc: l.venc, comp: l.comp, valor: Math.round(Number(l.valor) * 100) / 100 }]);
+      if (r && r.ok) feitos.push({ linha: l.linha || (i + 1), titulo: r.titulo.id });
+      else falhas.push({ linha: l.linha || (i + 1), erro: (r && r.erro) || 'não foi possível lançar' });
+    });
+    return { ok: true, lancados: feitos.length, titulos: feitos, falhas: falhas };
+  }
+
   return {
     valeBaixado, baixarVale, reativarVale,
     st, init, usuario, setUsuario, pode, acesso, acessoDoPerfil, podeMover, veFinanceiro,
@@ -26793,7 +26860,7 @@ ERP.store = (function () {
     /* Cadastros são gravados direto pela tela (não passam por uma
        função de domínio). Enquanto for assim, ao menos deixam rastro. */
     logarCadastro: logar,
-    gerarParcelas, criarTitulo, aprovar, reprovar, registrarPagamento, estornar, cancelar,
+    gerarParcelas, criarTitulo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
