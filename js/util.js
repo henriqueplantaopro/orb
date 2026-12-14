@@ -753,7 +753,7 @@ ERP.util = (function () {
        "Todas as naturezas", "— sem centro —") entra na lista: sem ela,
        num filtro, não dava para voltar ao "todos" depois de escolher
        um. Só o marcador de "escolha um" fica de fora. */
-    const vazioEscolhivel = o => o.value === '' && /^\s*(—\s*)?(todos|todas|nenhum|nenhuma|sem |qualquer)/i.test(o.text);
+    const vazioEscolhivel = o => o.value === '' && /^\s*(—\s*)?(todos|todas|nenhum|nenhuma|sem |qualquer|autom[aá]tico —)/i.test(o.text);
     const opcoesValidas = function () { return Array.from(sel.options).filter(function (o) { return o.value !== '' || vazioEscolhivel(o); }); };
     const rotuloAtual = function () { const o = sel.options[sel.selectedIndex]; return o && (o.value || vazioEscolhivel(o)) ? o.text : ''; };
     inp.value = rotuloAtual();

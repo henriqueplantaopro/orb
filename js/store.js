@@ -1205,6 +1205,8 @@ ERP.store = (function () {
     if (tipo === 'fgts') {
       const c = orgaos.find(function (x) { return /fgts/i.test(x.nome); });
       if (c) return c.id;
+      const cx = credorPublicoDe('fgts');
+      if (cx) return cx;
     }
     if (tipo === 'iss') {
       const prefs = orgaos.filter(function (x) { return /\biss\b/i.test(normMun(x.nome)); });
@@ -1222,7 +1224,32 @@ ERP.store = (function () {
       return novo.id;
     }
     const rf = orgaos.find(function (x) { return /receita federal/i.test(x.nome); });
-    return (rf || orgaos[0] || {}).id || null;
+    if (rf) return rf.id;
+    /* v312: no banco real os órgãos não estão marcados como "órgão" —
+       a Receita é o cadastro "MINISTERIO DA FAZENDA" e o FGTS é a
+       "CAIXA ECONOMICA FEDERAL", os dois como fornecedor. Só olhar o
+       tipo deixava o "automático" sem ninguém, e a guia do DP era
+       recusada pedindo "quem recebe" numa lista vazia. Agora procura
+       pelo nome em qualquer cadastro ativo, órgão primeiro. */
+    const porNome = credorPublicoDe(tipo);
+    if (porNome) return porNome;
+    return (orgaos[0] || {}).id || null;
+  }
+  /* Em ordem de preferência: o nome mais específico ganha. */
+  const PADRAO_ORGAO = {
+    federal: [/\breceita federal\b/, /\bministerio da fazenda\b/, /\bsecretaria da receita\b/, /^uniao$/],
+    fgts: [/\bfgts\b/, /\bcaixa economica federal\b/]
+  };
+  function credorPublicoDe(tipo) {
+    const lista = PADRAO_ORGAO[tipo];
+    if (!lista) return null;
+    const ativos = D.credores.filter(function (c) { return c.ativo !== false; });
+    for (let i = 0; i < lista.length; i++) {
+      const achados = ativos.filter(function (c) { return lista[i].test(semAcento(c.nome).toLowerCase()); });
+      const o = achados.find(function (c) { return c.tipo === 'orgao'; }) || achados[0];
+      if (o) return o.id;
+    }
+    return null;
   }
 
   /* Apoio ao fechamento COMPLEMENTAR de produtividade: diz se a chave
@@ -8781,6 +8808,13 @@ ERP.store = (function () {
     });
   }
 
+  /* Quem o "automático" vai usar para o tributo — a tela mostra o
+     nome, para ninguém mandar guia sem saber a quem. */
+  function credorAutomaticoTributo(tributo) {
+    const tp = TRIBUTOS_DP[tributo];
+    const id = tp && tp.guia ? credorGuiaDe(tp.guia) : null;
+    return id ? (D.credor(id) || null) : null;
+  }
   function lancarTributoDP(d) {
     if (!podeLancarDP()) return { erro: 'Seu perfil não lança guia pelo DP.' };
     d = d || {};
@@ -26865,7 +26899,7 @@ ERP.store = (function () {
     /* Cadastros são gravados direto pela tela (não passam por uma
        função de domínio). Enquanto for assim, ao menos deixam rastro. */
     logarCadastro: logar,
-    gerarParcelas, criarTitulo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
+    gerarParcelas, criarTitulo, credorAutomaticoTributo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
