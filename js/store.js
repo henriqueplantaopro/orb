@@ -23806,9 +23806,20 @@ ERP.store = (function () {
 
   function listarReceber(f) {
     f = f || {};
+    /* v317: o filtro de projeto aceita o GRUPO de nota única
+       ("grupo:GHC - HGB") e, num setor, acha também a nota do grupo
+       que o cobre pelo rateio — a nota mora num centro só (o primeiro
+       do rateio) e o filtro olhava apenas esse. */
+    const grupoF = f.centro && String(f.centro).indexOf('grupo:') === 0 ? String(f.centro).slice(6) : null;
+    const idsGrupo = grupoF ? projetosDoGrupo(grupoF) : [];
+    const passaCentro = function (r) {
+      if (!f.centro) return true;
+      if (grupoF) return r.grupo_faturamento === grupoF || idsGrupo.some(function (id) { return cobreCentro(r, id); });
+      return cobreCentro(r, f.centro);
+    };
     const passa = function (r) {
       return (!f.comp    || r.competencia === f.comp) &&
-             (!f.centro  || r.centro === f.centro) &&
+             passaCentro(r) &&
              (!f.cliente || r.cliente_doc === f.cliente) &&
              (!f.de      || (r.vencimento || '') >= f.de) &&
              (!f.ate     || (r.vencimento || '') <= f.ate) &&
@@ -23818,7 +23829,15 @@ ERP.store = (function () {
                            /* atrasado: em aberto e com vencimento no passado */
                            : f.status === 'atrasado'
                              ? receberVencido(r)
-                             : r.status === f.status) &&
+                             /* v317: "Recebidas" é o que teve dinheiro
+                                entrando — o recebimento parcial (resíduo
+                                ainda em aberto) também. Antes só o título
+                                quitado aparecia, e a nota recebida em
+                                parte sumia desta lista. */
+                             : f.status === 'recebido'
+                               ? r.status === 'recebido' || (['previsto', 'faturado'].indexOf(r.status) > -1 &&
+                                   (r.valor_recebido || 0) > 0.004)
+                               : r.status === f.status) &&
              (!f.origem || (r.origem || 'nota') === f.origem) &&
              (!f.busca   || (r.numero + ' ' + r.cliente_nome + ' ' + r.discriminacao)
                               .toLowerCase().indexOf(f.busca.toLowerCase()) > -1);
