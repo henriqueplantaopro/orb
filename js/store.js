@@ -15564,7 +15564,18 @@ ERP.store = (function () {
       .filter(function (d) { return /^\d{4}-\d{2}-\d{2}$/.test(d || ''); }).sort().pop() || '';
     const corte = geradoEm && geradoEm < hojeL ? geradoEm : hojeL;
     guardarAgendados(bancoId);
-    let novos = 0, repetidos = 0, saldosIgnorados = 0, futuros = 0, manuaisConfirmadas = 0;
+    /* v318: no Bradesco, o dia da exportação é previsto (ver
+       guardarPrevistos). O arquivo diz o dia (DTSTART = DTEND = dia da
+       exportação); sem isso, o nome do arquivo; sem nenhum, hoje. */
+    const bradesco = ehBradesco(bancoId, lido);
+    const diaPrevisto = bradesco ? (geradoEm || diaGeracaoExtrato({ arquivo: nomeArquivo }) || hojeL) : null;
+    if (bradesco) ext.gerado_em = diaPrevisto;
+    const previstosJa = {};
+    st.linhas.forEach(function (x) {
+      if (x.banco !== bancoId || !previstoDoBanco(x)) return;
+      (previstosJa[assinatura(x)] = previstosJa[assinatura(x)] || []).push(x.id);
+    });
+    let novos = 0, repetidos = 0, saldosIgnorados = 0, futuros = 0, manuaisConfirmadas = 0, previstosBanco = 0, previstosCriados = 0;
     const datas = [];
     /* v295: o MESMO lançamento com histórico e FITID diferentes.
        Um recebimento de 09/12 de R$ 1.769.175,55 entrou duas vezes:
@@ -15612,6 +15623,20 @@ ERP.store = (function () {
         repetidos++; return;
       }
       const chave = bancoId + '|' + (l.fitid || '') + '|' + l.data + '|' + centavos(l.valor);
+      if (diaPrevisto && l.data === diaPrevisto && podeSerPrevisto(l)) {
+        previstosBanco++;
+        if (tirar(previstosJa[assinatura(l)])) return;   // o mesmo previsto, reimportado
+        previstosCriados++;
+        st.linhas.push({
+          id: novoId('lx'), chave: chave, extrato_id: ext.id, banco: bancoId,
+          data: l.data, valor: l.valor, entrada: l.entrada, saida: l.saida,
+          fitid: l.fitid, documento: l.documento, memo: l.memo,
+          meio: l.meio, contraparte: l.contraparte, tarifa: l.tarifa,
+          situacao: 'ignorado', ignorado_tipo: 'previsto', alvo_tipo: null, alvo_id: null, observacao: MOTIVO_PREVISTO
+        });
+        novos++;
+        return;
+      }
       if (l.data) datas.push(l.data);
       st.linhas.push({
         id: novoId('lx'), chave: chave, extrato_id: ext.id, banco: bancoId,
@@ -15638,6 +15663,7 @@ ERP.store = (function () {
        conferência de saldo caía com dois cliques. */
     if (!novos) {
       return { ok: true, novos: 0, repetidos: repetidos, saldos_ignorados: saldosIgnorados, futuros: futuros, manuais_confirmadas: manuaisConfirmadas, extrato: null,
+        previstos_banco: previstosBanco,
         duplicadas_provaveis: duplicadasProvaveis,
         aviso: 'Este extrato já tinha sido importado: nenhum lançamento novo. ' +
           'A conferência de saldo anterior continua valendo.' };
@@ -15646,7 +15672,8 @@ ERP.store = (function () {
     logar('extrato', ext.id, 'importou extrato',
       novos + ' lançamento(s)' + (repetidos ? ', ' + repetidos + ' já existiam' : '') +
       ' · ' + (D.banco ? '' : '') + U.fData(lido.periodo.ini));
-    return { ok: true, novos: novos, repetidos: repetidos, saldos_ignorados: saldosIgnorados, futuros: futuros,
+    return { ok: true, novos: novos - previstosCriados, repetidos: repetidos, saldos_ignorados: saldosIgnorados, futuros: futuros,
+      previstos_banco: previstosBanco, dia_previsto: diaPrevisto,
       manuais_confirmadas: manuaisConfirmadas, duplicadas_provaveis: duplicadasProvaveis, extrato: ext };
   }
 
@@ -15660,8 +15687,111 @@ ERP.store = (function () {
      motivo escrito, e sai da conciliação. Se o débito acontecer, o
      extrato do dia traz a linha real, que entra normalmente. */
   const MOTIVO_AGENDADO = 'Agendamento do banco — ainda não tinha acontecido quando o extrato foi importado';
-  const agendadoGuardado = l => l.situacao === 'ignorado' && /^Agendamento do banco/.test(l.observacao || '');
+  const agendadoGuardado = l => l.situacao === 'ignorado' && /^(Agendamento do banco|Previsto do banco)/.test(l.observacao || '');
+  const previstoDoBanco = l => l.situacao === 'ignorado' && /^Previsto do banco/.test(l.observacao || '');
+
+  /* ── PREVISTO DO BANCO NÃO É MOVIMENTO (v318) ──────────
+     O Bradesco põe no OFX, COM A DATA DO DIA DA EXPORTAÇÃO, o que
+     ainda vai sair: boletos agendados (os oito "PAGTO ELETRON
+     COBRANCA 0704…"), a fatura do cartão ("PGTO PEND CARTAO"), as
+     tarifas do dia. No dia seguinte o que não saiu reaparece com a
+     data nova — o mesmo boleto de R$ 802,44 veio no arquivo de 11/12,
+     no de 14/12 e no de 15/12 — e o que saiu vem com outro histórico
+     ("GASTOS CARTAO DE CREDITO" no lugar de "PGTO PEND CARTAO"). Cada
+     arquivo criava uma linha nova, a conciliação lançava cada uma, e
+     o mesmo pagamento ficava em dobro.
+
+     A regra: no arquivo do Bradesco, a linha com a data do dia em que
+     o arquivo foi gerado é PREVISTA — entra guardada, fora da
+     conciliação e do saldo. O arquivo do dia seguinte traz o dia
+     inteiro, definitivo, e é dele que a linha real entra. Quem quiser
+     conciliar o dia de hoje importa o arquivo amanhã. */
+  const MOTIVO_PREVISTO = 'Previsto do banco — veio com a data do dia da exportação; o lançamento real entra pelo extrato do dia seguinte';
+  const ehBradesco = function (bancoId, lido) {
+    const b = D.banco(bancoId) || {};
+    const cod = String((lido && lido.banco) || b.banco || '').replace(/^0+/, '');
+    return cod === '237';
+  };
+  /* dia em que um extrato já importado foi gerado: o nome do arquivo
+     do Bradesco traz (Bradesco_15122026_103458.OFX); sem ele, o dia
+     da importação */
+  function diaGeracaoExtrato(e) {
+    if (!e) return '';
+    if (e.gerado_em) return e.gerado_em;
+    const m = /_(\d{2})(\d{2})(\d{4})_\d{6}/.exec(e.arquivo || '');
+    if (m) return m[3] + '-' + m[2] + '-' + m[1];
+    const v = e.criado_em || e.importado_em;
+    if (!v) return '';
+    const d = new Date(v);
+    return isNaN(d) ? String(v).slice(0, 10) : U.dataLocal(d);
+  }
+  /* O que já entrou antes desta regra: linha do dia da exportação,
+     pendente, de arquivo do Bradesco, que (a) é do arquivo mais novo
+     da conta — ainda não confirmada — ou (b) reapareceu em arquivo
+     posterior com o mesmo valor (rolou para outro dia, ou voltou com
+     outro histórico). A linha real do dia, que o arquivo seguinte
+     confirmou e por isso não duplicou, não tem par e fica. Linha já
+     conciliada nunca é mexida. */
+  const codigoNoHistorico = m => (/\d{16,}/.exec(String(m || '')) || [])[0] || '';
+  /* Só DÉBITO que não é PIX pode ser previsto: PIX sai na hora (os
+     165 PIX de 01/12 no arquivo das 12h eram todos reais), e crédito
+     não se agenda. Boleto, fatura do cartão, tarifa, bloqueio — esses
+     o Bradesco lista antes de acontecer. */
+  const podeSerPrevisto = l => (Number(l.valor) || 0) < 0 && !/^\s*PIX/i.test(String(l.memo || ''));
+  function guardarPrevistos(bancoId) {
+    const exts = {};
+    (st.extratos || []).forEach(function (e) { exts[e.id] = e; });
+    const ultimoPorBanco = {};
+    (st.extratos || []).forEach(function (e) {
+      const g = diaGeracaoExtrato(e);
+      if (g && (!ultimoPorBanco[e.banco] || g > ultimoPorBanco[e.banco])) ultimoPorBanco[e.banco] = g;
+    });
+    const centavos = function (v) { return Math.round((Number(v) || 0) * 100); };
+    const usadas = new Set();
+    let n = 0;
+    st.linhas.forEach(function (l) {
+      if (bancoId && l.banco !== bancoId) return;
+      if (!ehBradesco(l.banco)) return;
+      if (l.situacao !== 'pendente' || l.alvo_id || l.alvo_tipo || ehLinhaManual(l) || !l.data) return;
+      if (!podeSerPrevisto(l)) return;
+      const e = exts[l.extrato_id];
+      const g = diaGeracaoExtrato(e);
+      if (!g || l.data !== g) return;
+      const ultimo = ultimoPorBanco[l.banco] === g;
+      const par = !ultimo && st.linhas.find(function (x) {
+        if (x === l || x.banco !== l.banco || usadas.has(x.id) || ehLinhaManual(x) || !podeSerPrevisto(x)) return false;
+        if ((x.data || '') < l.data) return false;
+        const ex = exts[x.extrato_id];
+        if (!ex || !(diaGeracaoExtrato(ex) > g)) return false;
+        /* boleto: o código de barras no histórico identifica o mesmo
+           boleto mesmo que o valor tenha mudado (786,71 em 10/12 virou
+           802,44 com os juros) */
+        const cod = codigoNoHistorico(l.memo);
+        if (cod && cod === codigoNoHistorico(x.memo)) return true;
+        if (centavos(x.valor) !== centavos(l.valor)) return false;
+        /* mesmo histórico (rolou de dia: o boleto de 802,44), ou o
+           mesmo dia com o histórico trocado ("PGTO PEND CARTAO" →
+           "GASTOS CARTAO DE CREDITO"). PIX nunca vale pelo valor só:
+           dois PIX de 1.100,00 no mesmo dia são duas pessoas. */
+        if (historicosParecidos(historicoComparavel(l.memo), historicoComparavel(x.memo))) return true;
+        return x.data === l.data && !/^PIX/i.test(String(l.memo || '').trim()) && !/^PIX/i.test(String(x.memo || '').trim());
+      });
+      if (!ultimo && !par) return;
+      if (par) usadas.add(par.id);
+      l.situacao = 'ignorado';
+      l.ignorado_tipo = 'previsto';
+      l.observacao = MOTIVO_PREVISTO;
+      n++;
+    });
+    if (n) {
+      logar('extrato', bancoId || '—', 'guardou previstos do banco',
+        n + ' linha(s) com a data do dia da exportação saíram da conciliação');
+      if (typeof invalidarClassificacao === 'function') invalidarClassificacao();
+    }
+    return n;
+  }
   function guardarAgendados(bancoId) {
+    guardarPrevistos(bancoId);
     const hojeG = U.hoje();
     const diaImport = {};
     (st.extratos || []).forEach(function (e) {
@@ -17423,6 +17553,7 @@ ERP.store = (function () {
   const naoSoma = l => linhaDeSaldoGuardada(l) || copiaGuardada(l) || manualDesfeita(l) || agendadoGuardado(l);
   function tipoDaLinha(l) {
     if (copiaGuardada(l)) return 'Cópia (não soma)';
+    if (previstoDoBanco(l)) return 'Previsto do banco (não soma)';
     if (agendadoGuardado(l)) return 'Agendamento (não soma)';
     if (l.situacao === 'pendente') return 'Pendente';
     if (l.situacao === 'ignorado') return 'Ignorada';
@@ -27093,7 +27224,7 @@ ERP.store = (function () {
     parametros, salvarParametros, salvarUsuario, eventos,
     perfilAtual, veModulo, salvarPerfil, excluirPerfil,
     efetivarPrevisto,
-    importarExtrato, guardarAgendados, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
+    importarExtrato, guardarAgendados, guardarPrevistos, diaGeracaoExtrato, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
     classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, setoresDoResultado, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu,
     corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, titulosPagosParaDevolucao, lancarSocioDoExtrato, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
