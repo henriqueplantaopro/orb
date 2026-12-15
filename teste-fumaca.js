@@ -1464,7 +1464,9 @@ function cpfValido(seed) {
   const total = Math.round((patronal.valor + retidos.valor) * 100) / 100;
   const data = retidos.venc <= U_hoje() ? retidos.venc : U_hoje();
   function U_hoje() { return new Date().toISOString().slice(0, 10); }
-  const imp = S.importarExtrato(banco, { periodo: { ini: data, fim: data }, saldo: { valor: 0 },
+  /* v318: o arquivo do Bradesco é gerado DEPOIS do lançamento — no próprio dia ele é previsto */
+  const gerado = (function () { const d = new Date(data + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();
+  const imp = S.importarExtrato(banco, { periodo: { ini: data, fim: gerado }, saldo: { valor: 0 },
     lancamentos: [{ fitid: 'QA-DARF-1', data: data, valor: -total, entrada: 0, saida: total, documento: 'DARF', memo: 'PAGTO DARF DCTFWEB', meio: 'DARF' },
                   { fitid: 'QA-DARF-2', data: data, valor: -(total + 50), entrada: 0, saida: total + 50, documento: 'DARF', memo: 'DARF ERRADO', meio: 'DARF' }] }, 'qa.ofx');
   verificar('setup extrato', imp.ok, JSON.stringify(imp.erro));
@@ -1483,7 +1485,7 @@ function cpfValido(seed) {
   const liq = tits.find(p => p.tipo_titulo === 'folha');
   S.parcela(liq.id).aprovacao = 'pendente';
   const soma2 = Math.round((S.saldoDe(fgts) + S.saldoDe(liq)) * 100) / 100;
-  S.importarExtrato(banco, { periodo: { ini: data, fim: data }, saldo: { valor: 0 },
+  S.importarExtrato(banco, { periodo: { ini: data, fim: gerado }, saldo: { valor: 0 },
     lancamentos: [{ fitid: 'QA-DARF-3', data: data, valor: -soma2, entrada: 0, saida: soma2, documento: 'X', memo: 'TESTE ROLLBACK', meio: 'TED' }] }, 'qa2.ofx');
   const l3 = S.linhasExtrato().find(l => l.fitid === 'QA-DARF-3');
   const r3 = S.conciliarVarios(l3.id, [fgts.id, liq.id]);
@@ -12854,6 +12856,44 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v317 — filtro num setor do rateio acha a nota do grupo', tem({ centro: 'pj48' }) && tem({ centro: 'pj44' }), '');
   verificar('v317 — setor fora do rateio não acha', !tem({ centro: 'pj45' }), '');
   S.st.receber.splice(S.st.receber.indexOf(r), 1);
+})();
+
+// ── v318: previsto do banco (Bradesco) não entra na conciliação ──
+(function () {
+  S.setUsuario('u2');
+  const b = D.bancos.find(function (x) { return String(x.banco).replace(/^0+/, '') === '237'; });
+  const L = function (f, d, v, m) { return { fitid: f, data: d, valor: v, entrada: v > 0 ? v : 0, saida: v < 0 ? -v : 0, memo: m, documento: '', meio: '' }; };
+  const BOL = 'PAGTO ELETRON  COBRANCA 07066056770112290531BRADESCO ADMIN';
+  const imp = function (g, ls, nome) { return S.importarExtrato(b.id, { banco: '0237', periodo: { ini: g, fim: g }, saldo: { valor: 0, data: g }, lancamentos: ls }, nome); };
+  // arquivo de 08/10: PIX do dia 07 (real), boleto e cartão do dia 08 (previstos), PIX do dia 08 (real)
+  const a = imp('2026-10-08', [L('N1', '2026-10-07', -1111.11, 'PIX ENVIADO DES: FULANO QA318 07/10'),
+    L('N2', '2026-10-08', -802.47, BOL), L('N3', '2026-10-08', -32686.57, 'PGTO PEND CARTAO'),
+    L('N4', '2026-10-08', -2222.22, 'PIX ENVIADO DES: CICLANO QA318 08/10')], 'Bradesco_08102026_092312.OFX');
+  verificar('v318 — dia da exportação: boleto e cartão entram como previstos do banco', a.ok && a.previstos_banco === 2 && a.novos === 2, JSON.stringify(a));
+  // arquivo de 09/10: o mesmo boleto e cartão rolaram para o dia 09
+  imp('2026-10-09', [L('N1', '2026-10-09', -802.47, BOL), L('N2', '2026-10-09', -32686.57, 'PGTO PEND CARTAO'),
+    L('N3', '2026-10-09', 381699.27, 'TED-TRANSF ELET DISPON REMET.QA318')], 'Bradesco_09102026_193036.OFX');
+  // arquivo de 13/10: o dia 09 definitivo (cartão saiu com outro histórico, TED repetida), boleto rolou de novo
+  imp('2026-10-13', [L('N1', '2026-10-09', -32686.57, 'GASTOS CARTAO DE CREDITO'), L('N2', '2026-10-09', 381699.27, 'TED-TRANSF ELET DISPON REMET.QA318'),
+    L('N3', '2026-10-13', -802.47, BOL)], 'Bradesco_13102026_103458.OFX');
+  const ls = S.linhasExtrato().filter(function (l) { return l.banco === b.id && /QA318|COBRANCA 0706605677011229053|PEND CARTAO|GASTOS CARTAO/.test(l.memo) && l.data >= '2026-10-07' && l.data <= '2026-10-13'; });
+  const pend = ls.filter(function (l) { return l.situacao === 'pendente'; }).map(function (l) { return l.data + ' ' + l.valor; }).sort();
+  verificar('v318 — na conciliação só o que saiu de verdade: 2 PIX, a TED e o cartão definitivo',
+    JSON.stringify(pend) === JSON.stringify(['2026-10-07 -1111.11', '2026-10-08 -2222.22', '2026-10-09 -32686.57', '2026-10-09 381699.27']), JSON.stringify(pend));
+  verificar('v318 — boleto que só rolou de dia nunca vira linha a conciliar', !ls.some(function (l) { return l.valor === -802.47 && l.situacao === 'pendente'; }), '');
+  // o que entrou antes desta versão (pendente, do dia da exportação) é guardado ao abrir a conciliação
+  const ex = { id: 'ex-qa318', banco: b.id, arquivo: 'Bradesco_20102026_091000.OFX', periodo_ini: '2026-10-20', periodo_fim: '2026-10-20', saldo: 0 };
+  const ex2 = { id: 'ex-qa318b', banco: b.id, arquivo: 'Bradesco_21102026_091000.OFX', periodo_ini: '2026-10-21', periodo_fim: '2026-10-21', saldo: 0 };
+  S.st.extratos.push(ex, ex2);
+  const mk = function (id, e, d, v, m) { S.st.linhas.push({ id: id, extrato_id: e, banco: b.id, data: d, valor: v, memo: m, situacao: 'pendente', alvo_tipo: null, alvo_id: null, observacao: '' }); };
+  mk('lx-q1', 'ex-qa318', '2026-10-20', -76.07, 'TARIFA BANCARIA PAGAMENTOS FUNCS NET');
+  mk('lx-q2', 'ex-qa318', '2026-10-20', -4444.44, 'PIX ENVIADO DES: BELTRANO QA318');
+  mk('lx-q3', 'ex-qa318b', '2026-10-20', -76.07, 'TARIFA BANCARIA PAGAMENTO FUNCs NET EMPRESA');
+  S.guardarAgendados(b.id);
+  const q = function (id) { return S.st.linhas.find(function (l) { return l.id === id; }).situacao; };
+  verificar('v318 — linha antiga: tarifa prevista que voltou com outro histórico sai; PIX e a tarifa real ficam',
+    q('lx-q1') === 'ignorado' && q('lx-q2') === 'pendente' && q('lx-q3') === 'pendente', JSON.stringify([q('lx-q1'), q('lx-q2'), q('lx-q3')]));
+  S.setUsuario('u1');
 })();
 
 concluir();

@@ -127,6 +127,8 @@ ERP.conciliacao = (function () {
       (r.repetidos ? ', ' + r.repetidos + ' já estavam no sistema' : '') +
       (r.saldos_ignorados ? ', ' + r.saldos_ignorados + ' linha(s) de saldo ignorada(s) (não são movimento)' : '') +
       (r.futuros ? ', ' + r.futuros + ' agendamento(s) do banco ficaram de fora — data depois do dia em que o arquivo foi gerado (entram no extrato do dia em que acontecerem)' : '') +
+      (r.previstos_banco ? ', ' + r.previstos_banco + ' pagamento(s) previsto(s) pelo banco para ' + U.fData(r.dia_previsto) +
+        ' ficaram fora da conciliação (boleto, cartão, tarifa do dia da exportação) — o que sair de verdade entra pelo extrato do dia seguinte' : '') +
       (r.manuais_confirmadas ? ', ' + r.manuais_confirmadas + ' linha(s) incluída(s) à mão confirmada(s) pelo arquivo' : '') +
       ((r.duplicadas_provaveis || []).length ? '. Destas, ' + r.duplicadas_provaveis.length + ' vieram com o histórico escrito de outro jeito e NÃO entraram de novo (mesma data e valor): ' +
         r.duplicadas_provaveis.slice(0, 3).map(function (d) { return U.fData(d.data) + ' ' + U.brl(d.valor) + ' "' + d.memo + '" = "' + d.memo_sistema + '"'; }).join('; ') +
