@@ -165,8 +165,11 @@ ERP.pdf = (function () {
 
       retangulo: function (x, y, w, h, o) {
         o = o || {};
-        const preenche = o.preenchimento !== undefined;
-        atual.push((preenche ? o.preenchimento.toFixed(2) + ' ' + o.preenchimento.toFixed(2) + ' ' +
+        /* v319: `cor` [r,g,b] preenche em cor (a faixa azul e as
+           linhas da tabela da fatura de locação) */
+        const preenche = o.preenchimento !== undefined || !!o.cor;
+        atual.push((o.cor ? o.cor.map(function (v) { return v.toFixed(3); }).join(' ') + ' rg '
+          : preenche ? o.preenchimento.toFixed(2) + ' ' + o.preenchimento.toFixed(2) + ' ' +
             o.preenchimento.toFixed(2) + ' rg ' : '') +
           (o.borda !== false ? (o.bordaCinza !== undefined ? o.bordaCinza.toFixed(2) + ' ' + o.bordaCinza.toFixed(2) + ' ' + o.bordaCinza.toFixed(2)
             : '0.6 0.6 0.6') + ' RG ' + (o.espessura || 0.5) + ' w ' : '') +

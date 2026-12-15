@@ -3441,6 +3441,9 @@ ERP.faturamento = (function () {
             'title="PDF com os dados para digitar a nota no portal da prefeitura">Emitir à mão</button>') +
         (S.podeDesfazerFaturamento(l.centro, l.competencia)
           ? ' <button class="btn-sm" data-est-des="liberado|' + ref + '">Desfazer</button>' : '') +
+        (S.pode('faturar') && soFatura && sub === 'locacao'
+          ? ' <button class="btn-sm btn-aprovar" data-est-emitfat="' + ref + '" ' +
+            'title="montar a fatura de locação com os itens do projeto">Emitir fatura</button>' : '') +
         (S.pode('faturar')
           ? ' <button class="btn-sm btn-aprovar" data-est-nf="' + ref + '" ' +
             (soFatura
@@ -3496,6 +3499,14 @@ ERP.faturamento = (function () {
     });
     box.querySelectorAll('[data-est-nf]').forEach(function (b) {
       b.addEventListener('click', function () { anexarNFEmitida(this.dataset.estNf); });
+    });
+    box.querySelectorAll('[data-est-emitfat]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const par = this.dataset.estEmitfat.split('|');
+        fatSel.centro = par[0]; fatSel.comp = par[1]; fatSel.centroCarregado = null; fatSel.doc = null;
+        const aba = document.querySelector('#fa-nav [data-faaba="fatura"]');
+        if (aba) aba.click();
+      });
     });
     box.querySelectorAll('[data-est-sub]').forEach(function (b) {
       b.addEventListener('click', function () { substituirNF(this.dataset.estSub); });
@@ -3900,30 +3911,131 @@ ERP.faturamento = (function () {
 
   /* ── fatura de locação (sem NF) ─────────────────────────
      Contrato de locação em que o cliente não exige NF: o faturamento
-     sai por fatura. Dá pra emitir aqui (com os itens do projeto) ou
-     anexar a fatura que já foi feita por fora. */
-  let fatSel = { centro: '', comp: U.mesAtual(), itens: [], arquivo: null };
+     sai por fatura. Dá pra emitir aqui ou anexar a fatura que já foi
+     feita por fora.
+
+     v319: a tabela é a do modelo que a HJM manda aos clientes — item,
+     especificação, quantidade, marca, unidade, valor unitário e total,
+     com seções ("Aditivo I") e subtotal de cada uma. Os itens vêm
+     sugeridos do Ativo (o que está alocado no projeto), da última
+     fatura e do cadastro do projeto; quem fatura muda, tira e inclui
+     (do Ativo, do estoque ou em branco). */
+  let fatSel = { centro: '', comp: U.mesAtual(), itens: [], arquivo: null, doc: null };
+
+  const ultimoDiaDoMes = function (comp) {
+    const p = String(comp || '').split('-').map(Number);
+    if (!p[0] || !p[1]) return '';
+    const d = new Date(Date.UTC(p[0], p[1], 0));
+    return d.toISOString().slice(0, 10);
+  };
+  function docPadraoFatura(centro, comp) {
+    const c = D.centro(centro) || {};
+    const ult = S.ultimaFaturaDoProjeto(centro);
+    const ant = (ult && ult.fatura_doc) || {};
+    const emp = D.empresaPor(S.empresaEmissora(centro, comp)) || {};
+    const bancos = D.bancos.filter(function (b) { return b.ativo !== false && (!b.empresa || b.empresa === emp.id); });
+    const pz = S.prazoDe(centro, (D.clienteDoCentro(centro) || {}).documento) || {};
+    const hoje = U.hoje();
+    return {
+      numero: S.proximoNumeroFatura(centro, hoje),
+      emissao: hoje,
+      vencimento: S.dataPrevista(comp, pz.dias) || '',
+      periodo_ini: comp ? comp + '-01' : '',
+      periodo_fim: ultimoDiaDoMes(comp),
+      local: ant.local || 'Rio de Janeiro',
+      banco: (ant.banco && bancos.some(function (b) { return b.id === ant.banco; })) ? ant.banco : ((bancos[0] || {}).id || ''),
+      _emp: emp.id, _c: c.id
+    };
+  }
+  function carregarSugestao() {
+    const sug = S.sugestaoItensFatura(fatSel.centro);
+    fatSel.itens = sug.itens;
+    fatSel.sugestao = sug;
+    fatSel.centroCarregado = fatSel.centro;
+  }
 
   function renderFatura() {
     const box = U.el('fa-aba-fatura');
     const projetos = D.centros.filter(function (c) { return c.ativo && c.tipo === 'projeto' && noSub(c.id); })
       .sort(function (a, b) { return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome)); });
     if (!fatSel.centro) {
-      const loc = projetos.find(function (c) { return c.tipo_servico === 'locacao'; });
+      const loc = projetos.find(function (c) { return S.clienteSoFatura(c.id); }) ||
+        projetos.find(function (c) { return c.tipo_servico === 'locacao'; });
       fatSel.centro = loc ? loc.id : (projetos[0] || {}).id || '';
     }
     const c = D.centro(fatSel.centro) || {};
-    if (!fatSel.itens.length || fatSel.centroCarregado !== fatSel.centro) {
-      fatSel.itens = ((c.itens_locacao || [])).map(function (i) {
-        return { descricao: i.descricao, qtd: i.qtd, qtd_contratada: i.qtd, valor_unit: i.valor_unit, observacao: '' };
-      });
-      fatSel.centroCarregado = fatSel.centro;
+    if (fatSel.centroCarregado !== fatSel.centro) carregarSugestao();
+    if (!fatSel.doc || fatSel.doc._c !== fatSel.centro || fatSel.doc._comp !== fatSel.comp) {
+      fatSel.doc = docPadraoFatura(fatSel.centro, fatSel.comp);
+      fatSel.doc._comp = fatSel.comp;
     }
-    const total = Math.round(fatSel.itens.reduce(function (a, i) { return a + (i.qtd || 0) * (i.valor_unit || 0); }, 0) * 100) / 100;
+    const doc = fatSel.doc;
+    const cli = D.clienteDoCentro(fatSel.centro) || {};
+    const dc = S.documentoCobrancaDe(fatSel.centro);
+    const emp = D.empresaPor(S.empresaEmissora(fatSel.centro, fatSel.comp)) || {};
+    const bancos = D.bancos.filter(function (b) { return b.ativo !== false && (!b.empresa || b.empresa === emp.id); });
+    const totalDe = function (lista) {
+      return Math.round(lista.reduce(function (a, i) { return a + (i.qtd || 0) * (i.valor_unit || 0); }, 0) * 100) / 100;
+    };
+    const total = totalDe(fatSel.itens);
     const jaTem = S.contasReceber().filter(function (r) {
       return r.centro === fatSel.centro && r.competencia === fatSel.comp &&
         ['nota', 'fatura'].indexOf(r.origem) > -1 && r.status !== 'cancelado';
     });
+    const sug = fatSel.sugestao || { ativos: 0 };
+    const nAtivo = fatSel.itens.filter(function (i) { return i.origem === 'ativo'; }).length;
+    const nAnt = fatSel.itens.filter(function (i) { return i.origem === 'fatura_anterior'; }).length;
+    const nCad = fatSel.itens.filter(function (i) { return i.origem === 'cadastro'; }).length;
+    const ORIG = { ativo: 'Ativo', fatura_anterior: 'fatura anterior', cadastro: 'cadastro do projeto', estoque: 'estoque', manual: 'incluído' };
+    const secoes = [];
+    fatSel.itens.forEach(function (i) { if (i.secao && secoes.indexOf(i.secao) < 0) secoes.push(i.secao); });
+
+    /* opções para incluir: o Ativo inteiro (de qualquer projeto) e os produtos do estoque */
+    const opcoesIncluir = '<option value="">Incluir item…</option>' +
+      '<option value="branco">— linha em branco —</option>' +
+      S.ativos().filter(function (a) { return a.status !== 'devolucao'; })
+        .map(function (a) {
+          const pj = a.projeto ? (D.centro(a.projeto) || {}).curto : '';
+          return '<option value="at:' + a.id + '">Ativo · ' + U.esc(a.descricao) + (a.marca ? ' · ' + U.esc(a.marca) : '') +
+            (a.qtd > 1 ? ' · ' + U.num(a.qtd) + ' un.' : '') + (pj ? ' · ' + U.esc(pj) : '') + '</option>';
+        }).join('') +
+      (D.produtos || []).filter(function (p) { return p.ativo !== false; }).map(function (p) {
+        return '<option value="pr:' + p.id + '">Estoque · ' + U.esc(p.descricao) + (p.unidade ? ' · ' + U.esc(p.unidade) : '') + '</option>';
+      }).join('');
+
+    let n = 0;
+    const linhasTabela = fatSel.itens.map(function (i, idx) {
+      n++;
+      const menos = i.qtd_contratada !== undefined && i.qtd < i.qtd_contratada;
+      const vt = Math.round((i.qtd || 0) * (i.valor_unit || 0) * 100) / 100;
+      return '<tr>' +
+        '<td class="num sub">' + n + '</td>' +
+        '<td><input data-fi="secao|' + idx + '" list="fi-secoes" value="' + U.esc(i.secao || '') + '" placeholder="contrato" style="width:90px"></td>' +
+        '<td><input data-fi="descricao|' + idx + '" value="' + U.esc(i.descricao || '') + '" style="min-width:220px">' +
+          '<div class="sub">' + U.esc(ORIG[i.origem] || '') + ((i.ativo_ids || []).length ? ' · ' + i.ativo_ids.length + ' ativo(s)' : '') + '</div></td>' +
+        '<td><input data-fi="marca|' + idx + '" value="' + U.esc(i.marca || '') + '" style="width:130px"></td>' +
+        '<td><input data-fi="unidade|' + idx + '" value="' + U.esc(i.unidade || 'UNIDADE') + '" style="width:80px"></td>' +
+        '<td><input class="num" data-fi="qtd|' + idx + '" inputmode="decimal" value="' + U.num(i.qtd || 0) + '" style="width:60px"></td>' +
+        '<td><input class="num" data-fi="valor_unit|' + idx + '" inputmode="decimal" value="' + U.num(i.valor_unit || 0) + '" style="width:100px"></td>' +
+        '<td class="num">' + (vt ? U.brl(vt) : '—') + '</td>' +
+        '<td><input data-fi="observacao|' + idx + '" placeholder="' + (menos ? 'por que reduziu?' : '—') + '" value="' +
+          U.esc(i.observacao || '') + '"' + (menos ? ' style="border-color:var(--red)"' : '') + '></td>' +
+        '<td><button class="btn-sm" data-fi-tirar="' + idx + '" title="tirar este item da fatura">✕</button></td></tr>';
+    }).join('');
+    const subtotais = (function () {
+      const grupos = [];
+      fatSel.itens.forEach(function (i) {
+        const k = i.secao || '';
+        let g = grupos.find(function (x) { return x.k === k; });
+        if (!g) { g = { k: k, itens: [] }; grupos.push(g); }
+        g.itens.push(i);
+      });
+      if (grupos.length < 2) return '';
+      return grupos.map(function (g) {
+        return '<tr><td colspan="7" class="sub">Subtotal ' + U.esc(g.k || 'contrato') + '</td><td class="num">' +
+          U.brl(totalDe(g.itens)) + '</td><td colspan="2"></td></tr>';
+      }).join('');
+    })();
 
     box.innerHTML =
       '<h2>Fatura de locação<span class="sub">para contrato em que não se emite NF</span></h2>' +
@@ -3931,62 +4043,133 @@ ERP.faturamento = (function () {
         '<div class="f"><label for="fa-fat-proj">Projeto</label><select id="fa-fat-proj">' +
           projetos.map(function (x) {
             return '<option value="' + x.id + '"' + (x.id === fatSel.centro ? ' selected' : '') + '>' +
-              U.esc(x.curto || x.nome) + (x.tipo_servico === 'locacao' ? '' : ' (não é locação)') + '</option>';
+              U.esc(x.curto || x.nome) + (S.clienteSoFatura(x.id) ? '' : x.tipo_servico === 'locacao' ? ' (emite NF)' : ' (não é locação)') + '</option>';
           }).join('') + '</select></div>' +
         '<div class="f"><label for="fa-fat-comp">Competência</label><input type="month" id="fa-fat-comp" value="' + fatSel.comp + '"></div>' +
       '</div>' +
-      /* POR QUAL CNPJ ESTE DOCUMENTO SAI — antes de emitir, não
-         depois. Era a informação que faltava na tela: o documento
-         saía pela matriz por omissão, e o CNPJ errado só aparecia
-         no papel que chegava ao cliente. */
       (fatSel.centro
-        ? (function () {
-            const emp = D.empresaPor(S.empresaEmissora(fatSel.centro, fatSel.comp)) || {};
-            return '<div class="resumo-linha"><span>Emitido por</span><span class="v">' +
-              U.esc(emp.apelido || '—') + ' <span class="sub">' + U.esc(emp.cnpj || '') + ' · ' +
-              U.esc(S.origemDaEmpresaEmissora(fatSel.centro, fatSel.comp)) + '</span></span></div>';
-          })()
+        ? '<div class="resumo-linha"><span>Emitido por</span><span class="v">' +
+            U.esc(emp.apelido || '—') + ' <span class="sub">' + U.esc(emp.cnpj || '') + ' · ' +
+            U.esc(S.origemDaEmpresaEmissora(fatSel.centro, fatSel.comp)) + '</span></span></div>' +
+          '<div class="resumo-linha"><span>Locatária</span><span class="v">' + U.esc(cli.nome || '—') +
+            ' <span class="sub">' + U.esc(cli.documento || '') + '</span></span></div>' +
+          '<div class="resumo-linha"><span>Documento de cobrança</span><span class="v">' +
+            (dc.so_fatura ? 'só fatura' : '<span class="erro">nota fiscal</span>') +
+            ' <span class="sub">' + (dc.origem === 'projeto' ? 'definido no projeto' : 'do cadastro do cliente') + '</span></span></div>'
         : '') +
+      (!dc.so_fatura && fatSel.centro ? '<div class="ajuda erro">Este projeto está como <b>nota fiscal</b>. Se ele é cobrado só por fatura, ' +
+        'marque em Cadastros › Projetos › Documento de cobrança: "Só fatura".</div>' : '') +
       (jaTem.length ? '<div class="ajuda erro">Este projeto já tem ' + jaTem.length +
         ' documento(s) de faturamento em ' + U.fComp(fatSel.comp) + ' (' +
         jaTem.map(function (r) { return U.esc(r.numero); }).join(', ') + ').</div>' : '') +
-      (fatSel.itens.length
-        ? '<table class="parcelas"><thead><tr><th>Item</th><th class="num">Contratado</th>' +
-          '<th class="num">A faturar</th><th class="num">Valor unit.</th><th class="num">Total</th>' +
-          '<th>Observação (se reduziu)</th></tr></thead><tbody>' +
-          fatSel.itens.map(function (i, idx) {
-            const menos = i.qtd < i.qtd_contratada;
-            return '<tr><td class="desc">' + U.esc(i.descricao) + '</td>' +
-              '<td class="num">' + U.num(i.qtd_contratada) + '</td>' +
-              '<td><input class="num" data-fi-qtd="' + idx + '" inputmode="decimal" value="' + U.num(i.qtd) + '"></td>' +
-              '<td class="num">' + U.brl(i.valor_unit) + '</td>' +
-              '<td class="num">' + U.brl(Math.round((i.qtd || 0) * (i.valor_unit || 0) * 100) / 100) + '</td>' +
-              '<td><input data-fi-obs="' + idx + '" placeholder="' + (menos ? 'por que reduziu?' : '—') + '" value="' +
-                U.esc(i.observacao || '') + '"' + (menos ? ' style="border-color:var(--red)"' : '') + '></td></tr>';
-          }).join('') +
-          '<tr><td colspan="4"><b>Total da fatura</b></td><td class="num"><b>' + U.brl(total) + '</b></td><td></td></tr>' +
-          '</tbody></table>'
-        : '<div class="ajuda erro">Este projeto não tem itens de locação cadastrados. Cadastre em ' +
-          'Cadastros › Projetos (a lista aparece quando o tipo de serviço é Locação).</div>') +
-      '<label style="margin-top:10px">Observação da fatura</label><input id="fa-fat-obs" placeholder="opcional">' +
+      '<h2 style="font-size:12px;margin:14px 0 6px">Dados do documento</h2>' +
+      '<div class="row3">' +
+        '<div><label for="fd-numero">Fatura nº</label><input id="fd-numero" value="' + U.esc(doc.numero) + '"></div>' +
+        '<div><label for="fd-emissao">Emissão</label><input type="date" id="fd-emissao" value="' + doc.emissao + '"></div>' +
+        '<div><label for="fd-venc">Vencimento</label><input type="date" id="fd-venc" value="' + doc.vencimento + '"></div>' +
+      '</div>' +
+      '<div class="row3">' +
+        '<div><label for="fd-ini">Equipamentos locados de</label><input type="date" id="fd-ini" value="' + doc.periodo_ini + '"></div>' +
+        '<div><label for="fd-fim">até</label><input type="date" id="fd-fim" value="' + doc.periodo_fim + '"></div>' +
+        '<div><label for="fd-local">Local (assinatura)</label><input id="fd-local" value="' + U.esc(doc.local) + '"></div>' +
+      '</div>' +
+      '<label for="fd-banco">Conta para pagamento</label><select id="fd-banco">' +
+        (bancos.length ? '' : '<option value="">— nenhuma conta da empresa emissora cadastrada —</option>') +
+        bancos.map(function (b) {
+          return '<option value="' + b.id + '"' + (b.id === doc.banco ? ' selected' : '') + '>' + U.esc(textoPagamento(b, emp)) + '</option>';
+        }).join('') + '</select>' +
+      '<h2 style="font-size:12px;margin:14px 0 6px">Itens</h2>' +
+      '<div class="ajuda">' +
+        (fatSel.itens.length
+          ? 'Sugerido de ' + [nAtivo ? nAtivo + ' item(ns) do Ativo alocado(s) no projeto' : '',
+              nAnt ? nAnt + ' da fatura anterior' + (sug.ultima ? ' (' + U.esc(sug.ultima.numero) + ' · ' + U.fComp(sug.ultima.competencia) + ')' : '') : '',
+              nCad ? nCad + ' do cadastro do projeto' : ''].filter(Boolean).join(', ') + '. Mude o que precisar, tire ou inclua itens. '
+          : '') +
+        (!sug.ativos ? 'Nenhum equipamento do Ativo está neste projeto: em <b>Ativos</b>, use <b>Movimentar</b> com destino neste projeto ' +
+          'e a fatura passa a vir com eles. ' : '') +
+        'Para separar um aditivo, escreva a seção (ex.: "Aditivo I") nos itens dele: o PDF dá o subtotal de cada uma.</div>' +
+      '<datalist id="fi-secoes">' + secoes.concat(['Aditivo I', 'Aditivo II']).filter(function (v, i, a) { return a.indexOf(v) === i; })
+        .map(function (v) { return '<option value="' + U.esc(v) + '">'; }).join('') + '</datalist>' +
+      '<div style="overflow-x:auto"><table class="parcelas"><thead><tr><th class="num">Item</th><th>Seção</th><th>Especificação</th><th>Marca</th>' +
+        '<th>Unidade</th><th class="num">Quant.</th><th class="num">Valor unit.</th><th class="num">Valor total</th>' +
+        '<th>Observação (se reduziu)</th><th></th></tr></thead><tbody>' +
+        linhasTabela + subtotais +
+        '<tr><td colspan="7"><b>Total da fatura</b></td><td class="num"><b>' + U.brl(total) + '</b></td><td colspan="2"></td></tr>' +
+      '</tbody></table></div>' +
+      '<div class="filtros" style="margin-top:6px"><div class="f" style="min-width:320px"><label for="fi-incluir">Incluir</label>' +
+        '<select id="fi-incluir">' + opcoesIncluir + '</select></div>' +
+        '<div class="f"><label>&nbsp;</label><button class="btn-sm" id="fi-recarregar" title="desfaz as mudanças e volta à sugestão">Voltar à sugestão</button></div></div>' +
+      '<label style="margin-top:10px" for="fa-fat-obs">Observação da fatura</label><input id="fa-fat-obs" placeholder="opcional — sai no documento">' +
       '<div class="ap-acoes" style="margin-top:10px">' +
+        '<button class="btn-sm" id="fa-fat-ver"' + (total > 0 ? '' : ' disabled') + '>Ver PDF antes de emitir</button>' +
         '<button class="btn-linha" id="fa-fat-emitir"' + (total > 0 ? '' : ' disabled') + '>Emitir fatura e lançar no a receber</button>' +
         '<button class="btn-sm" id="fa-fat-anexar">Anexar fatura já existente</button>' +
       '</div>' +
       '<input type="file" id="fa-fat-arq" accept=".pdf,.jpg,.jpeg,.png" style="display:none">';
 
+    const lerDoc = function () {
+      doc.numero = U.val('fd-numero').trim(); doc.emissao = U.val('fd-emissao'); doc.vencimento = U.val('fd-venc');
+      doc.periodo_ini = U.val('fd-ini'); doc.periodo_fim = U.val('fd-fim'); doc.local = U.val('fd-local').trim();
+      doc.banco = U.val('fd-banco');
+    };
+    ['fd-numero', 'fd-emissao', 'fd-venc', 'fd-ini', 'fd-fim', 'fd-local', 'fd-banco'].forEach(function (id) {
+      U.el(id).addEventListener('change', lerDoc);
+    });
+    U.el('fd-emissao').addEventListener('change', function () {
+      /* a data da emissão é o começo do número: muda junto, se ninguém mexeu nele */
+      const sugeridoAntes = S.proximoNumeroFatura(fatSel.centro, doc._emissaoNum || U.hoje());
+      if (!doc.numero || doc.numero === sugeridoAntes) {
+        doc.numero = S.proximoNumeroFatura(fatSel.centro, this.value);
+        U.el('fd-numero').value = doc.numero;
+      }
+      doc._emissaoNum = this.value;
+    });
     U.el('fa-fat-proj').addEventListener('change', function () { fatSel.centro = this.value; renderFatura(); });
     U.el('fa-fat-comp').addEventListener('change', function () { fatSel.comp = this.value; renderFatura(); });
-    box.querySelectorAll('[data-fi-qtd]').forEach(function (inp) {
-      inp.addEventListener('change', function () {
-        fatSel.itens[+this.dataset.fiQtd].qtd = U.parseValor(this.value);
-        renderFatura();
+    box.querySelectorAll('[data-fi]').forEach(function (inp) {
+      const par = inp.dataset.fi.split('|');
+      const campo = par[0], idx = +par[1];
+      const numerico = campo === 'qtd' || campo === 'valor_unit';
+      inp.addEventListener(numerico ? 'change' : 'input', function () {
+        fatSel.itens[idx][campo] = numerico ? U.parseValor(this.value) : this.value;
+        if (numerico || campo === 'secao') { lerDoc(); renderFatura(); }
       });
+      if (campo === 'secao') inp.addEventListener('change', function () { lerDoc(); renderFatura(); });
     });
-    box.querySelectorAll('[data-fi-obs]').forEach(function (inp) {
-      inp.addEventListener('input', function () { fatSel.itens[+this.dataset.fiObs].observacao = this.value; });
+    box.querySelectorAll('[data-fi-tirar]').forEach(function (b) {
+      b.addEventListener('click', function () { lerDoc(); fatSel.itens.splice(+this.dataset.fiTirar, 1); renderFatura(); });
     });
-    U.el('fa-fat-emitir').addEventListener('click', function () { emitir(null); });
+    U.el('fi-incluir').addEventListener('change', function () {
+      const v = this.value;
+      if (!v) return;
+      lerDoc();
+      const secaoAtual = (fatSel.itens[fatSel.itens.length - 1] || {}).secao || '';
+      if (v === 'branco') {
+        fatSel.itens.push({ descricao: '', marca: '', unidade: 'UNIDADE', qtd: 1, valor_unit: 0, secao: secaoAtual, observacao: '', ativo_ids: [], origem: 'manual' });
+      } else if (v.indexOf('at:') === 0) {
+        const a = S.ativo(v.slice(3)) || {};
+        const qtd = Number(a.qtd) || 1;
+        const ant = S.sugestaoItensFatura(fatSel.centro).itens.find(function (i) {
+          return String(i.descricao).toUpperCase() === String(a.descricao || '').replace(/\s*\(\d+\s+de\s+\d+\)\s*$/i, '').toUpperCase() && i.valor_unit > 0;
+        });
+        fatSel.itens.push({ descricao: String(a.descricao || '').replace(/\s*\(\d+\s+de\s+\d+\)\s*$/i, ''), marca: a.marca || '',
+          unidade: 'UNIDADE', qtd: qtd, qtd_contratada: qtd,
+          valor_unit: a.valor_locacao > 0 ? Math.round(a.valor_locacao / qtd * 100) / 100 : (ant ? ant.valor_unit : 0),
+          secao: secaoAtual, observacao: '', ativo_ids: [a.id], origem: 'ativo' });
+      } else if (v.indexOf('pr:') === 0) {
+        const p = (D.produtos || []).find(function (x) { return x.id === v.slice(3); }) || {};
+        fatSel.itens.push({ descricao: p.descricao || '', marca: '', unidade: (p.unidade || 'UNIDADE').toUpperCase(), qtd: 1,
+          valor_unit: 0, secao: secaoAtual, observacao: '', ativo_ids: [], origem: 'estoque' });
+      }
+      renderFatura();
+    });
+    U.el('fi-recarregar').addEventListener('click', function () { lerDoc(); carregarSugestao(); renderFatura(); });
+    U.el('fa-fat-ver').addEventListener('click', function () {
+      lerDoc();
+      const prev = montarReceberDaTela();
+      if (prev) pdfFatura(prev, { previa: true });
+    });
+    U.el('fa-fat-emitir').addEventListener('click', function () { lerDoc(); emitir(null); });
     U.el('fa-fat-anexar').addEventListener('click', function () { U.el('fa-fat-arq').click(); });
     U.el('fa-fat-arq').addEventListener('change', function (e) {
       const arq = e.target.files && e.target.files[0];
@@ -3995,6 +4178,20 @@ ERP.faturamento = (function () {
       fr.onload = function () { perguntarDadosDoAnexo({ nome: arq.name, dados: fr.result }); };
       fr.readAsDataURL(arq);
     });
+
+    function docParaGravar() {
+      return { periodo_ini: doc.periodo_ini, periodo_fim: doc.periodo_fim, local: doc.local, banco: doc.banco };
+    }
+    /* o que a tela vai gerar, com a cara do recebível — para a prévia */
+    function montarReceberDaTela() {
+      const itens = fatSel.itens.filter(function (i) { return String(i.descricao || '').trim(); }).map(function (i) {
+        return Object.assign({}, i, { valor: Math.round((i.qtd || 0) * (i.valor_unit || 0) * 100) / 100 });
+      });
+      return { numero: doc.numero || S.proximoNumeroFatura(fatSel.centro, doc.emissao), emissao: doc.emissao,
+        vencimento: doc.vencimento, competencia: fatSel.comp, centro: fatSel.centro,
+        empresa: S.empresaEmissora(fatSel.centro, fatSel.comp), cliente_nome: cli.nome || '', cliente_doc: cli.documento || '',
+        valor_bruto: totalDe(itens), itens_fatura: itens, observacao: U.val('fa-fat-obs'), fatura_doc: docParaGravar() };
+    }
 
     /* Fatura feita por fora: o arquivo não diz número, valor nem data —
        antes o anexo entrava com o valor do contrato cheio. */
@@ -4018,74 +4215,198 @@ ERP.faturamento = (function () {
     }
 
     function emitir(arquivo, dadosAnexo) {
-      const semObs = fatSel.itens.filter(function (i) { return i.qtd < i.qtd_contratada && !i.observacao.trim(); });
-      if (semObs.length) {
-        return ERP.app.aviso('Explique na observação por que "' + semObs[0].descricao + '" está com quantidade menor que a contratada.', 'erro');
+      if (!arquivo) {
+        const semObs = fatSel.itens.filter(function (i) {
+          return i.qtd_contratada !== undefined && i.qtd < i.qtd_contratada && !String(i.observacao || '').trim();
+        });
+        if (semObs.length) {
+          return ERP.app.aviso('Explique na observação por que "' + semObs[0].descricao + '" está com quantidade menor que a sugerida.', 'erro');
+        }
+        if (!doc.vencimento) return ERP.app.aviso('Informe o vencimento — ele sai no documento.', 'erro');
       }
       const r = S.emitirFatura(Object.assign({
         centro: fatSel.centro, competencia: fatSel.comp, itens: fatSel.itens,
         observacao: U.val('fa-fat-obs'), arquivo: arquivo
-      }, dadosAnexo || {}));
+      }, arquivo ? {} : { numero: doc.numero, emissao: doc.emissao, vencimento: doc.vencimento, fatura_doc: docParaGravar() },
+      dadosAnexo || {}));
       if (ERP.app.erroDoRetorno(r)) return;
       if (arquivo) ERP.app.fecharModal();
       if (!arquivo) pdfFatura(r.receber);
       ERP.contas.render();
       ERP.app.atualizarContadores();
       fatSel.centroCarregado = null;
+      fatSel.doc = null;
       renderFatura();
       ERP.app.aviso((arquivo ? 'Fatura anexada' : 'Fatura ' + r.receber.numero + ' emitida') +
         ' e lançada no contas a receber (' + U.brl(r.receber.valor_bruto) + ').', 'ok');
     }
   }
 
-  /* PDF da fatura, pra mandar pro cliente. */
-  function pdfFatura(r) {
-    const c = D.centro(r.centro) || {};
-    const emp = D.empresa || {};
-    const d = ERP.pdf.doc({ orientacao: 'retrato' });
+  /* "Pix pelo CNPJ 34.958.609/0001-90 | Bradesco | Agência 1785 | Conta corrente 39464-5" */
+  function textoPagamento(b, emp) {
+    if (!b) return '';
+    const nomeB = (S.CODIGO_BANCO || {})[String(b.banco || '').replace(/\D/g, '').padStart(3, '0')] || b.apelido || '';
+    const semZero = function (v) { return String(v || '').replace(/^0+(?=\d)/, ''); };
+    const cnpj = (emp && emp.cnpj) || (b.cnpj ? U.cnpj ? U.cnpj(b.cnpj) : b.cnpj : '');
+    return [cnpj ? 'Pix pelo CNPJ ' + cnpj : '', nomeB,
+      b.agencia ? 'Agência ' + semZero(b.agencia) : '',
+      b.conta ? 'Conta corrente ' + semZero(b.conta) + (b.conta_dv ? '-' + b.conta_dv : '') : ''].filter(Boolean).join('  |  ');
+  }
+
+  /* Nome da empresa como ela escreve nos documentos: o cadastro guarda
+     a razão social da Receita (maiúscula, sem acento). */
+  function nomeNoDocumento(emp) {
+    if (emp && emp.nome_documento) return emp.nome_documento;
+    if (/^34\.?958\.?609/.test((emp && emp.cnpj) || '')) return 'HJM Dom Pedro Gestão e Serviços em Saúde Ltda.';
+    return (emp && emp.nome) || '';
+  }
+
+  const MESES_EXT = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+  const dataExtenso = function (iso) {
+    const p = String(iso || '').split('-').map(Number);
+    return p[2] ? p[2] + ' de ' + MESES_EXT[p[1] - 1] + ' de ' + p[0] : '';
+  };
+  const compExtenso = function (comp) {
+    const p = String(comp || '').split('-').map(Number);
+    return p[1] ? MESES_EXT[p[1] - 1] + ' de ' + p[0] : '';
+  };
+
+  /* PDF DA FATURA, no modelo que a HJM manda aos clientes: faixa azul
+     com o logotipo, locadora e locatária, período, a tabela com seções
+     e subtotais, o valor e o vencimento em destaque e a conta para
+     pagamento. */
+  function pdfFatura(r, opcoes) {
+    opcoes = opcoes || {};
+    const emp = D.empresaPor(r.empresa) || D.empresa || {};
+    const fd = r.fatura_doc || {};
+    const banco = D.bancos.find(function (b) { return b.id === fd.banco; }) || null;
+    const d = ERP.pdf.doc({ orientacao: 'retrato', margem: 34 });
     const x0 = d.margem, x1 = d.largura - d.margem;
-    let y = d.margem + 12;
-    d.texto(x0, y, emp.nome || 'Fatura', { tam: 15, negrito: true });
-    d.texto(x1, y, 'FATURA ' + r.numero, { tam: 12, negrito: true, alinhar: 'direita' });
-    y += 14;
-    if (emp.cnpj) d.texto(x0, y, 'CNPJ ' + emp.cnpj, { tam: 8, cinza: 0.4 });
-    d.texto(x1, y, 'Emissão ' + U.fData(r.emissao) + '  ·  Vencimento ' + U.fData(r.vencimento), { tam: 8, cinza: 0.4, alinhar: 'direita' });
-    y += 18;
-    d.linha(x0, y, x1, y, { cinza: 0.4 }); y += 16;
-    d.texto(x0, y, 'Cliente: ' + (r.cliente_nome || ''), { tam: 10 }); y += 13;
-    d.texto(x0, y, 'Projeto: ' + (c.curto || c.nome || '') + '   ·   Competência ' + U.fComp(r.competencia), { tam: 10 });
-    y += 20;
-    d.texto(x0, y, 'Item', { tam: 9, negrito: true });
-    d.texto(x0 + 300, y, 'Qtd', { tam: 9, negrito: true, alinhar: 'direita' });
-    d.texto(x0 + 400, y, 'Valor unit.', { tam: 9, negrito: true, alinhar: 'direita' });
-    d.texto(x1, y, 'Total', { tam: 9, negrito: true, alinhar: 'direita' });
-    y += 4; d.linha(x0, y, x1, y, { cinza: 0.5 }); y += 13;
-    const cabecalhoItens = function () {
-      d.texto(x0, y, 'Item', { tam: 9, negrito: true });
-      d.texto(x0 + 300, y, 'Qtd', { tam: 9, negrito: true, alinhar: 'direita' });
-      d.texto(x0 + 400, y, 'Valor unit.', { tam: 9, negrito: true, alinhar: 'direita' });
-      d.texto(x1, y, 'Total', { tam: 9, negrito: true, alinhar: 'direita' });
-      y += 4; d.linha(x0, y, x1, y, { cinza: 0.5 }); y += 13;
-    };
-    (r.itens_fatura || []).forEach(function (i) {
-      /* Fatura com muitos itens (locação de 75 camas, por exemplo)
-         precisa virar a página — antes o PDF saía com uma página só,
-         cortando itens e o total. */
-      if (y > d.altura - d.margem - 70) { d.novaPagina(); y = d.margem + 12; cabecalhoItens(); }
-      d.texto(x0, y, i.descricao, { tam: 9, largura: 290 });
-      d.texto(x0 + 300, y, U.num(i.qtd), { tam: 9, alinhar: 'direita' });
-      d.texto(x0 + 400, y, U.brl(i.valor_unit), { tam: 9, alinhar: 'direita' });
-      d.texto(x1, y, U.brl(i.valor), { tam: 9, alinhar: 'direita' });
-      y += 12;
-      if (i.qtd < i.qtd_contratada) {
-        d.texto(x0 + 10, y, 'contratado ' + U.num(i.qtd_contratada) + ' · ' + (i.observacao || ''), { tam: 8, cinza: 0.45, largura: 400 });
-        y += 11;
+    const AZUL = (ERP.logoHjm && ERP.logoHjm.faixa) || [0.051, 0.188, 0.267];
+    const CAB = [0.184, 0.443, 0.588];     // cabeçalho da tabela
+    const LINHA = [0.851, 0.918, 0.957];   // linhas da tabela
+    const SUB = [0.722, 0.835, 0.902];     // linhas de total
+    const CAIXA = [0.925, 0.945, 0.961];   // caixa do valor
+    let y = 0;
+    const faixa = function () {
+      d.retangulo(0, 0, d.largura, 74, { cor: AZUL, borda: false });
+      if (ERP.logoHjm && ERP.logoHjm.jpeg) {
+        const h = 36, w = h * ERP.logoHjm.largura / ERP.logoHjm.altura;
+        d.imagemJpeg(x0 + 4, 19, w, h, ERP.logoHjm);
+      } else {
+        d.texto(x0 + 4, 44, nomeNoDocumento(emp), { tam: 13, negrito: true, cor: [1, 1, 1] });
       }
+      d.texto(x1, 34, 'CNPJ: ' + (emp.cnpj || ''), { tam: 8.5, alinhar: 'direita', cor: [1, 1, 1] });
+      if (emp.matriz !== false && /^34\.?958\.?609\/?0001/.test(emp.cnpj || '')) {
+        d.texto(x1, 45, 'CONTATO: 800 522 1002', { tam: 8.5, negrito: true, alinhar: 'direita', cor: [1, 1, 1] });
+        d.texto(x1, 55, 'Alameda Itapecuru, 645, Alphaville Barueri/SP', { tam: 6.5, alinhar: 'direita', cor: [0.553, 0.776, 0.247] });
+      }
+    };
+    faixa();
+    y = 108;
+    if (opcoes.previa) d.textoGirado(d.largura / 2, d.altura / 2, 'PRÉVIA — NÃO EMITIDA', { tam: 46, angulo: 35, cinza: 0.88, negrito: true });
+    d.texto(x0, y, 'Fatura de locação de equipamentos', { tam: 19, negrito: true }); y += 18;
+    d.texto(x0, y, 'Fatura nº ' + (r.numero || ''), { tam: 10.5, negrito: true });
+    d.texto(x1, y, 'Competência de ' + compExtenso(r.competencia), { tam: 10.5, alinhar: 'direita' }); y += 26;
+    d.texto(x0, y, 'LOCADORA', { tam: 9.5, negrito: true }); y += 13;
+    d.texto(x0, y, nomeNoDocumento(emp) + '  |  CNPJ ' + (emp.cnpj || ''), { tam: 9.5 }); y += 20;
+    d.texto(x0, y, 'LOCATÁRIA', { tam: 9.5, negrito: true }); y += 13;
+    d.texto(x0, y, r.cliente_nome || '', { tam: 9.5, largura: x1 - x0 }); y += 12;
+    if (r.cliente_doc) { d.texto(x0, y, 'CNPJ ' + (U.cnpj ? U.cnpj(r.cliente_doc) : r.cliente_doc), { tam: 9.5 }); y += 12; }
+    y += 12;
+    if (fd.periodo_ini && fd.periodo_fim) {
+      d.texto(x0, y, 'Equipamentos locados de ' + U.fData(fd.periodo_ini) + ' a ' + U.fData(fd.periodo_fim), { tam: 10.5, negrito: true });
+      y += 12;
+    }
+
+    /* colunas: item, especificação, quant, marca, unidade, valor unit., valor total */
+    const W = x1 - x0;
+    const col = [0.04, 0.375, 0.05, 0.225, 0.07, 0.115, 0.125].map(function (f) { return f * W; });
+    const xs = [x0];
+    col.forEach(function (w, i) { xs.push(xs[i] + w); });
+    const ALT = 11;
+    const cabecalho = function () {
+      d.retangulo(x0, y, W, ALT + 2, { cor: CAB, borda: false });
+      const t = ['ITEM', 'ESPECIFICAÇÃO', 'QUANT', 'MARCA', 'UNIDADE', 'VALOR UNITÁRIO', 'VALOR TOTAL'];
+      t.forEach(function (s, i) { d.texto(xs[i] + col[i] / 2, y + 9, s, { tam: 6.2, negrito: true, alinhar: 'centro', cor: [1, 1, 1] }); });
+      y += ALT + 2;
+    };
+    const quebra = function (precisa) {
+      if (y + precisa > d.altura - d.margem - 20) { d.novaPagina(); faixa(); y = 100; cabecalho(); }
+    };
+    const grades = function (yTop, h) {
+      xs.forEach(function (x) { d.linha(x, yTop, x, yTop + h, { cinza: 1, espessura: 0.6 }); });
+    };
+    y += 4;
+    cabecalho();
+    const grupos = [];
+    (r.itens_fatura || []).forEach(function (i) {
+      const k = i.secao || '';
+      let g = grupos.find(function (x) { return x.k === k; });
+      if (!g) { g = { k: k, itens: [] }; grupos.push(g); }
+      g.itens.push(i);
     });
-    y += 4; d.linha(x0, y, x1, y, { cinza: 0.5 }); y += 15;
-    d.texto(x1, y, 'Total da fatura: ' + U.brl(r.valor_bruto), { tam: 12, negrito: true, alinhar: 'direita' });
-    if (r.observacao) { y += 20; d.texto(x0, y, r.observacao, { tam: 8, cinza: 0.4, largura: x1 - x0 }); }
-    d.salvar('fatura-' + r.numero + '.pdf');
+    let num = 0;
+    const linhaTotal = function (rotulo, valor, forte) {
+      quebra(ALT);
+      d.retangulo(x0, y, W, ALT, { cor: SUB, borda: false });
+      grades(y, ALT);
+      d.texto(xs[1] + col[1] / 2, y + 8, rotulo, { tam: 6.8, negrito: true, alinhar: 'centro' });
+      d.texto(xs[7] - 3, y + 8, U.brl(valor), { tam: forte ? 7.2 : 6.8, negrito: true, alinhar: 'direita' });
+      y += ALT;
+    };
+    grupos.forEach(function (g, gi) {
+      if (gi > 0) { y += 6; quebra(ALT * 3); cabecalho(); }
+      g.itens.forEach(function (i) {
+        quebra(ALT);
+        num++;
+        d.retangulo(x0, y, W, ALT, { cor: LINHA, borda: false });
+        grades(y, ALT);
+        const vt = Math.round((i.qtd || 0) * (i.valor_unit || 0) * 100) / 100;
+        d.texto(xs[0] + col[0] / 2, y + 8, String(num), { tam: 6.5, negrito: true, alinhar: 'centro' });
+        d.texto(xs[1] + 3, y + 8, String(i.descricao || '').toUpperCase(), { tam: 6.3, negrito: true, largura: col[1] - 6 });
+        d.texto(xs[2] + col[2] / 2, y + 8, U.num(i.qtd || 0).replace(/,00$/, ''), { tam: 6.5, negrito: true, alinhar: 'centro' });
+        d.texto(xs[3] + 3, y + 8, String(i.marca || '').toUpperCase(), { tam: 6.3, negrito: true, largura: col[3] - 6 });
+        d.texto(xs[4] + col[4] / 2, y + 8, String(i.unidade || 'UNIDADE').toUpperCase(), { tam: 6.3, negrito: true, alinhar: 'centro' });
+        d.texto(xs[5] + 3, y + 8, 'R$', { tam: 6.3, negrito: true });
+        d.texto(xs[6] - 3, y + 8, U.num(i.valor_unit || 0), { tam: 6.5, negrito: true, alinhar: 'direita' });
+        d.texto(xs[6] + 3, y + 8, 'R$', { tam: 6.3, negrito: true });
+        d.texto(xs[7] - 3, y + 8, vt ? U.num(vt) : '-', { tam: 6.5, negrito: true, alinhar: 'direita' });
+        y += ALT;
+      });
+      const tg = Math.round(g.itens.reduce(function (a, i) { return a + (i.qtd || 0) * (i.valor_unit || 0); }, 0) * 100) / 100;
+      linhaTotal(gi === 0 ? 'VALOR TOTAL' : 'VALOR TOTAL ' + String(g.k).toUpperCase(), tg);
+    });
+    if (grupos.length > 1) { y += 2; linhaTotal('NOVO TOTAL', r.valor_bruto, true); }
+
+    /* itens que saíram com menos do que o sugerido: o motivo vai junto */
+    const reduzidos = (r.itens_fatura || []).filter(function (i) { return i.observacao && String(i.observacao).trim(); });
+    y += 16;
+    if (reduzidos.length) {
+      quebra(14 + reduzidos.length * 10);
+      reduzidos.forEach(function (i) {
+        y = d.paragrafo(x0, y, String(i.descricao).toUpperCase() + ': ' + i.observacao, { tam: 7.5, cinza: 0.35, largura: W });
+      });
+      y += 6;
+    }
+    quebra(150);
+    d.texto(x0, y, 'Esta fatura refere-se à locação de equipamentos, sem operadores ou serviços técnicos.', { tam: 10 }); y += 14;
+    if (r.observacao) { y = d.paragrafo(x0, y, r.observacao, { tam: 9, cinza: 0.3, largura: W }); }
+    y += 12;
+    d.retangulo(x0, y, W, 62, { cor: CAIXA, borda: false });
+    d.texto(x0 + 16, y + 20, 'VALOR TOTAL', { tam: 9, negrito: true });
+    d.texto(x0 + 16, y + 46, U.brl(r.valor_bruto), { tam: 20, negrito: true });
+    d.texto(x1 - 16, y + 20, 'VENCIMENTO', { tam: 9, negrito: true, alinhar: 'direita' });
+    d.texto(x1 - 16, y + 46, U.fData(r.vencimento), { tam: 20, negrito: true, alinhar: 'direita' });
+    y += 86;
+    if (banco) {
+      d.texto(x0, y, 'Pagamento', { tam: 11, negrito: true }); y += 16;
+      d.texto(x0, y, textoPagamento(banco, emp), { tam: 9.5 }); y += 13;
+      d.texto(x0, y, 'Favorecida  ' + nomeNoDocumento(emp), { tam: 9.5 }); y += 13;
+    }
+    y += 22;
+    d.texto(x1, y, (fd.local ? fd.local + ', ' : '') + dataExtenso(r.emissao), { tam: 9.5, alinhar: 'direita' });
+    d.salvar((opcoes.previa ? 'previa-' : '') + 'fatura-' + String(r.numero || '').replace(/[^\w.-]+/g, '_') + '.pdf');
   }
 
   /* ── cobertura de faturamento ───────────────────────────

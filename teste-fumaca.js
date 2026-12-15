@@ -12896,4 +12896,27 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   S.setUsuario('u1');
 })();
 
+// ── v319: documento de cobrança do projeto e sugestão da fatura de locação ──
+(function () {
+  S.setUsuario('u2');
+  const c = D.centro('pj37'); const cli = D.clienteDoCentro('pj37');
+  const antes = [cli.so_fatura, c.documento_cobranca];
+  cli.so_fatura = false; c.documento_cobranca = '';
+  verificar('v319 — projeto em branco segue o cliente (NF)', S.clienteSoFatura('pj37') === false, '');
+  c.documento_cobranca = 'fatura';
+  verificar('v319 — projeto marcado "só fatura" vale sobre o cliente', S.clienteSoFatura('pj37') === true && S.documentoCobrancaDe('pj37').origem === 'projeto', '');
+  cli.so_fatura = true; c.documento_cobranca = 'nf';
+  verificar('v319 — projeto marcado "nota fiscal" vale sobre cliente só fatura', S.clienteSoFatura('pj37') === false, '');
+  cli.so_fatura = antes[0]; c.documento_cobranca = antes[1];
+  S.st.ativos.push({ id: 'at-f319a', tag: 'F319-1', descricao: 'Cama hospitalar Fowler (1 de 2)', marca: 'SC MEDICAL', qtd: 1, status: 'alocado', projeto: 'pj37', valor_locacao: 0 },
+    { id: 'at-f319b', tag: 'F319-2', descricao: 'Cama hospitalar Fowler (2 de 2)', marca: 'SC MEDICAL', qtd: 1, status: 'alocado', projeto: 'pj37', valor_locacao: 0 });
+  const sug = S.sugestaoItensFatura('pj37').itens;
+  const cama = sug.find(function (i) { return /Cama hospitalar Fowler/.test(i.descricao); });
+  verificar('v319 — Ativo alocado no projeto entra na sugestão, agrupado e com marca',
+    cama && cama.qtd === 2 && cama.marca === 'SC MEDICAL' && cama.origem === 'ativo' && cama.ativo_ids.length === 2, JSON.stringify(cama));
+  verificar('v319 — número no padrão AA.MM.DD.NNNN', /^26\.12\.09\.\d{4}$/.test(S.proximoNumeroFatura('pj37', '2026-12-09')), S.proximoNumeroFatura('pj37', '2026-12-09'));
+  S.st.ativos = S.st.ativos.filter(function (a) { return !/^at-f319/.test(a.id); });
+  S.setUsuario('u1');
+})();
+
 concluir();
