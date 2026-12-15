@@ -12839,4 +12839,21 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   S.setUsuario('u1');
 })();
 
+// ── v317: recebimento parcial e filtro do grupo de nota única ──
+(function () {
+  const rat = [['pj11', 1000], ['pj44', 500], ['pj48', 500]];
+  const r = { id: 'cr-f317', numero: '88317', competencia: '2026-11', vencimento: '2026-12-07', centro: 'pj11',
+    rateio_centros: rat.map(function (x) { return { centro: x[0], base: x[1], valor: x[1] }; }), grupo_faturamento: 'GHC - HGB',
+    cliente_nome: 'GHC', cliente_doc: '1', discriminacao: '', origem: 'nota', status: 'faturado', valor_bruto: 2000, valor_retido: 0,
+    valor_liquido: 2000, valor_recebido: 1500, recebido_em: '2026-12-09', baixas: [], retencoes: [] };
+  S.st.receber.push(r);
+  const tem = function (f) { return S.listarReceber(f).some(function (x) { return x.id === r.id; }); };
+  verificar('v317 — recebida em parte aparece em "Recebidas"', tem({ status: 'recebido', comp: '2026-11' }), '');
+  verificar('v317 — e continua em "Em aberto" pelo resíduo', tem({ status: 'aberto' }) && S.saldoReceberDe(r) === 500, '');
+  verificar('v317 — filtro pelo grupo inteiro acha a nota única', tem({ centro: 'grupo:GHC - HGB' }), '');
+  verificar('v317 — filtro num setor do rateio acha a nota do grupo', tem({ centro: 'pj48' }) && tem({ centro: 'pj44' }), '');
+  verificar('v317 — setor fora do rateio não acha', !tem({ centro: 'pj45' }), '');
+  S.st.receber.splice(S.st.receber.indexOf(r), 1);
+})();
+
 concluir();

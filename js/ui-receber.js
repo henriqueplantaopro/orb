@@ -23,7 +23,17 @@ ERP.receber = (function () {
       const u = c.unidade || 'Estruturais';
       (porUni[u] = porUni[u] || []).push(c);
     });
+    /* v317: grupo de nota única (o GHC fatura todos os setores numa
+       nota só) entra como opção própria — filtrar por um setor não
+       achava a nota, e não havia como pedir o grupo inteiro. */
+    const grupos = {};
+    D.centros.filter(function (c) { return c.grupo_faturamento && (c.ativo || comHistorico.has(c.id)); })
+      .forEach(function (c) { grupos[c.grupo_faturamento] = (grupos[c.grupo_faturamento] || 0) + 1; });
+    const nomesGrupo = Object.keys(grupos).filter(function (g) { return grupos[g] > 1; }).sort();
     U.el('rc-centro').innerHTML = '<option value="">Todos os projetos</option>' +
+      (nomesGrupo.length ? '<optgroup label="Grupos de nota única">' + nomesGrupo.map(function (g) {
+        return '<option value="grupo:' + U.esc(g) + '">' + U.esc(g) + ' (todos os setores)</option>';
+      }).join('') + '</optgroup>' : '') +
       Object.keys(porUni).sort().map(function (u) {
         return '<optgroup label="' + U.esc(u) + '">' + porUni[u].map(function (c) {
           return '<option value="' + c.id + '">' + U.esc(c.curto || c.nome) +
@@ -31,6 +41,8 @@ ERP.receber = (function () {
         }).join('') + '</optgroup>';
       }).join('');
     CAMPOS.forEach(function (id) { U.el(id).addEventListener('input', render); });
+    /* a lista com busca avisa a escolha por `change`, não por `input` */
+    ['rc-centro', 'rc-status'].forEach(function (id) { U.el(id).addEventListener('change', render); });
     U.el('rc-limpar').addEventListener('click', function () {
       CAMPOS.forEach(function (id) { U.setVal(id, ''); });
       U.setVal('rc-status', 'aberto');
@@ -98,9 +110,14 @@ ERP.receber = (function () {
     }
     if (r.status === 'substituido') return '<span class="badge b-cancelado">substituído pela nota</span>';
     if (r.status === 'cancelado') return '<span class="badge b-cancelado">cancelado</span>';
-    return '<span class="badge b-aberto">faturado</span>' +
-      (r.valor_recebido > 0.004 ? '<div class="sub">recebido ' + U.brl(r.valor_recebido) +
-        ' · falta ' + U.brl(S.saldoReceberDe(r)) + '</div>' : '');
+    /* v317: recebido em parte com selo próprio — "faturado" com o
+       recebido em letra miúda passava por título intocado. */
+    if (r.valor_recebido > 0.004) {
+      return '<span class="badge b-parcial">recebido em parte' + (r.recebido_em ? ' ' + U.fData(r.recebido_em) : '') + '</span>' +
+        '<div class="sub">recebido ' + U.brl(r.valor_recebido) + '</div>' +
+        '<div class="sub"><b>falta ' + U.brl(S.saldoReceberDe(r)) + '</b></div>';
+    }
+    return '<span class="badge b-aberto">faturado</span>';
   }
 
   /* A nota chegou e pode estar substituindo uma previsão. Quem decide
@@ -407,7 +424,9 @@ ERP.receber = (function () {
        própria daqui contava título SEM vencimento como vencido, e o
        cartão mostrava valor que não aparecia em lista nenhuma. */
     const vencidas = abertas.filter(function (r) { return S.receberVencido(r, hoje); });
-    const recebidas = todas.filter(function (r) { return r.status === 'recebido'; });
+    /* v317: recebimento parcial também é dinheiro que entrou */
+    const recebidas = todas.filter(function (r) {
+      return r.status === 'recebido' || (['previsto', 'faturado'].indexOf(r.status) > -1 && (r.valor_recebido || 0) > 0.004); });
     const soma = (arr, campo) => Math.round(arr.reduce(function (s, r) { return s + (r[campo] || 0); }, 0) * 100) / 100;
     /* Saldo restante, não o líquido inteiro — um título com recebimento
        parcial (resíduo mantido em aberto) continua "aberto", mas não
@@ -483,7 +502,10 @@ ERP.receber = (function () {
           '<td class="mono">' + U.esc(r.numero) +
             (r.origem === 'previsao' ? '<div class="sub">' +
               (r.valor_confirmado_produtividade ? 'confirmado na produtividade' : 'da previsão') + '</div>' : '') + '</td>' +
-          '<td class="rc-proj" title="' + U.esc(c.curto || c.nome || '') + '">' + U.esc(c.curto || '—') + '</td>' +
+          ((r.rateio_centros || []).length > 1 && r.grupo_faturamento
+            ? '<td class="rc-proj" title="nota única do grupo, rateada entre ' + r.rateio_centros.length + ' setores">' +
+              U.esc(r.grupo_faturamento) + '<div class="sub">' + r.rateio_centros.length + ' setores</div></td>'
+            : '<td class="rc-proj" title="' + U.esc(c.curto || c.nome || '') + '">' + U.esc(c.curto || '—') + '</td>') +
           '<td class="mono">' + U.fComp(r.competencia) +
             (r.competencia_presumida ? '<div class="sub">presumida</div>' : '') + '</td>' +
           '<td class="num">' + U.brl(r.valor_bruto) + '</td>' +
