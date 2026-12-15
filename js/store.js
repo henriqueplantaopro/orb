@@ -21229,7 +21229,7 @@ ERP.store = (function () {
           grupos[k] = {
             grupo: g, centro: null, competencia: l.competencia,
             cliente: cliG.id || null, cliente_nome: cliG.nome || '', cliente_documento: cliG.documento || '',
-            cliente_curto: nomeCurtoCliente(cliG), so_fatura: !!cliG.so_fatura,
+            cliente_curto: nomeCurtoCliente(cliG), so_fatura: clienteSoFatura(l.centro),
             /* O NOME CURTO, não a razão social: inteira ("Grupo
                Hospitalar Conceição — Hospital Federal de
                Bonsucesso") ela quebrava a linha do grupo em três
@@ -21733,9 +21733,98 @@ ERP.store = (function () {
      parado/com defeito e escreve o motivo). Nos dois casos entra no
      contas a receber como faturamento de verdade — igual à NF, com o
      mesmo efeito sobre a previsão da competência. */
-  function proximoNumeroFatura() {
+  /* v319: o número no padrão que a HJM já usa — AA.MM.DD.NNNN, a
+     data da emissão e o final do projeto ("26.11.09.0004" para a
+     SCMM). O final vem da fatura anterior do projeto; sem nenhuma,
+     o próximo da sequência. Sempre editável na tela. */
+  function ultimaFaturaDoProjeto(centro) {
+    return st.receber.filter(function (r) {
+      return r.origem === 'fatura' && r.centro === centro && ['cancelado', 'substituido'].indexOf(r.status) < 0;
+    }).sort(function (a, b) {
+      return String(b.competencia || '').localeCompare(String(a.competencia || '')) ||
+        String(b.emissao || '').localeCompare(String(a.emissao || ''));
+    })[0] || null;
+  }
+  function proximoNumeroFatura(centro, emissao) {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(emissao || '') ? emissao : U.hoje();
+    const pref = d.slice(2, 4) + '.' + d.slice(5, 7) + '.' + d.slice(8, 10) + '.';
+    const ult = centro ? ultimaFaturaDoProjeto(centro) : null;
+    const m = ult && /(\d{4})\s*$/.exec(String(ult.numero || ''));
+    if (m) return pref + m[1];
     const n = st.receber.filter(function (r) { return r.origem === 'fatura'; }).length + 1;
-    return 'FAT-' + new Date().getFullYear() + '-' + String(n).padStart(4, '0');
+    return pref + String(n).padStart(4, '0');
+  }
+
+  /* O QUE A FATURA DE LOCAÇÃO SUGERE (v319).
+     1. Os equipamentos do Ativo alocados no projeto, juntos por
+        descrição e marca ("Camas leito (1 de 5)" a "(5 de 5)" viram
+        uma linha de 5). Preço: o valor de locação do ativo; sem ele,
+        o da última fatura do projeto para o mesmo item; sem ela, o
+        do cadastro do projeto.
+     2. Os itens da última fatura que nenhum ativo cobre — o contrato
+        tem itens que ainda não estão no Ativo.
+     3. Os itens do cadastro do projeto que nada acima cobre.
+     Tudo editável na tela: quem fatura tira, muda e inclui. */
+  const chaveItem = function (t) {
+    return String(t || '').replace(/\s*\(\d+\s+de\s+\d+\)\s*$/i, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+  };
+  function sugestaoItensFatura(centro) {
+    const c = D.centro(centro) || {};
+    const ult = ultimaFaturaDoProjeto(centro);
+    const itensUlt = (ult && ult.itens_fatura) || [];
+    const precoUlt = {};
+    itensUlt.forEach(function (i) { if (i.valor_unit > 0) precoUlt[chaveItem(i.descricao)] = i; });
+    const precoCad = {};
+    (c.itens_locacao || []).forEach(function (i) { if (i.valor_unit > 0) precoCad[chaveItem(i.descricao)] = i; });
+    const grupos = {};
+    const ordem = [];
+    /* onde o ativo está HOJE (a situação vem das movimentações) */
+    ativos({ projeto: centro }).forEach(function (a) {
+      if (['baixado', 'vendido', 'devolucao'].indexOf(a.status) > -1) return;
+      const k = chaveItem(a.descricao) + '|' + chaveItem(a.marca);
+      if (!grupos[k]) {
+        grupos[k] = { descricao: String(a.descricao || '').replace(/\s*\(\d+\s+de\s+\d+\)\s*$/i, ''), marca: a.marca || '',
+          unidade: 'UNIDADE', qtd: 0, valor_locacao: 0, ativo_ids: [], origem: 'ativo', secao: '' };
+        ordem.push(k);
+      }
+      const g = grupos[k];
+      g.qtd += Number(a.qtd) || 1;
+      g.valor_locacao += Number(a.valor_locacao) || 0;
+      g.ativo_ids.push(a.id);
+    });
+    const lista = ordem.map(function (k) {
+      const g = grupos[k];
+      const ck = chaveItem(g.descricao);
+      const u = precoUlt[ck], cad = precoCad[ck];
+      g.valor_unit = g.valor_locacao > 0 ? Math.round(g.valor_locacao / g.qtd * 100) / 100
+        : u ? u.valor_unit : cad ? cad.valor_unit : 0;
+      if (!g.marca && u && u.marca) g.marca = u.marca;
+      if (u && u.secao) g.secao = u.secao;
+      g.qtd_contratada = g.qtd;
+      g.observacao = '';
+      delete g.valor_locacao;
+      return g;
+    });
+    const cobertos = {};
+    lista.forEach(function (i) { cobertos[chaveItem(i.descricao)] = true; });
+    itensUlt.forEach(function (i) {
+      const k = chaveItem(i.descricao);
+      if (cobertos[k]) return;
+      cobertos[k] = true;
+      lista.push({ descricao: i.descricao, marca: i.marca || '', unidade: i.unidade || 'UNIDADE', qtd: i.qtd,
+        qtd_contratada: i.qtd_contratada || i.qtd, valor_unit: i.valor_unit, secao: i.secao || '',
+        observacao: '', ativo_ids: [], origem: 'fatura_anterior' });
+    });
+    (c.itens_locacao || []).forEach(function (i) {
+      const k = chaveItem(i.descricao);
+      if (cobertos[k]) return;
+      cobertos[k] = true;
+      lista.push({ descricao: i.descricao, marca: i.marca || '', unidade: 'UNIDADE', qtd: i.qtd, qtd_contratada: i.qtd,
+        valor_unit: i.valor_unit, secao: '', observacao: '', ativo_ids: [], origem: 'cadastro' });
+    });
+    return { itens: lista, ultima: ult ? { numero: ult.numero, competencia: ult.competencia, fatura: ult.fatura_doc || null } : null,
+      ativos: lista.filter(function (i) { return i.origem === 'ativo'; }).length };
   }
 
   function emitirFatura(d) {
@@ -21777,21 +21866,27 @@ ERP.store = (function () {
       if (!(d.valor_anexo > 0)) return { erro: 'Informe o valor da fatura anexada.' };
       if (!d.emissao) return { erro: 'Informe a data de emissão da fatura anexada.' };
     }
-    const itens = (d.itens || []).filter(function (i) { return i.qtd > 0 && i.descricao; })
+    /* v319: item com quantidade 0 fica na fatura quando alguém o
+       manteve (o "VENTILADOR PULMONAR (CANCELAMENTO)" do modelo sai
+       com 0 e traço no total); marca, unidade e seção ("Aditivo I")
+       vão para o documento. */
+    const itens = (d.itens || []).filter(function (i) { return i.qtd >= 0 && String(i.descricao || '').trim(); })
       .map(function (i) {
-        return { descricao: i.descricao, qtd: i.qtd, qtd_contratada: i.qtd_contratada || i.qtd,
+        return { descricao: String(i.descricao).trim(), marca: String(i.marca || '').trim(),
+          unidade: String(i.unidade || 'UNIDADE').trim() || 'UNIDADE', secao: String(i.secao || '').trim(),
+          qtd: i.qtd, qtd_contratada: i.qtd_contratada !== undefined && i.qtd_contratada !== null ? i.qtd_contratada : i.qtd,
           valor_unit: Math.round((i.valor_unit || 0) * 100) / 100,
           valor: Math.round((i.qtd * (i.valor_unit || 0)) * 100) / 100,
-          observacao: i.observacao || '' };
+          observacao: i.observacao || '', ativo_ids: i.ativo_ids || [] };
       });
-    if (!itens.length && !d.arquivo) return { erro: 'Nenhum item com quantidade a faturar.' };
+    if (!itens.some(function (i) { return i.qtd > 0; }) && !d.arquivo) return { erro: 'Nenhum item com quantidade a faturar.' };
     // no anexo vale o valor do documento; na emissão, a soma dos itens
     const bruto = d.arquivo ? Math.round(d.valor_anexo * 100) / 100
       : Math.round(itens.reduce(function (a, i) { return a + i.valor; }, 0) * 100) / 100;
     const cli = D.clienteDoCentro(d.centro);
     const pz = prazoDe(d.centro, cli ? cli.documento : null);
     const r = criarReceber({
-      numero: d.numero || proximoNumeroFatura(), serie: '',
+      numero: d.numero || proximoNumeroFatura(d.centro, d.emissao), serie: '',
       emissao: d.emissao || U.hoje(), cliente_doc: cli ? cli.documento : null,
       cliente_nome: cli ? cli.nome : (c.unidade || c.curto || ''),
       centro: d.centro, competencia: d.competencia,
@@ -21808,6 +21903,8 @@ ERP.store = (function () {
     if (r.erro) return r;
     r.receber.itens_fatura = itens;
     r.receber.fatura_emitida = !d.arquivo;
+    /* o que o documento impresso precisa para sair igual da próxima vez */
+    if (d.fatura_doc) r.receber.fatura_doc = d.fatura_doc;
     if (d.arquivo) r.receber.arquivo = d.arquivo;   // fatura que já existia, anexada
     logar('conta_receber', r.receber.id, d.arquivo ? 'anexou fatura' : 'emitiu fatura',
       (c.curto || '') + ' · ' + U.fComp(d.competencia) + ' · ' + U.brl(bruto));
@@ -23092,9 +23189,19 @@ ERP.store = (function () {
      para quem nunca vai ter NF, e o cliente entrava na geração de
      RPS em lote — gerando RPS de uma nota que não existe. */
   function clienteSoFatura(centro) {
-    if (!centro) return false;
+    return documentoCobrancaDe(centro).so_fatura;
+  }
+  /* v319: O PROJETO PODE DIZER DIFERENTE DO CLIENTE. A SCMM tem os
+     mutirões do PATE (com NF) e as locações (só fatura) — no cliente
+     a marca é uma só. No projeto: em branco vale o cliente; marcado
+     "só fatura" ou "nota fiscal", vale o projeto. */
+  function documentoCobrancaDe(centro) {
+    if (!centro) return { so_fatura: false, origem: 'cliente' };
+    const c = D.centro(centro) || {};
+    if (c.documento_cobranca === 'fatura') return { so_fatura: true, origem: 'projeto' };
+    if (c.documento_cobranca === 'nf') return { so_fatura: false, origem: 'projeto' };
     const cli = D.clienteDoCentro(centro);
-    return !!(cli && cli.so_fatura);
+    return { so_fatura: !!(cli && cli.so_fatura), origem: 'cliente' };
   }
 
   /* O NOME DO CLIENTE QUE CABE NUMA COLUNA.
@@ -27208,7 +27315,7 @@ ERP.store = (function () {
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
-    criarReceber, emitirFatura, proximoNumeroFatura, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, editarReceber,
+    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
     vencimentoPrevistoDe, origemDoPrazo,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,

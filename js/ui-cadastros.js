@@ -1337,6 +1337,21 @@ ERP.cadastros = (function () {
                 U.esc(x.curto || x.nome) + '</option>';
             }).join('') + '</select>' +
           '<div class="sub">No Resultado, o custo deste projeto aparece dentro do projeto escolhido.</div></div>' +
+        /* v319: o documento de cobrança pode ser do projeto. Em branco
+           vale o do cliente; marcado, vale o do projeto (a SCMM tem
+           projetos com NF e a locação só com fatura). */
+        (function () {
+          const cli = c ? D.clienteDoCentro(c.id) : null;
+          const doCli = cli ? (cli.so_fatura ? 'só fatura' : 'nota fiscal') : null;
+          const v = (c && c.documento_cobranca) || '';
+          return '<label for="pj-doccob" style="margin-top:10px">Documento de cobrança</label>' +
+            '<select id="pj-doccob">' +
+              '<option value=""' + (v ? '' : ' selected') + '>Igual ao cliente' + (doCli ? ' (' + doCli + ')' : '') + '</option>' +
+              '<option value="fatura"' + (v === 'fatura' ? ' selected' : '') + '>Só fatura, sem nota fiscal</option>' +
+              '<option value="nf"' + (v === 'nf' ? ' selected' : '') + '>Nota fiscal</option>' +
+            '</select>' +
+            '<div class="sub">Em branco vale o cadastro do cliente; escolhido aqui, vale para este projeto.</div>';
+        })() +
         (c ? '<label style="display:flex;gap:7px;align-items:center;margin-top:10px;font-weight:400">' +
              '<input type="checkbox" id="pj-ativo" style="width:auto"' + (c.ativo ? ' checked' : '') + '> ativo</label>' : ''),
       aposAbrir: function () {
@@ -1410,6 +1425,7 @@ ERP.cadastros = (function () {
           sem_produtividade: U.el('pj-sem-prod').checked,
           sem_faturamento: U.el('pj-sem-fat').checked,
           compoe_faturamento_de: U.el('pj-sem-fat').checked ? (U.val('pj-compoe') || null) : null,
+          documento_cobranca: (U.el('pj-doccob') && U.val('pj-doccob')) || null,
           perfil_nfse: (U.el('pj-perfil-nfse') && U.val('pj-perfil-nfse')) || null,
           codigo_ibge: (U.el('pj-ibge') && (U.val('pj-ibge') || '').replace(/\D/g, '')) || null
         };
@@ -2192,7 +2208,8 @@ ERP.cadastros = (function () {
         '<div class="ajuda">Marcado, os projetos deste cliente saem da geração de RPS em lote e a ' +
           'linha liberada da esteira passa a oferecer <b>Anexar fatura</b> no lugar de ' +
           '<b>Anexar NF</b> — sem a folha de "Emitir à mão", que serve para digitar a nota no ' +
-          'portal da prefeitura.</div>' +
+          'portal da prefeitura. Vale para os projetos que estão com "Igual ao cliente" no ' +
+          'Documento de cobrança; o projeto que escolher outro documento segue o dele.</div>' +
         (c ? '<label class="hb-marca" style="display:flex;margin-top:14px">' +
              '<input type="checkbox" id="cl-ativo"' + (c.ativo !== false ? ' checked' : '') + '> ' +
              '<span>Ativo</span></label>' +
