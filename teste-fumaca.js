@@ -13148,4 +13148,20 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v327 — persistência zera a trilha de exemplo na primeira carga', /if \(!jaCarregou\) \{ st\.eventos = \[\]/.test(require('fs').readFileSync(__dirname + '/js/persistencia.js', 'utf8')));
 })();
 
+// ── v328: título pago se reclassifica, sem mexer em valor/fornecedor/datas ──
+(function () {
+  const pg = S.todasParcelas().find(p => p.status === 'pago' && !S.tituloSigiloso(p));
+  if (!pg) return verificar('v328 — há título pago no demo', false);
+  const outroCentro = D.centros.find(c => c.id !== pg.centro && c.tipo === 'projeto');
+  const outraConta = (D.plano.find(x => x.nivel === 2 && x.cod !== pg.conta && /^[3-8]\./.test(x.cod)) || {}).cod;
+  const r = S.editarParcela(pg.id, { comp: '2026-11', conta: outraConta, rateio: [{ centro: outroCentro.id, pct: 100 }], valor: pg.valor, credor: pg.credor, venc: pg.venc });
+  verificar('v328 — pago: competência, natureza e centro mudam', !r.erro && pg.comp === '2026-11' && pg.conta === outraConta && pg.centro === outroCentro.id && pg.status === 'pago', r.erro);
+  const v = S.editarParcela(pg.id, { valor: pg.valor + 10 });
+  verificar('v328 — pago: valor não muda', !!v.erro && /só com o pagamento estornado/.test(v.erro), v.erro);
+  const c = S.editarParcela(pg.id, { credor: (D.credores.find(x => x.id !== pg.credor) || {}).id });
+  verificar('v328 — pago: fornecedor não muda', !!c.erro, c.erro);
+  const d = S.editarParcela(pg.id, { venc: '2020-01-01' });
+  verificar('v328 — pago: vencimento não muda', !!d.erro, d.erro);
+})();
+
 concluir();
