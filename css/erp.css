@@ -1458,3 +1458,6 @@ table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
 .anx-nome{font-size:12.5px;}
 .anx-escolher{border:1px dashed var(--borda,#bbb);padding:5px 12px !important;border-radius:6px;background:transparent;}
 .anx-escolher:hover{border-style:solid;}
+/* v326: prévia do texto da NFS-e antes de emitir */
+.nn-desc{white-space:pre-wrap;font-size:12px;background:var(--fundo2,#f6f7f9);border:1px solid var(--borda,#ddd);border-radius:6px;padding:6px 8px;max-height:120px;overflow:auto;}
+.nn-tf{display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-weight:400;font-size:12.5px;}

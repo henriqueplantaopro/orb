@@ -138,6 +138,23 @@ ERP.conciliacao = (function () {
       lido.aviso_conta ? 'erro' : 'ok');
   }
 
+  /* v327: linhas que dizem "conciliado" sem pagamento por trás. */
+  function blocoSemBaixa(banco) {
+    const ls = S.conciliadasSemBaixa ? S.conciliadasSemBaixa(banco) : [];
+    if (!ls.length) return '';
+    const tot = ls.reduce(function (a, l) { return a + Math.abs(l.valor); }, 0);
+    return '<div class="aviso-bloco erro" style="margin:6px 0 10px;padding:8px 10px;border:1px solid var(--erro,#c0392b);border-radius:6px">' +
+      '<b>' + ls.length + ' linha(s) conciliada(s) sem pagamento no sistema — ' + U.brl(tot) + '</b>' +
+      '<div class="sub" style="margin:2px 0 6px">O título a que elas apontam não existe mais ou não tem baixa: ' +
+        'o lançamento se perdeu, e essa saída não aparece no contas pagas nem no DRE. Reabra para conciliar de novo.</div>' +
+      '<table class="rel"><tbody>' + ls.map(function (l) {
+        return '<tr><td class="mono">' + U.fData(l.data) + '</td><td style="width:100%"><div class="corta" title="' + U.esc(l.memo || '') + '">' +
+          U.esc(l.memo || '') + '</div></td><td class="num">' + U.num(Math.abs(l.valor)) + '</td></tr>';
+      }).join('') + '</tbody></table>' +
+      (S.pode('pagar') ? '<button class="btn-sm" id="cn-reabrir-orfas" style="margin-top:6px">Reabrir para conciliar de novo</button>' : '') +
+    '</div>';
+  }
+
   function render() {
     opcoesContas();
     const banco = U.val('cn-banco');
@@ -170,7 +187,7 @@ ERP.conciliacao = (function () {
       (banco ? '<div class="ap-acoes" style="margin:4px 0 8px"><button class="btn-sm" id="cn-incluir" title="Para quando o arquivo ' +
         'do banco não traz um lançamento que está no extrato em tela (ex.: aplicação automática do Invest Fácil)">' +
         'Incluir lançamento que o arquivo não trouxe</button></div>' : '') +
-      blocoConferencia(banco) +
+      blocoConferencia(banco) + blocoSemBaixa(banco) +
       (aba === 'todos'         ? telaTodos(banco) :
        aba === 'concretos'     ? telaConcretos(g.concretos) :
        aba === 'possiveis'     ? telaPossiveis(g.possiveis) :
@@ -2514,6 +2531,17 @@ ERP.conciliacao = (function () {
       });
     });
     if (U.el('cn-incluir')) U.el('cn-incluir').addEventListener('click', incluirManual);
+    if (U.el('cn-reabrir-orfas')) U.el('cn-reabrir-orfas').addEventListener('click', function () {
+      const ls = S.conciliadasSemBaixa(U.val('cn-banco'));
+      const err = [];
+      ls.forEach(function (l) {
+        const r = S.desconciliar(l.id, 'vínculo perdido: o título conciliado não existe mais ou ficou sem baixa');
+        if (r.erro) err.push(r.erro);
+      });
+      if (err.length) ERP.app.aviso(err[0], 'erro');
+      else ERP.app.aviso(ls.length + ' linha(s) de volta à fila de conciliação.', 'ok');
+      render();
+    });
     box.querySelectorAll('[data-cf-desfaz]').forEach(function (b) {
       b.addEventListener('click', function () {
         const r = S.desconciliar(this.dataset.cfDesfaz, 'mesmo pagamento conciliado com duas linhas do extrato');

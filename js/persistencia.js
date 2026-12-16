@@ -1250,10 +1250,19 @@ ERP.persistencia = (function () {
     return true;
   }
 
+  let jaCarregou = false;
   async function carregar() {
     const c = cliente();
     if (!c) return { erro: 'Sem conexão com o banco.' };
     const st = ERP.store.st;
+    /* v327: A TRILHA DE DEMONSTRAÇÃO NÃO SOBE. O store nasce com os
+       dados de exemplo — e com os 129 eventos que eles geram, em nome
+       do "Administrador". Na primeira carga do banco esses eventos
+       continuavam na fila e eram gravados na trilha real a cada
+       abertura do sistema (mais de 13 mil desde outubro, apontando
+       para lançamentos que não existem). Na primeira carga a fila
+       começa vazia; nas recargas seguintes, nada muda. */
+    if (!jaCarregou) { st.eventos = []; jaCarregou = true; }
 
     /* Uma coleção que falha NÃO derruba as outras. Antes, a primeira
        recusa abortava a carga inteira e a persistência desligava

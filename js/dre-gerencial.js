@@ -305,6 +305,34 @@
     const detGeralBruta = {};
     meses.forEach(function (m) { detGeralBruta[m] = []; });
 
+    /* v327: CADA FILIAL SUSTENTADA SÓ PELOS SEUS CLIENTES.
+       O cliente pode dizer, no cadastro, qual filial o atende
+       (`filial_despesas`). A despesa que cai numa filial que tem
+       cliente marcado vai para um bolo próprio, rateado só entre os
+       projetos desses clientes — a filial do CE não pesa sobre um
+       projeto de São Paulo. Filial sem cliente marcado, matriz e
+       centro nenhum seguem no bolo da casa, rateado por todos. */
+    const cliPorId = indexar(dados.clientes);
+    const filialDoProjeto = function (cid) {
+      const c = porId[cid];
+      const cli = c && c.cliente ? cliPorId[c.cliente] : null;
+      return (cli && cli.filial_despesas) || '';
+    };
+    const bolsosFilial = {};
+    (dados.clientes || []).forEach(function (cl) {
+      if (cl && cl.filial_despesas && porId[cl.filial_despesas]) bolsosFilial[cl.filial_despesas] = true;
+    });
+    const bolsoDe = function (cid) {
+      const c = porId[cid];
+      return c && c.tipo === 'filial' && bolsosFilial[c.id] ? c.id : 'casa';
+    };
+    const geralPorBolso = { casa: {} };
+    const detPorBolso = { casa: {} };
+    Object.keys(bolsosFilial).forEach(function (b) { geralPorBolso[b] = {}; detPorBolso[b] = {}; });
+    Object.keys(geralPorBolso).forEach(function (b) {
+      meses.forEach(function (m) { geralPorBolso[b][m] = 0; detPorBolso[b][m] = []; });
+    });
+
     /* No caixa, o que vale é o pagamento; na competência, a parcela.
        O índice abaixo liga um ao outro. */
     const pagosPorParcela = {};
@@ -394,6 +422,9 @@
                filtro, porque a fatia do projeto sai do bolo inteiro. */
             geralBruta[ev.mes] += v;
             detGeralBruta[ev.mes].push(item);
+            const bolso = bolsoDe(parte.centro);
+            geralPorBolso[bolso][ev.mes] += v;
+            detPorBolso[bolso][ev.mes].push(item);
           }
         });
       });
@@ -454,33 +485,53 @@
        igual ali inventaria custo num projeto que talvez nem
        existisse no mês. */
     const rateio = {};
+    /* Base de cada bolso: o faturamento dos projetos que ele sustenta.
+       A casa usa o faturamento da empresa inteira. */
+    const fatBolso = function (bolso, m, ids) {
+      return (ids || Object.keys(fatPorCentro)).reduce(function (s, id) {
+        if (bolso !== 'casa' && filialDoProjeto(id) !== bolso) return s;
+        return s + ((fatPorCentro[id] || {})[m] || 0);
+      }, 0);
+    };
     meses.forEach(function (m) {
       const bolo = geralBruta[m];
-      if (!bolo) { rateio[m] = { pct: alvo ? 0 : 100, base: fatMes[m] }; geral[m] = 0; return; }
+      if (!bolo) { rateio[m] = { pct: alvo ? 0 : 100, base: fatMes[m], bolsos: [] }; geral[m] = 0; return; }
       if (!alvo) {
         geral[m] = bolo;
         detGeral[m] = detGeralBruta[m];
-        rateio[m] = { pct: 100, base: fatMes[m] };
+        rateio[m] = { pct: 100, base: fatMes[m], bolsos: [] };
         return;
       }
-      const fatAlvo = alvo.reduce(function (s, id) {
-        return s + ((fatPorCentro[id] || {})[m] || 0);
-      }, 0);
-      const pct = fatMes[m] > 0 ? fatAlvo / fatMes[m] : 0;
-      geral[m] = Math.round(bolo * pct);
+      let soma = 0;
+      const det = [];
+      const bolsos = [];
+      Object.keys(geralPorBolso).forEach(function (b) {
+        const v = geralPorBolso[b][m];
+        if (!v) return;
+        const total = b === 'casa' ? fatMes[m] : fatBolso(b, m);
+        const doAlvo = fatBolso(b, m, alvo);
+        const pct = total > 0 ? doAlvo / total : 0;
+        soma += Math.round(v * pct);
+        bolsos.push({ bolso: b, nome: b === 'casa' ? 'matriz e demais' : ((porId[b] || {}).curto || (porId[b] || {}).nome || b),
+          pct: Math.round(pct * 10000) / 100 });
+        detPorBolso[b][m].forEach(function (i) {
+          det.push(Object.assign({}, i, {
+            valor: Math.round(cent(i.valor) * pct) / 100,
+            rotulo: i.rotulo + ' (' + (Math.round(pct * 1000) / 10) + '% de ' + fmt(i.valor) +
+              (b === 'casa' ? '' : ' · só entre os clientes da ' + ((porId[b] || {}).curto || 'filial')) + ')'
+          }));
+        });
+      });
+      geral[m] = soma;
+      const fatAlvo = fatBolso('casa', m, alvo);
       rateio[m] = {
-        pct: Math.round(pct * 10000) / 100,
-        base: real(fatAlvo), total: real(fatMes[m])
+        pct: Math.round((bolo ? soma / bolo : 0) * 10000) / 100,
+        base: real(fatAlvo), total: real(fatMes[m]), bolsos: bolsos
       };
       /* O detalhe mostra a despesa inteira e a fatia que coube —
          sem isso, a pessoa vê "aluguel R$ 2.000" num projeto e não
          entende de onde saiu. */
-      detGeral[m] = detGeralBruta[m].map(function (i) {
-        return Object.assign({}, i, {
-          valor: Math.round(cent(i.valor) * pct) / 100,
-          rotulo: i.rotulo + ' (' + (Math.round(pct * 1000) / 10) + '% de ' + fmt(i.valor) + ')'
-        });
-      });
+      detGeral[m] = det;
     });
 
     /* ── 5. LUCRO ───────────────────────────────────────────*/

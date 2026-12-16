@@ -1043,6 +1043,9 @@ ERP.faturamento = (function () {
      e a função do Supabase assina com o certificado e envia à Sefin. A
      resposta é a própria NFS-e: em produção, o contas a receber nasce
      na hora, com número e chave. Em produção restrita, é só teste. */
+  function textoFixoDe(i) {
+    return String((S.perfilNfseDoItem(i) || {}).texto_complementar || '').trim();
+  }
   function emitirNacional(itens) {
     if (!itens.length) return;
     const emps = {};
@@ -1059,12 +1062,24 @@ ERP.faturamento = (function () {
           : '<b>Produção restrita (teste)</b> — as notas não têm valor fiscal e o contas a receber não é tocado. ' +
             'Quando estiver tudo certo, troque o ambiente em Cadastros › Empresas.') + '</div>' +
         '<table class="parcelas"><thead><tr><th>Cobrança</th><th>Tomador</th><th>Perfil</th><th class="num">Valor</th></tr></thead><tbody>' +
-        itens.map(function (i) {
+        itens.map(function (i, k) {
           return '<tr><td class="desc">' + U.esc(i.grupo ? 'Nota única · ' + i.grupo : (D.centro(i.centro) || {}).curto || '') +
             '<div class="sub">' + U.fComp(i.competencia) + '</div></td>' +
             '<td class="desc">' + U.esc(i.tomador_nome) + '</td>' +
             '<td class="sub">' + U.esc((S.perfilNfseDoItem(i) || {}).nome || '—') + '</td>' +
-            '<td class="num">' + U.brl(i.valor) + '</td></tr>';
+            '<td class="num">' + U.brl(i.valor) + '</td></tr>' +
+            /* v326: O TEXTO QUE VAI NA NOTA, inteiro, antes de emitir.
+               E o texto fixo do perfil (isenção, dados bancários) só vai
+               se for marcado aqui — começa DESMARCADO. */
+            '<tr><td colspan="4" style="padding-top:0">' +
+              '<div class="sub" style="margin-bottom:2px">Descrição que vai na nota:</div>' +
+              '<div class="nn-desc">' + U.esc(ERP.dpsNacional.limpoTexto(i.discriminacao || '', 2000)) + '</div>' +
+              (textoFixoDe(i)
+                ? '<label class="nn-tf"><input type="checkbox" data-nn-tf="' + k + '" style="width:auto;margin-top:3px"> ' +
+                  '<span>Incluir no fim o texto fixo do perfil <b>' + U.esc((S.perfilNfseDoItem(i) || {}).nome || '') + '</b>:' +
+                  '<span class="nn-desc" style="display:block;margin-top:3px">' + U.esc(textoFixoDe(i)) + '</span></span></label>'
+                : '') +
+            '</td></tr>';
         }).join('') + '</tbody><tfoot><tr><td colspan="3">Total</td><td class="num">' + U.brl(total) + '</td></tr></tfoot></table>' +
         (producao ? '<label style="display:flex;gap:6px;align-items:flex-start;margin-top:10px;font-weight:400">' +
           '<input type="checkbox" id="nn-confirma" style="width:auto;margin-top:3px"> Conferi tomador, valor e perfil — ' +
@@ -1076,6 +1091,10 @@ ERP.faturamento = (function () {
         }
         const btn = document.querySelector('.modal .btn-aprovar');
         if (btn) btn.disabled = true;
+        itens.forEach(function (i, k) {
+          const cb = document.querySelector('[data-nn-tf="' + k + '"]');
+          i.incluir_texto_fixo = !!(cb && cb.checked);
+        });
         processarEmissaoNacional(itens, function (msg) { const el = U.el('nn-progresso'); if (el) el.innerHTML = msg; })
           .then(function (res) { ERP.app.fecharModal(); renderRPS(); mostrarResultadoNacional(res); });
       } }]
@@ -5520,7 +5539,7 @@ ERP.faturamento = (function () {
     });
   }
 
-  return { montar: montar, render: render, baixar: baixar, renderCobertura: renderCobertura,
+  return { montar: montar, render: render, baixar: baixar, emitirNacional: emitirNacional, renderCobertura: renderCobertura,
     /* A aba Previsões mora em ui-previsoes.js e usa o MESMO filtro —
        uma regra, não duas. */
     noSubmodulo: noSub, marcaSemClassificacao: marcaSemClass,
