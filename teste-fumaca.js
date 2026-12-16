@@ -13047,4 +13047,22 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   S.setUsuario('u1');
 })();
 
+// ── v323: atributo data-…-<número> não se lê por dataset ──
+(function () {
+  /* data-ver-13 vira dataset['ver-13'], não dataset.ver13 — o botão
+     recebia vazio e o cancelamento do 13º dizia "não encontrado". */
+  const fs = require('fs');
+  const ruins = [];
+  fs.readdirSync(__dirname + '/js').filter(function (f) { return /\.js$/.test(f); }).forEach(function (f) {
+    const txt = fs.readFileSync(__dirname + '/js/' + f, 'utf8');
+    const attrs = {};
+    (txt.match(/data-[a-z]+(?:-[a-z]+)*-\d[\w-]*(?==)/g) || []).forEach(function (a) { attrs[a] = true; });
+    Object.keys(attrs).forEach(function (a) {
+      const camel = a.slice(5).replace(/-([a-z0-9])/g, function (m, c) { return c.toUpperCase(); });
+      if (txt.indexOf('dataset.' + camel) > -1) ruins.push(f + ': ' + a + ' lido como dataset.' + camel);
+    });
+  });
+  verificar('v323 — nenhum atributo data-…-<número> lido por dataset (vem vazio)', ruins.length === 0, ruins.join('; '));
+})();
+
 concluir();

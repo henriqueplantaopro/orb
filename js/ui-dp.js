@@ -1061,7 +1061,7 @@ ERP.dp = (function () {
     if (fechada1 && !fechada2) renderPrevia13(ano, 2, 'dp-13-previa-2');
     renderHistorico13();
     box.querySelectorAll('[data-ver-13]').forEach(function (b) {
-      b.addEventListener('click', function () { abrirDetalhe13(this.dataset.ver13); });
+      b.addEventListener('click', function () { abrirDetalhe13(this.getAttribute('data-ver-13')); });
     });
   }
 
@@ -1169,10 +1169,10 @@ ERP.dp = (function () {
         '</tr>';
       }).join('') + '</tbody></table>';
     box.querySelectorAll('[data-cancelar-13]').forEach(function (b) {
-      b.addEventListener('click', function () { abrirCancelar13(this.dataset.cancelar13); });
+      b.addEventListener('click', function () { abrirCancelar13(this.getAttribute('data-cancelar-13')); });
     });
     box.querySelectorAll('[data-ver-13]').forEach(function (b) {
-      b.addEventListener('click', function () { abrirDetalhe13(this.dataset.ver13); });
+      b.addEventListener('click', function () { abrirDetalhe13(this.getAttribute('data-ver-13')); });
     });
   }
 
