@@ -1716,6 +1716,7 @@ ERP.faturamento = (function () {
     const soLanca = S.pode('lancar_faturamento') && !S.pode('autorizar_faturamento');
     const discInicial = S.discriminacaoDaNota(par[0], par[1], grupo, '');
     const discPadrao = S.discriminacaoPadrao(par[0], par[1], grupo, '');
+    const anxConf = listaAnexos('es-conf');
     ERP.app.modal({
       titulo: (soLanca ? 'Lançar faturamento · ' : 'Confirmar valor e autorizar · ') + U.esc(nomeGrupo || (l.projeto || {}).curto || ''),
       fecharTxt: 'Cancelar',
@@ -1800,12 +1801,8 @@ ERP.faturamento = (function () {
            quem o banco vai recusar é um campo que mente. */
         (S.podeMover('faturamento')
           ? '<div class="row2" style="margin-top:8px">' +
-              '<div><label>Anexar documentos do faturamento</label>' +
-                '<input type="file" id="es-conf-arq" multiple style="border:none;padding:0"></div>' +
-              '<div><label>Classificar (opcional)</label><select id="es-conf-arq-tipo">' +
-                TIPOS_ANEXO_FAT.map(function (x) {
-                  return '<option value="' + x[0] + '">' + U.esc(x[1]) + '</option>';
-                }).join('') + '</select></div>' +
+              '<div style="grid-column:1/-1"><label>Anexar documentos do faturamento</label>' +
+                anxConf.html + '</div>' +
             '</div>'
           : '') +
         (soLanca
@@ -1823,6 +1820,7 @@ ERP.faturamento = (function () {
         { txt: 'Confirmar e autorizar', cls: 'btn-aprovar', fn: function () { aplicar(true); } }
       ],
       aoAbrir: function () {
+        anxConf.ligar();
         /* O total do grupo acompanha a digitação. Só no fim ele
            apareceria tarde: quem reparte um valor negociado precisa
            ver a soma fechar enquanto reparte. */
@@ -1857,17 +1855,15 @@ ERP.faturamento = (function () {
       const intocado = escrito === String(discInicial).trim();
       const eraDoSistema = String(discInicial).trim() === String(discPadrao).trim();
       S.definirDiscriminacao(par[0], par[1], intocado && eraDoSistema ? '' : escrito);
-      const campo = U.el('es-conf-arq');
-      const arquivos = campo && campo.files ? Array.prototype.slice.call(campo.files) : [];
-      if (!arquivos.length) return { ok: true };
-      const tipo = U.val('es-conf-arq-tipo') || 'outro';
+      const lista = anxConf.itens();
+      if (!lista.length) return { ok: true };
       const falhou = [];
       let n = 0;
-      for (let i = 0; i < arquivos.length; i++) {
-        const sub = await subirArquivo(arquivos[i], par[0] + '-' + par[1], 'es-conf-aviso');
-        if (sub.erro) { falhou.push(arquivos[i].name); continue; }
-        const r = S.anexarAoFaturamento(par[0], par[1], Object.assign({ tipo: tipo }, sub.anexo));
-        if (r.erro) { falhou.push(arquivos[i].name); continue; }
+      for (let i = 0; i < lista.length; i++) {
+        const sub = await subirArquivo(lista[i].file, par[0] + '-' + par[1], 'es-conf-aviso');
+        if (sub.erro) { falhou.push(lista[i].file.name); continue; }
+        const r = S.anexarAoFaturamento(par[0], par[1], Object.assign({ tipo: lista[i].tipo || 'outro' }, sub.anexo));
+        if (r.erro) { falhou.push(lista[i].file.name); continue; }
         n++;
       }
       return { ok: true, anexou: n ? n + ' documento(s)' : '',
@@ -2387,6 +2383,66 @@ ERP.faturamento = (function () {
     ['boleto', 'Boleto']
   ];
 
+  /* v325: LISTA DE ANEXOS, UM DOCUMENTO POR VEZ.
+     Era um <input multiple> só: escolher de novo SUBSTITUÍA o que já
+     estava escolhido (o navegador faz assim), e a única forma de mandar
+     dois era marcar os dois na mesma pasta — com uma classificação só
+     para todos. Agora cada arquivo entra numa linha própria, com a sua
+     classificação e um ✕ para tirar; o campo de escolher fica sempre
+     embaixo, vazio, pronto para o próximo — de qualquer pasta. */
+  function listaAnexos(pref) {
+    const itens = [];
+    const opcoes = function (sel) {
+      return TIPOS_ANEXO_FAT.map(function (x) {
+        return '<option value="' + x[0] + '"' + (x[0] === sel ? ' selected' : '') + '>' + U.esc(x[1]) + '</option>';
+      }).join('');
+    };
+    function desenhar() {
+      const el = U.el(pref + '-lista');
+      if (!el) return;
+      el.innerHTML = itens.length
+        ? itens.map(function (it, i) {
+            return '<div class="anx-linha">' +
+              '<span class="corta anx-nome" title="' + U.esc(it.file.name) + '">' + U.esc(it.file.name) + '</span>' +
+              '<select data-anx-tipo="' + i + '">' + opcoes(it.tipo) + '</select>' +
+              '<button type="button" class="btn-sm btn-cancelar" data-anx-tirar="' + i + '" title="tirar este arquivo">✕</button>' +
+            '</div>';
+          }).join('')
+        : '';
+      el.querySelectorAll('[data-anx-tipo]').forEach(function (s2) {
+        s2.addEventListener('change', function () { itens[+this.getAttribute('data-anx-tipo')].tipo = this.value; });
+      });
+      el.querySelectorAll('[data-anx-tirar]').forEach(function (b2) {
+        b2.addEventListener('click', function () { itens.splice(+this.getAttribute('data-anx-tirar'), 1); desenhar(); });
+      });
+      const rot = U.el(pref + '-rot');
+      if (rot) rot.textContent = itens.length ? '+ Anexar outro documento' : 'Escolher arquivo';
+    }
+    return {
+      html: '<div id="' + pref + '-lista" class="anx-lista"></div>' +
+        '<label class="btn-sm anx-escolher" style="display:inline-block;cursor:pointer;margin-top:4px">' +
+          '<span id="' + pref + '-rot">Escolher arquivo</span>' +
+          '<input type="file" id="' + pref + '-arq" style="display:none"></label>',
+      ligar: function () {
+        const inp = U.el(pref + '-arq');
+        if (!inp) return;
+        inp.addEventListener('change', function () {
+          const f = this.files && this.files[0];
+          if (f) {
+            /* o mesmo arquivo duas vezes é engano, não intenção */
+            const rep = itens.some(function (it) { return it.file.name === f.name && it.file.size === f.size; });
+            if (rep) ERP.app.aviso(f.name + ' já está na lista.', 'erro');
+            else itens.push({ file: f, tipo: 'outro' });
+          }
+          this.value = '';
+          desenhar();
+        });
+      },
+      itens: function () { return itens.slice(); }
+    };
+  }
+
+
   /* v216: O QUE FOI DIGITADO NÃO SE PERDE AO ANEXAR. Anexar (e
      remover) abre outra janela por cima, e a revisão era redesenhada
      do zero com os dados gravados — a descrição da NF voltava ao texto
@@ -2785,20 +2841,14 @@ ERP.faturamento = (function () {
        subia; um segundo clique (ou o Enter) mandava o mesmo arquivo de
        novo, e ele entrava duas vezes. */
     let enviando = false;
+    const anx = listaAnexos('ax');
     ERP.app.modal({
       titulo: 'Anexar ao faturamento · ' + U.fComp(par[1]),
       fecharTxt: 'Cancelar',
       corpo:
-        '<label>Arquivos *</label>' +
-        '<input type="file" id="ax-arq" multiple style="border:none;padding:0">' +
-        '<div class="ajuda">Dá para marcar vários de uma vez (Ctrl ou Shift na janela do ' +
-          'Windows). Todos entram neste faturamento.</div>' +
-        '<label style="margin-top:8px">Classificar (opcional)</label>' +
-        '<select id="ax-tipo">' +
-          TIPOS_ANEXO_FAT.map(function (x) {
-            return '<option value="' + x[0] + '"' + (x[0] === 'outro' ? ' selected' : '') + '>' +
-              U.esc(x[1]) + '</option>';
-          }).join('') + '</select>' +
+        '<label>Documentos *</label>' + anx.html +
+        '<div class="ajuda">Um documento por vez, cada um com a sua classificação. Para mais de um, ' +
+          'clique em <b>+ Anexar outro documento</b> — pode ser de outra pasta.</div>' +
         /* v157: o cliente que exige boleto é lembrado AQUI, que é
            onde a nota está sendo anexada — e não depois, quando o
            financeiro liga perguntando por ele. */
@@ -2810,14 +2860,14 @@ ERP.faturamento = (function () {
         '<div class="ajuda" id="ax-aviso">Os arquivos ficam em pasta privada no servidor: abrem por ' +
           'link temporário, para quem tem o módulo de Faturamento. São eles que vão junto com a nota ' +
           'no envio ao cliente.</div>',
+      aoAbrir: function () { anx.ligar(); },
       acoes: [{ txt: 'Anexar', cls: 'btn-aprovar', fn: async function () {
         if (enviando) return;
-        const campo = U.el('ax-arq');
-        const arquivos = campo && campo.files ? Array.prototype.slice.call(campo.files) : [];
+        const lista = anx.itens();
+        const arquivos = lista.map(function (x) { return x.file; });
         if (!arquivos.length) return ERP.app.aviso('Escolha ao menos um arquivo.', 'erro');
         enviando = true;
         document.querySelectorAll('#modal-fundo button').forEach(function (b) { b.disabled = true; });
-        const tipo = U.val('ax-tipo') || 'outro';
         const falhou = [];
         let n = 0;
         /* UM DE CADA VEZ, e o que falhar é nomeado. Subir tudo em
@@ -2829,7 +2879,7 @@ ERP.faturamento = (function () {
           if (aviso) aviso.textContent = 'enviando ' + (i + 1) + ' de ' + arquivos.length + '…';
           const sub = await subirArquivo(f, par[0] + '-' + par[1], null);
           if (sub.erro) { falhou.push(f.name + ' (' + sub.erro + ')'); continue; }
-          const r = S.anexarAoFaturamento(par[0], par[1], Object.assign({ tipo: tipo }, sub.anexo));
+          const r = S.anexarAoFaturamento(par[0], par[1], Object.assign({ tipo: lista[i].tipo || 'outro' }, sub.anexo));
           if (r.erro) { falhou.push(f.name + ' (' + r.erro + ')'); continue; }
           n++;
         }

@@ -11687,10 +11687,13 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v144 — anexo sem classificacao e aceito', !r.erro, r.erro || '');
   verificar('v144 — e aparece como "Documento"',
     S.nomeTipoAnexoFat('outro') === 'Documento', S.nomeTipoAnexoFat('outro'));
-  verificar('v144 — a tela aceita varios arquivos de uma vez',
-    /id="ax-arq" multiple/.test(fat) && /id="es-conf-arq" multiple/.test(fat), '');
-  verificar('v144 — e nao obriga a classificar',
-    /Classificar \(opcional\)/.test(fat) && /\['outro', 'Sem classificação'\]/.test(fat), '');
+  /* v325: vários documentos continuam entrando — mas um por linha, cada
+     um com a sua classificação, e não mais por seleção múltipla. */
+  verificar('v325 — anexos: um arquivo por escolha, lista com "anexar outro" nas duas telas',
+    /listaAnexos\('ax'\)/.test(fat) && /listaAnexos\('es-conf'\)/.test(fat) &&
+    !/type="file"[^>]*multiple/.test(fat) && /\+ Anexar outro documento/.test(fat), '');
+  verificar('v144 — e nao obriga a classificar (cada linha começa em "Sem classificação")',
+    /tipo: 'outro'/.test(fat) && /\['outro', 'Sem classificação'\]/.test(fat), '');
   S.setUsuario('u8');
 })();
 
