@@ -5060,7 +5060,11 @@ function liberarParaFaturar(centro, competencia) {
     origem: 'nota', forcar_sem_liberacao: true });
   const rr = () => S.st.receber.find(x => x.id === r4.receber.id);
   S.receberBaixa(r4.receber.id, { data: Ut.hoje(), valor: 400, banco: 'b1', decisao: 'residual' });
-  S.receberBaixa(r4.receber.id, { data: Ut.hoje(), valor: 600, banco: 'b1', decisao: 'residual' });
+  /* v320: entrar acima do líquido agora PERGUNTA; aqui, a nota foi paga cheia */
+  const perg4 = S.receberBaixa(r4.receber.id, { data: Ut.hoje(), valor: 600, banco: 'b1', decisao: 'residual' });
+  verificar('v320 — recebimento acima do líquido pergunta (retenção menor?) em vez de ajustar calado',
+    perg4.decidir === 'retencao_acima' && Math.abs(perg4.a_mais - 100) < 0.01, JSON.stringify(perg4));
+  S.receberBaixa(r4.receber.id, { data: Ut.hoje(), valor: 600, banco: 'b1', decisao: 'nota_cheia' });
   verificar('C4 — receber o bruto zera a retenção prevista',
     rr().valor_retido === 0 && !!rr().divergencia_retencao, rr().valor_retido);
   S.setUsuario('u3');
@@ -12916,6 +12920,97 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     cama && cama.qtd === 2 && cama.marca === 'SC MEDICAL' && cama.origem === 'ativo' && cama.ativo_ids.length === 2, JSON.stringify(cama));
   verificar('v319 — número no padrão AA.MM.DD.NNNN', /^26\.12\.09\.\d{4}$/.test(S.proximoNumeroFatura('pj37', '2026-12-09')), S.proximoNumeroFatura('pj37', '2026-12-09'));
   S.st.ativos = S.st.ativos.filter(function (a) { return !/^at-f319/.test(a.id); });
+  S.setUsuario('u1');
+})();
+
+// ── v320: retenção real no recebimento, imposto por imposto ──
+(function () {
+  S.setUsuario('u2');
+  const hoje = new Date().toISOString().slice(0, 10);
+  const mes = hoje.slice(0, 7);
+  const nova = function (n) {
+    const c = S.criarReceber({ numero: 'QA-R320-' + n, emissao: hoje, centro: 'pj01', competencia: mes, valor_bruto: 10000,
+      valor_retido: 615, cliente_nome: 'QA 320', origem: 'nota', forcar_sem_liberacao: true,
+      retencoes: [{ tributo: 'IRRF', valor: 150, aliquota: 1.5 }, { tributo: 'ISS', valor: 200, aliquota: 2 },
+        { tributo: 'PIS', valor: 65, aliquota: 0.65 }, { tributo: 'COFINS', valor: 200, aliquota: 2 }] });
+    const r = S.st.receber.find(x => x.id === c.receber.id);
+    r.retencoes = [{ tributo: 'IRRF', valor: 150, aliquota: 1.5 }, { tributo: 'ISS', valor: 200, aliquota: 2 },
+      { tributo: 'PIS', valor: 65, aliquota: 0.65 }, { tributo: 'COFINS', valor: 200, aliquota: 2 }];
+    return r;
+  };
+  // 1) pagou a nota cheia
+  const a = nova('A');
+  const pa = S.receberBaixa(a.id, { data: hoje, valor: 10000, banco: 'b1' });
+  verificar('v320 — nota paga cheia: pergunta, com a retenção prevista por tributo',
+    pa.decidir === 'retencao_acima' && pa.retencoes_previstas.length === 4 && Math.abs(pa.a_mais - 615) < 0.01 && !(a.baixas || []).length, JSON.stringify(pa));
+  const ra = S.receberBaixa(a.id, { data: hoje, valor: 10000, banco: 'b1', decisao: 'nota_cheia' });
+  verificar('v320 — "pagou a nota cheia" zera a retenção por tributo e quita',
+    ra.ok && a.status === 'recebido' && a.valor_retido === 0 && a.retencoes.length === 0 && a.divergencia_retencao.nota_cheia, JSON.stringify(a.retencoes));
+  verificar('v320 — sem retenção, nada entra como crédito na previsão de impostos', !S.retencoesDoRecebimento(a, 10000), '');
+  // 2) reteve menos: só o IRRF
+  const b = nova('B');
+  const rb = S.receberBaixa(b.id, { data: hoje, valor: 9850, banco: 'b1', retencoes_reais: [{ tributo: 'IRRF', valor: 150 }] });
+  verificar('v320 — retenção menor informada vira a retenção do título, tributo a tributo',
+    rb.ok && b.status === 'recebido' && b.valor_retido === 150 && b.retencoes.length === 1 && b.retencoes[0].tributo === 'IRRF' &&
+    b.valor_liquido === 9850 && (b.glosa_real || 0) === 0, JSON.stringify([b.retencoes, b.valor_liquido, b.glosa_real]));
+  const rep = S.retencoesDoRecebimento(b, 9850);
+  verificar('v320 — a previsão de impostos passa a ver só o IRRF retido', rep && Math.abs(rep.total - 150) < 0.01 && !rep.por.ISS, JSON.stringify(rep));
+  verificar('v320 — retenção informada maior que a diferença (líquido abaixo do que entrou) é recusada',
+    !!S.receberBaixa(nova('B2').id, { data: hoje, valor: 9850, banco: 'b1', retencoes_reais: [{ tributo: 'IRRF', valor: 500 }] }).erro, '');
+  verificar('v320 — retenção informada que não explica tudo pergunta o que fazer com o resto',
+    S.receberBaixa(nova('B3').id, { data: hoje, valor: 9850, banco: 'b1', retencoes_reais: [{ tributo: 'IRRF', valor: 50 }] }).decidir === 'resto_ou_glosa', '');
+  // 3) reteve mais (INSS a mais) e o resto quita
+  const c = nova('C');
+  const pc = S.receberBaixa(c.id, { data: hoje, valor: 9000, banco: 'b1' });
+  verificar('v320 — abaixo do líquido continua perguntando (retenção maior, glosa ou resíduo)', pc.decidir === 'resto_ou_glosa' && Math.abs(pc.resta - 385) < 0.01, JSON.stringify(pc));
+  const rc = S.receberBaixa(c.id, { data: hoje, valor: 9000, banco: 'b1', decisao: 'quitar',
+    retencoes_reais: [{ tributo: 'IRRF', valor: 150 }, { tributo: 'ISS', valor: 200 }, { tributo: 'PIS', valor: 65 }, { tributo: 'COFINS', valor: 200 }, { tributo: 'INSS', valor: 385 }] });
+  verificar('v320 — retenção maior (INSS) explica a diferença: quita sem glosa',
+    rc.ok && c.status === 'recebido' && c.valor_retido === 1000 && (c.glosa_real || 0) < 0.01 && c.retencoes.some(x => x.tributo === 'INSS' && x.valor === 385), JSON.stringify([c.valor_retido, c.glosa_real]));
+  // 4) retenção maior + resíduo em aberto
+  const d = nova('D');
+  const rd = S.receberBaixa(d.id, { data: hoje, valor: 8000, banco: 'b1', decisao: 'residual',
+    retencoes_reais: [{ tributo: 'IRRF', valor: 150 }, { tributo: 'ISS', valor: 500 }] });
+  verificar('v320 — retenção informada + resíduo: fica o saldo a receber certo',
+    rd.ok && d.status === 'faturado' && d.valor_retido === 650 && Math.abs(S.saldoReceberDe(d) - 1350) < 0.01, JSON.stringify([d.valor_retido, S.saldoReceberDe(d)]));
+  // 5) glosa sem mexer na retenção (já existia)
+  const e = nova('E');
+  const re2 = S.receberBaixa(e.id, { data: hoje, valor: 9000, banco: 'b1', decisao: 'quitar' });
+  verificar('v320 — glosa sem retenção nova mantém os tributos previstos', re2.ok && e.valor_retido === 615 && e.retencoes.length === 4 && Math.abs(e.glosa_real - 385) < 0.01, '');
+  // 6) estorno devolve a retenção prevista, tributo a tributo
+  S.setUsuario('u3');
+  S.estornarRecebimento(b.id, true);
+  verificar('v320 — estornar o recebimento devolve a retenção prevista por tributo',
+    b.valor_retido === 615 && b.retencoes.length === 4 && b.valor_liquido === 9385, JSON.stringify([b.valor_retido, b.retencoes.length, b.valor_liquido]));
+  // 7) baixa em vários pagamentos devolve a pergunta, sem gravar nada
+  S.setUsuario('u2');
+  const f = nova('F');
+  const pf = S.receberBaixas(f.id, { pagamentos: [{ data: hoje, valor: 5000, banco: 'b1' }, { data: hoje, valor: 5000, banco: 'b1' }] });
+  verificar('v320 — baixa manual acima do líquido devolve a pergunta e não grava', pf.decidir === 'retencao_acima' && !(f.baixas || []).length && !(f.valor_recebido > 0), JSON.stringify(pf));
+  const rf = S.receberBaixas(f.id, { pagamentos: [{ data: hoje, valor: 5000, banco: 'b1' }, { data: hoje, valor: 5000, banco: 'b1' }], decisao: 'nota_cheia' });
+  verificar('v320 — e com "nota cheia" grava os dois e quita', rf.ok && f.status === 'recebido' && f.valor_retido === 0, JSON.stringify(rf));
+  S.st.receber = S.st.receber.filter(x => !/^QA-R320-/.test(x.numero || ''));
+  S.setUsuario('u1');
+})();
+
+// ── v321: extrato do Santander ──
+(function () {
+  S.setUsuario('u2');
+  const b2 = D.bancos.find(function (b) { return b.id === 'b2'; });
+  const antes = [b2.agencia, b2.conta, b2.conta_dv];
+  b2.agencia = '0787'; b2.conta = '2783'; b2.conta_dv = '0';
+  const conta = S.contaDoExtrato({ conta: { banco: '033', numero: '0787130027830' } });
+  verificar('v321 — conta do Santander reconhecida no formato agência+operação+conta+dígito', conta && conta.id === 'b2', conta && conta.id);
+  verificar('v321 — outra agência não confunde', !S.contaDoExtrato({ conta: { banco: '033', numero: '0700130027830' } }) ||
+    S.contaDoExtrato({ conta: { banco: '033', numero: '0700130027830' } }).id !== 'b2', '');
+  const L = function (f, v, m) { return { fitid: f, data: '2026-10-05', valor: v, entrada: v > 0 ? v : 0, saida: v < 0 ? -v : 0, memo: m }; };
+  const antesSaldo = S.saldoAtual('b2').valor;
+  const imp = S.importarExtrato('b2', { conta: { banco: '033', numero: '0787130027830' }, periodo: { ini: '2026-10-05', fim: '2026-10-05' },
+    saldo: { valor: 0, data: '2026-10-06' }, lancamentos: [L('S1', 1000, 'PIX RECEBIDO     34015981000162'), L('S2', -239, 'TARIFA MENSALIDADE PACOTE SERVICOS')] }, 'extrato-pj-qa321.ofx');
+  const sa = S.saldoAtual('b2');
+  verificar('v321 — saldo 0,00 do arquivo do Santander não zera a conta: segue o calculado',
+    imp.ok && sa.saldo_nao_informado && sa.status === 'ok' && Math.abs(sa.valor - (antesSaldo + 761)) < 0.01, JSON.stringify(sa));
+  b2.agencia = antes[0]; b2.conta = antes[1]; b2.conta_dv = antes[2];
   S.setUsuario('u1');
 })();
 

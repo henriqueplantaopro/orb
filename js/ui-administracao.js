@@ -543,7 +543,7 @@ ERP.administracao = (function () {
     const m = temRascunho() ? rascunhoMatriz() : S.matrizAcesso();
     const editavel = souAdmin();
     /* Largura igual para todas as colunas de módulo. */
-    const larg = Math.max(62, Math.floor(760 / Math.max(1, mods.length)));
+    const larg = Math.max(42, Math.floor(580 / Math.max(1, mods.length)));   // v320: cabe em 1366px
 
     return avisoPerfil() +
       '<div class="ap-acoes">' +
@@ -563,11 +563,11 @@ ERP.administracao = (function () {
       '</div>' +
       '<div class="tabela-rolagem" style="margin:0 -14px">' +
       '<table class="matriz-acesso"><thead>' +
-      '<tr><th style="width:190px">Perfil</th>' +
+      '<tr><th style="width:130px">Perfil</th>' +
         mods.map(function (mo) {
           /* O título completo fica no `title`: a coluna mostra a
              abreviação para todas terem o mesmo tamanho. */
-          return '<th class="mat-mod" style="width:' + larg + 'px;min-width:' + larg +
+          return '<th class="mat-mod" style="font-size:10.5px;padding-left:2px;padding-right:2px;width:' + larg + 'px;min-width:' + larg +
             'px;max-width:' + larg + 'px" title="' + U.esc(mo.nome) + '">' +
             U.esc(abreviar(mo)) + '</th>';
         }).join('') +
@@ -577,8 +577,8 @@ ERP.administracao = (function () {
       D.perfis.map(function (p) {
         const quantos = D.usuarios.filter(function (u2) { return u2.perfil === p.id; }).length;
         const linha = m[p.id] || {};
-        return '<tr><td class="desc">' + U.esc(p.nome) +
-            (p.sistema ? ' <span class="badge b-aberto">sistema</span>' : '') +
+        return '<tr><td class="desc" title="' + U.esc(p.nome) + '"><div class="corta" style="--corta:125px">' + U.esc(p.nome) + '</div>' +
+            (p.sistema ? '<span class="badge b-aberto">sistema</span>' : '') +
             '<div class="sub">' + U.esc(p.id) + '</div></td>' +
           mods.map(function (mo) {
             const c = String(linha[mo.id] || '').replace('$', 'F');
@@ -600,10 +600,10 @@ ERP.administracao = (function () {
               (letras || '<span class="sub">—</span>') + '</td>';
           }).join('') +
           '<td class="num">' + quantos + '</td>' +
-          '<td class="acoes">' + (editavel
-            ? '<button class="btn-sm" data-perfil="' + p.id + '">Ações</button>' +
+          '<td class="acoes" style="white-space:normal">' + (editavel
+            ? '<button class="btn-sm" data-perfil="' + p.id + '" style="display:block;width:100%;margin:0 0 3px">Ações</button>' +
               (p.sistema ? '' : '<button class="btn-sm btn-cancelar" data-perfil-x="' + p.id +
-                '">Excluir</button>')
+                '" style="display:block;width:100%;margin:0">Excluir</button>')
             : '') + '</td></tr>';
       }).join('') + '</tbody></table></div>' +
       '<div class="ajuda">Sem <b>V</b>, o módulo nem aparece na tela inicial do perfil. Com <b>V</b> ' +

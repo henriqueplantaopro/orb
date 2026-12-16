@@ -517,9 +517,9 @@ ERP.contas = (function () {
           ? '<input type="checkbox" style="width:auto" data-grupo-sel="' + g.chave + '"' +
             (todos ? ' checked' : '') + (marcados && !todos ? ' data-parcial="1"' : '') + '>'
           : '') + '</td>' +
-        '<td class="desc"><button class="btn-abrir" data-grupo="' + g.chave + '">' +
-          (aberto ? '▾' : '▸') + '</button> <b>' + U.esc(S.nomeDoGrupo(g)) + '</b>' +
-          '<div class="sub">' + g.medicos + ' médicos' +
+        '<td class="desc" title="' + U.esc(S.nomeDoGrupo(g)) + '"><div class="corta corta-forn"><button class="btn-abrir" data-grupo="' + g.chave + '">' +
+          (aberto ? '▾' : '▸') + '</button> <b>' + U.esc(S.nomeDoGrupo(g)) + '</b></div>' +
+          '<div class="sub" style="white-space:normal;max-width:190px">' + g.medicos + ' médicos' +
             (marcados ? ' · ' + marcados + ' selecionado(s)' : '') +
             (g.em_curso ? ' · ' + g.em_curso + ' aguardando aprovação' : '') +
             (g.bloqueados ? ' · <span class="erro">' + g.bloqueados + ' bloqueado(s) pela produtividade</span>' : '') +
@@ -530,8 +530,13 @@ ERP.contas = (function () {
         '<td class="num">' + U.brl(g.valor) + '</td>' +
         '<td class="num">' + U.brl(g.saldo) + '</td>' +
         '<td class="mono">' + U.fData(g.venc) + '</td>' +
-        '<td class="mono sub">' + U.esc(g.doc) + '</td>' +
-        '<td class="desc sub">Fechamento de produtividade — pagamento individual por médico</td>' +
+        /* v320: as duas colunas que só aparecem em "pagas" (data da
+           baixa e banco) faltavam aqui — a linha do grupo ficava com
+           as células deslocadas uma casa para a esquerda. */
+        '<td class="col-baixa"' + (abaContas === 'pagas' ? '' : ' style="display:none"') + '></td>' +
+        '<td class="col-banco"' + (abaContas === 'pagas' ? '' : ' style="display:none"') + '></td>' +
+        '<td class="mono sub" title="' + U.esc(g.doc) + '">' + U.esc(refCurta(g.doc)) + '</td>' +
+        '<td class="desc sub" style="white-space:normal;max-width:200px">Fechamento de produtividade — pagamento individual por médico</td>' +
         '<td class="col-situacao"><span class="badge b-aberto">' + g.medicos + ' títulos</span></td>' +
         '<td class="col-acoes"><div class="acoes">' +
           '<button class="btn-sm" data-grupo="' + g.chave + '">' + (aberto ? 'Fechar' : 'Ver médicos') + '</button>' +
@@ -601,7 +606,10 @@ ERP.contas = (function () {
         '<td>' + (podeSel
           ? '<input type="checkbox" style="width:auto" data-sel="' + p.id + '"' + (selecionadas.has(p.id) ? ' checked' : '') + '>'
           : '') + '</td>' +
-        '<td class="desc">' + U.esc(S.nomeCredorVisivel(p, ERP.lancamento.nomeCredor(p.credor) || '—')) + '</td>' +
+        (function () {
+          const nome = S.nomeCredorVisivel(p, ERP.lancamento.nomeCredor(p.credor) || '—');
+          return '<td class="desc" title="' + U.esc(nome) + '"><div class="corta corta-forn">' + U.esc(nome) + '</div></td>';
+        })() +
         '<td class="sub" title="' + U.esc(centros || '') + '">' + U.esc((centros || '—').slice(0, 14)) +
           (centros && centros.length > 14 ? '…' : '') + '</td>' +
         '<td class="num">' + U.brl(p.valor) + '</td>' +
@@ -621,17 +629,17 @@ ERP.contas = (function () {
             const c = b ? (D.banco(b) || {}) : null;
             if (!c) return '—';
             const e = D.empresaPor(c.empresa);
-            return '<span title="' + U.esc(c.apelido + (e ? ' · ' + e.apelido : '')) + '">' +
-              U.esc(c.apelido) + '</span>';
+            return '<div class="corta" style="max-width:110px" title="' + U.esc(c.apelido + (e ? ' · ' + e.apelido : '')) + '">' +
+              U.esc(c.apelido) + '</div>';
           })() + '</td>' +
         '<td class="mono" title="' + U.esc(p.doc || '') + '">' + U.esc(refCurta(p.doc)) +
           (p.total > 1 ? ' <span class="sub">' + p.num + '/' + p.total + '</span>' : '') + '</td>' +
-        '<td class="desc" title="' + U.esc(titulo) + '">' + U.esc(S.descricaoVisivel(p)) +
+        '<td class="desc" title="' + U.esc(titulo) + '"><div class="corta corta-desc">' + U.esc(S.descricaoVisivel(p)) + '</div>' +
           (function () {
             /* v306: de onde veio e quem lançou */
             const x = S.origemDoTitulo(p);
             if (x.grupo === 'previsao') return '';
-            return '<div class="sub" data-origem="' + x.grupo + '">' + U.esc(x.rotulo + (x.detalhe ? ' ' + x.detalhe : '')) +
+            return '<div class="sub corta corta-desc" data-origem="' + x.grupo + '">' + U.esc(x.rotulo + (x.detalhe ? ' ' + x.detalhe : '')) +
               (x.por ? ' · ' + U.esc(x.por) : '') + '</div>';
           })() + '</td>' +
         /* A coluna de situação era a mais larga da tabela e empurrava

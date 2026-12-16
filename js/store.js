@@ -15169,7 +15169,17 @@ ERP.store = (function () {
       const agc = ag ? so(ag + dig(b.conta).replace(/^0+/, '')) : '';
       const agcdv = ag ? so(ag + dig(b.conta).replace(/^0+/, '') + dig(b.conta_dv)) : '';
       const mesmoBanco = !bank || !b.banco || so(b.banco) === bank;
-      return mesmoBanco && (bate(acct, c) || bate(acct, cdv) || bate(acct, agc) || bate(acct, agcdv));
+      /* v321: o Santander escreve agência (4) + operação (2) + conta
+         com o dígito: a conta 2783-0 da agência 0787 chega como
+         0787 13 002783 0 = "0787130027830". */
+      const santander = (function () {
+        const bruto = dig(lido.conta.numero);
+        const agb = dig(b.agencia).padStart(4, '0');
+        if (so(b.banco) !== '33' || bruto.length < 9 || bruto.slice(0, 4) !== agb) return false;
+        const resto = so(bruto.slice(6));
+        return resto && (resto === cdv || resto === c);
+      })();
+      return mesmoBanco && (bate(acct, c) || bate(acct, cdv) || bate(acct, agc) || bate(acct, agcdv) || santander);
     }) || null;
   }
 
@@ -15499,10 +15509,16 @@ ERP.store = (function () {
         'Confira o cadastro da conta para o reconhecimento automático funcionar.';
     }
 
+    /* v321: o OFX do Santander vem com saldo 0,00 (o banco não manda o
+       saldo no arquivo). Gravado como saldo, zerava a conta e acusava
+       divergência. Saldo zero de arquivo do Santander é "não informado":
+       o saldo segue o calculado (anterior + movimento). */
+    const semSaldo = String((lido.conta && lido.conta.banco) || (D.banco(bancoId) || {}).banco || '').replace(/\D/g, '').replace(/^0+/, '') === '33' &&
+      Math.abs(Number((lido.saldo || {}).valor) || 0) < 0.005;
     const ext = {
       id: novoId('ex'), banco: bancoId, arquivo: nomeArquivo || '',
       periodo_ini: lido.periodo.ini, periodo_fim: lido.periodo.fim,
-      saldo: lido.saldo.valor, qtd: 0, criado_em: new Date(), usuario: usuario().nome, usuario_id: (usuario() || {}).id || null
+      saldo: lido.saldo.valor, saldo_nao_informado: semSaldo || undefined, qtd: 0, criado_em: new Date(), usuario: usuario().nome, usuario_id: (usuario() || {}).id || null
     };
     /* O QUE JÁ ESTÁ NO SISTEMA — pelo CONTEÚDO, não pelo FITID.
 
@@ -16606,11 +16622,18 @@ ERP.store = (function () {
          dar certeza. Pagamento entre o líquido e o bruto do título (a
          retenção real foi menor que a prevista) conta como distância
          zero, não "quase o valor" — é a mesma lógica de receberBaixa. */
+      /* v321: o Santander escreve o CNPJ de quem pagou no histórico
+         ("PIX RECEBIDO     34015981000162"). CNPJ igual ao do cliente
+         do título é prova; CNPJ de outro cliente tira a certeza. */
+      const docLinha = (/(?:^|\D)(\d{14}|\d{11})(?:\D|$)/.exec(String(l.memo || '')) || [])[1] || '';
       ix.recAbertos.forEach(function (r) {
         const bruto = r.valor_bruto || r.valor_liquido;
+        const docCli = String(r.cliente_doc || '').replace(/\D/g, '');
+        const docBate = !!(docLinha && docCli && docLinha === docCli);
+        const docOutro = !!(docLinha && docCli && docLinha !== docCli);
         const dentroFaixa = alvo >= r.valor_liquido - 0.05 && alvo <= bruto + 0.05;
         const dif = dentroFaixa ? 0 : Math.min(Math.abs(r.valor_liquido - alvo), Math.abs(bruto - alvo));
-        if (dif / (alvo || 1) > 0.15) return;
+        if (dif / (alvo || 1) > (docBate ? 0.5 : 0.15)) return;
         const cr = D.centro(r.centro) || {};
         const cRec = {
           tipo: 'receber', id: r.id, nome: r.cliente_nome, competencia: r.competencia || '', centro: r.centro || '',
@@ -16620,8 +16643,9 @@ ERP.store = (function () {
              cliente paga quando quer. Vencimento distante não tira a
              certeza — quem sustenta é o valor: exato, dentro da faixa
              líquido-bruto, ou único desse valor no período. */
-          certeza: (dif <= 0.05 || dentroFaixa) && unicoValor(r),
-          motivo: (dentroFaixa && alvo > r.valor_liquido + 0.05 ? 'valor dentro da faixa líquido-bruto do título'
+          certeza: (dif <= 0.05 || dentroFaixa) && !docOutro && (unicoValor(r) || docBate),
+          motivo: (docBate ? 'CNPJ do pagador é o do cliente · ' : docOutro ? 'CNPJ do pagador é de outro cliente · ' : '') +
+            (dentroFaixa && alvo > r.valor_liquido + 0.05 ? 'valor dentro da faixa líquido-bruto do título'
             : dif <= 0.05 ? 'valor exato' : 'valor próximo') +
             (dias(r.vencimento) > 3
               ? ' · vence em ' + U.fData(r.vencimento) +
@@ -16646,6 +16670,7 @@ ERP.store = (function () {
     });
     return out.sort(function (a, b) {
       return (b.certeza ? 1 : 0) - (a.certeza ? 1 : 0) ||
+             (/^CNPJ do pagador é o do cliente/.test(b.motivo || '') ? 1 : 0) - (/^CNPJ do pagador é o do cliente/.test(a.motivo || '') ? 1 : 0) ||
              (a.outroMes ? 1 : 0) - (b.outroMes ? 1 : 0) ||
              Math.abs(a.diferenca) - Math.abs(b.diferenca) ||
              /* v266: mesmo valor em meses diferentes — o mês mais antigo
@@ -16761,7 +16786,13 @@ ERP.store = (function () {
       const r = p.aplicacao ? conciliarAplicacao(p.linha)
               : p.alvo ? conciliar(p.linha, p.alvo)
                        : aplicarRegra(p.linha);
-      if (r.ok) n++; else erros.push(r.erro);
+      /* v320: recebimento diferente do esperado precisa de alguém
+         dizer o que houve (retenção, glosa, resíduo) — no lote fica
+         de fora, com o motivo, para ser vinculado pela linha. */
+      if (r.ok) n++;
+      else if (r.decidir) erros.push((r.numero ? 'NF ' + r.numero + ': ' : '') + 'recebimento ' +
+        (r.decidir === 'retencao_acima' ? 'acima' : 'abaixo') + ' do líquido esperado — vincule pela linha para dizer o que houve');
+      else erros.push(r.erro);
     });
     /* `ok` reflete o que aconteceu: devolver true com 100% de erros
        obrigava quem chama a ler `erros.length` para descobrir que
@@ -17353,7 +17384,7 @@ ERP.store = (function () {
       /* A conta do extrato é a conta do crédito: é a única hora em que
          o sistema sabe com certeza onde o dinheiro entrou. */
       const r = receberBaixa(alvo.id, { data: l.data, valor: Math.abs(l.valor),
-        banco: l.banco, decisao: alvo.decisao });
+        banco: l.banco, decisao: alvo.decisao, retencoes_reais: alvo.retencoes_reais });
       if (r.erro) return r;
       if (r.decidir) return r;   // devolve pra tela perguntar antes de marcar como conciliado
     } else {
@@ -24117,11 +24148,24 @@ ERP.store = (function () {
         divergencia: 0, status: 'sem-extrato' };
     }
     const ultimo = exts[exts.length - 1];
-    const anterior = exts.length > 1 ? exts[exts.length - 2] : null;
-    const base = anterior ? anterior.saldo : (b.saldo_inicial || 0);
-    const mov = st.linhas.filter(function (l) { return l.extrato_id === ultimo.id && !agendadoGuardado(l); })
-      .reduce(function (s, l) { return s + (l.entrada || 0) - (l.saida || 0); }, 0);
-    const calculado = Math.round((base + mov) * 100) / 100;
+    const movDe = function (e) {
+      return st.linhas.filter(function (l) { return l.extrato_id === e.id && !agendadoGuardado(l); })
+        .reduce(function (s, l) { return s + (l.entrada || 0) - (l.saida || 0); }, 0);
+    };
+    /* v321: extrato sem saldo no arquivo (Santander) herda o saldo
+       calculado — o do anterior mais o movimento dele */
+    const saldoDe = function (i) {
+      const e = exts[i];
+      if (!e.saldo_nao_informado) return e.saldo;
+      const ant = i > 0 ? saldoDe(i - 1) : (b.saldo_inicial || 0);
+      return Math.round((ant + movDe(e)) * 100) / 100;
+    };
+    const base = exts.length > 1 ? saldoDe(exts.length - 2) : (b.saldo_inicial || 0);
+    const calculado = Math.round((base + movDe(ultimo)) * 100) / 100;
+    if (ultimo.saldo_nao_informado) {
+      return { banco: bancoId, valor: calculado, calculado: calculado, divergencia: 0,
+        data: ultimo.periodo_fim, arquivo: ultimo.arquivo, status: 'ok', saldo_nao_informado: true };
+    }
     const divergencia = Math.round((ultimo.saldo - calculado) * 100) / 100;
     const status = Math.abs(divergencia) <= 0.01 ? 'ok'
       : Math.abs(divergencia) < LIMITE_DIVERGENCIA_SALDO ? 'alerta' : 'bloqueado';
@@ -24538,20 +24582,69 @@ ERP.store = (function () {
     const jaRecebido = Math.round((r.valor_recebido || 0) * 100) / 100;
     const valorBrutoTitulo = Math.round((r.valor_bruto || r.valor_liquido) * 100) / 100;
     const restanteBruto = Math.round((valorBrutoTitulo - jaRecebido) * 100) / 100;
-    const restanteLiquido = Math.round((r.valor_liquido - jaRecebido) * 100) / 100;
+    const glosaPrevista = Math.round((r.glosa_prevista || 0) * 100) / 100;
 
     if (valor > restanteBruto + 0.004) {
       return { erro: 'Recebimento de ' + U.brl(valor) + ' passa do valor bruto do título (' +
         U.brl(restanteBruto) + '). Se o cliente pagou a mais, lance a diferença como outro título.' };
     }
+
+    /* v320: A RETENÇÃO DE FATO, IMPOSTO POR IMPOSTO.
+       O cliente que devia reter e pagou a nota cheia (ou reteve menos,
+       ou mais) muda o imposto que a HJM vai pagar: o retido é crédito.
+       Antes, entrando acima do líquido, o sistema só trocava o TOTAL
+       retido, calado, e deixava a lista por tributo com a previsão
+       antiga — a previsão de impostos lia um ISS retido que não houve.
+       Agora quem concilia diz o que foi retido de cada um (ou que a
+       nota foi paga cheia), e a lista do título passa a ser essa. */
+    let novasRet = null;
+    if (d.decisao === 'nota_cheia') novasRet = [];
+    else if (Array.isArray(d.retencoes_reais)) {
+      novasRet = [];
+      for (let i = 0; i < d.retencoes_reais.length; i++) {
+        const x = d.retencoes_reais[i] || {};
+        const v = Math.round((Number(x.valor) || 0) * 100) / 100;
+        if (!isFinite(v) || v < 0) return { erro: 'Retenção de ' + (x.tributo || '?') + ' inválida.' };
+        if (!x.tributo) return { erro: 'Informe o tributo de cada retenção.' };
+        if (v > 0.004) novasRet.push({ tributo: String(x.tributo).toUpperCase(), valor: v });
+      }
+    }
+    const retidoAlvo = novasRet ? Math.round(novasRet.reduce(function (a, x) { return a + x.valor; }, 0) * 100) / 100
+      : Math.round((r.valor_retido || 0) * 100) / 100;
+    const liquidoAlvo = novasRet ? Math.round((valorBrutoTitulo - retidoAlvo - glosaPrevista) * 100) / 100 : r.valor_liquido;
+    const restanteLiquido = Math.round((liquidoAlvo - jaRecebido) * 100) / 100;
+    if (novasRet && retidoAlvo > valorBrutoTitulo + 0.004) return { erro: 'A retenção informada passa do valor bruto da nota.' };
+    if (novasRet && valor > restanteLiquido + 0.05) {
+      return { erro: 'Com a retenção informada (' + U.brl(retidoAlvo) + '), o líquido a receber seria ' +
+        U.brl(restanteLiquido) + ', mas entraram ' + U.brl(valor) + '. Confira os valores de cada imposto.' };
+    }
+    const previstas = function () {
+      return (r.retencoes || []).filter(function (x) { return (x.valor || 0) > 0.004; })
+        .map(function (x) { return { tributo: x.tributo, valor: x.valor }; });
+    };
+    const fichaDecisao = function () {
+      return { bruto: valorBrutoTitulo, ja_recebido: jaRecebido, valor: valor, glosa_prevista: glosaPrevista,
+        retido_previsto: Math.round((r.valor_retido || 0) * 100) / 100, liquido_esperado: Math.round((r.valor_liquido - jaRecebido) * 100) / 100,
+        retencoes_previstas: previstas(), restante_bruto: restanteBruto, numero: r.numero, cliente: r.cliente_nome || '' };
+    };
+    /* entrou MAIS que o líquido: só pode ser retenção menor — pergunta */
+    if (!novasRet && valor > restanteLiquido + 0.05 && (r.valor_retido || 0) > 0.004) {
+      return Object.assign({
+        decidir: 'retencao_acima',
+        mensagem: 'Recebido ' + U.brl(valor) + ', ' + U.brl(valor - restanteLiquido) + ' acima do líquido esperado (' +
+          U.brl(restanteLiquido) + '). O cliente reteve menos imposto que o previsto (' + U.brl(r.valor_retido || 0) +
+          ') — ou pagou a nota cheia?',
+        a_mais: Math.round((valor - restanteLiquido) * 100) / 100
+      }, fichaDecisao());
+    }
     if (valor < restanteLiquido - 0.004 && d.decisao !== 'quitar' && d.decisao !== 'residual') {
-      return {
+      return Object.assign({
         decidir: 'resto_ou_glosa',
         mensagem: 'Recebido ' + U.brl(valor) + ', ' + U.brl(restanteLiquido - valor) +
-          ' abaixo do líquido esperado (' + U.brl(restanteLiquido) + '). Esse pagamento quita ' +
-          'a NF (pode ter tido glosa, multa etc.) ou mantém resíduo a receber?',
+          ' abaixo do líquido esperado (' + U.brl(restanteLiquido) + '). O cliente reteve mais imposto que o previsto, ' +
+          'teve glosa/multa (quita a nota) ou fica resíduo a receber?',
         resta: Math.round((restanteLiquido - valor) * 100) / 100
-      };
+      }, fichaDecisao());
     }
 
     const data = d.data || U.hoje();
@@ -24567,6 +24660,23 @@ ERP.store = (function () {
     if (ate && U.compDe(data) <= ate) {
       return { erro: 'Competência fechada até ' + U.fComp(ate) +
         '. Reabra o período na Administração para baixar nesta data.' };
+    }
+
+    if (novasRet) {
+      const antesRet = { total: Math.round((r.valor_retido || 0) * 100) / 100, por: previstas(),
+        liquido: r.valor_liquido, origem: r.retencao_origem || null, lista: JSON.parse(JSON.stringify(r.retencoes || [])) };
+      const pctDe = function (v) { return valorBrutoTitulo > 0 ? Math.round(v / valorBrutoTitulo * 10000) / 100 : 0; };
+      r.retencoes = novasRet.map(function (x) { return { tributo: x.tributo, valor: x.valor, aliquota: pctDe(x.valor) }; });
+      r.valor_retido = retidoAlvo;
+      r.valor_liquido = liquidoAlvo;
+      r.retencao_origem = 'recebimento';
+      r.divergencia_retencao = { retido_previsto: antesRet.total, retido_real: retidoAlvo,
+        liquido_previsto: antesRet.liquido, origem_previsao: antesRet.origem, retencoes_previstas: antesRet.lista,
+        por_tributo_previsto: antesRet.por, por_tributo_real: novasRet.slice(),
+        nota_cheia: d.decisao === 'nota_cheia', informado_por: usuario().nome, em: data };
+      logar('conta_receber', r.id, d.decisao === 'nota_cheia' ? 'cliente pagou a nota cheia, sem retenção' : 'retenção real informada',
+        'previsto ' + U.brl(antesRet.total) + ' (' + (antesRet.por.map(function (x) { return x.tributo + ' ' + U.brl(x.valor); }).join(', ') || '—') +
+        ') · real ' + U.brl(retidoAlvo) + ' (' + (novasRet.map(function (x) { return x.tributo + ' ' + U.brl(x.valor); }).join(', ') || 'nenhuma') + ')');
     }
 
     r.baixas = r.baixas || [];
@@ -24590,6 +24700,17 @@ ERP.store = (function () {
       if (glosaPrev > 0) r.glosa_real = glosaPrev;
       const retencaoReal = Math.max(0, Math.round(
         (valorBrutoTitulo - r.valor_recebido - glosaPrev) * 100) / 100);
+      /* Diferença de centavos (arredondamento do cliente): acerta o
+         total e reparte entre os tributos na mesma proporção, para a
+         lista por tributo continuar somando o total. */
+      if (Math.abs(retencaoReal - (r.valor_retido || 0)) > 0.004 && (r.retencoes || []).length && (r.valor_retido || 0) > 0) {
+        const fator = retencaoReal / r.valor_retido;
+        let acum = 0;
+        r.retencoes.forEach(function (x, i) {
+          if (i === r.retencoes.length - 1) x.valor = Math.round((retencaoReal - acum) * 100) / 100;
+          else { x.valor = Math.round((x.valor || 0) * fator * 100) / 100; acum += x.valor; }
+        });
+      }
       if (Math.abs(retencaoReal - (r.valor_retido || 0)) > 0.004) {
         r.divergencia_retencao = { retido_previsto: r.valor_retido || 0, retido_real: retencaoReal,
           liquido_previsto: r.valor_liquido, origem_previsao: r.retencao_origem || null, em: data };
@@ -24634,19 +24755,25 @@ ERP.store = (function () {
       if (!lista[i].data) return { erro: 'Pagamento ' + (i + 1) + ': informe a data do crédito.' };
     }
     lista.sort(function (a, b) { return String(a.data).localeCompare(String(b.data)); });
-    const decisao = d.decisao === 'quitar' ? 'quitar' : 'residual';
+    const decisaoFinal = ['quitar', 'residual', 'nota_cheia'].indexOf(d.decisao) > -1 ? d.decisao : undefined;
     const antes = JSON.parse(JSON.stringify({
+      retencoes: r.retencoes || [], retencao_origem: r.retencao_origem || null,
       baixas: r.baixas || [], valor_recebido: r.valor_recebido || 0, recebido_em: r.recebido_em || null,
       status: r.status, glosa_real: r.glosa_real || 0, valor_retido: r.valor_retido, valor_liquido: r.valor_liquido,
       divergencia_retencao: r.divergencia_retencao || null }));
     let res = null;
     for (let i = 0; i < lista.length; i++) {
-      res = receberBaixa(id, Object.assign({}, lista[i], { decisao: i === lista.length - 1 ? decisao : 'residual' }));
+      const ultima = i === lista.length - 1;
+      res = receberBaixa(id, Object.assign({}, lista[i], { decisao: ultima ? decisaoFinal : 'residual' },
+        ultima && Array.isArray(d.retencoes_reais) ? { retencoes_reais: d.retencoes_reais } : {}));
       if (res.erro || res.decidir) {
         r.baixas = antes.baixas; r.valor_recebido = antes.valor_recebido; r.recebido_em = antes.recebido_em;
         r.status = antes.status; r.glosa_real = antes.glosa_real; r.valor_retido = antes.valor_retido;
         r.valor_liquido = antes.valor_liquido;
         if (antes.divergencia_retencao) r.divergencia_retencao = antes.divergencia_retencao; else delete r.divergencia_retencao;
+        r.retencoes = antes.retencoes; r.retencao_origem = antes.retencao_origem;
+        /* v320: a pergunta volta para a tela, que pergunta e chama de novo */
+        if (res.decidir) return Object.assign({}, res, { pagamentos: lista.length });
         return { erro: (lista.length > 1 ? 'Pagamento de ' + U.fData(lista[i].data) + ' (' + U.brl(lista[i].valor) + '): ' : '') +
           (res.erro || res.mensagem) + (lista.length > 1 ? ' Nenhum pagamento foi gravado.' : '') };
       }
@@ -24679,6 +24806,12 @@ ERP.store = (function () {
     if (r.divergencia_retencao && r.valor_recebido < (r.valor_bruto || 0) - 0.004) {
       r.valor_retido = r.divergencia_retencao.retido_previsto;
       r.valor_liquido = r.divergencia_retencao.liquido_previsto;
+      /* v320: a lista por tributo volta junto — a retenção informada no
+         recebimento estornado deixa de valer */
+      if (Array.isArray(r.divergencia_retencao.retencoes_previstas)) {
+        r.retencoes = r.divergencia_retencao.retencoes_previstas;
+        r.retencao_origem = r.divergencia_retencao.origem_previsao || r.retencao_origem;
+      }
       delete r.divergencia_retencao;
     }
     r.glosa_real = 0;
