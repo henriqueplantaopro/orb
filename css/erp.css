@@ -709,7 +709,15 @@ table.tab-ativos td:last-child, table.tab-ativos th:last-child{position:sticky;r
    das regras de `.modal` sem depender da ordem do arquivo. */
 .modal.modal-largo{max-width:min(1100px,96vw);height:90vh;max-height:90vh;
   display:flex;flex-direction:column;overflow:hidden;}
-.modal.modal-largo .corpo{flex:1;min-height:0;padding:0;display:flex;}
+.modal.modal-largo{width:min(1100px,96vw);}
+/* v324: coluna, não linha — o rodapé (.ajuda) ia para o LADO do visor
+   e o texto comprido espremia o PDF num canto. */
+.modal.modal-largo .corpo{flex:1;min-height:0;padding:0;display:flex;flex-direction:column;}
+.modal.modal-largo .corpo > .ajuda{flex:none;margin:0;padding:8px 12px;border-radius:0;}
+/* Janela larga de FORMULÁRIO (sem visor): rola e tem respiro. */
+.modal.modal-largo .corpo{overflow:auto;}
+.modal.modal-largo .corpo:not(:has(> .visor)){padding:14px 16px;display:block;}
+.modal.modal-largo .corpo:not(:has(> .visor)) > .ajuda{padding:8px 10px;margin:0 0 10px;border-radius:6px;}
 .visor{flex:1;min-height:0;display:flex;flex-direction:column;background:#f1f2f4;}
 .visor .visor-barra{display:flex;align-items:center;justify-content:space-between;gap:10px;
   padding:7px 12px;border-bottom:1px solid var(--line);background:#f7f8f9;font-size:12px;}
@@ -1440,3 +1448,6 @@ table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
 /* v320: matriz de perfis cabendo em 1366px — as letras do nível quebram
    em duas linhas quando o perfil tem muitas, em vez de alargar a coluna */
 .matriz-acesso td.mat-c{white-space:normal;line-height:1.1;}
+/* v324: botão escuro nunca com texto da mesma cor — btn-aprovar põe o
+   texto na cor da marca, que é o fundo do btn-linha */
+.btn-linha.btn-aprovar,.btn-linha.btn-pagar,.btn-linha.btn-cancelar{color:#fff;}

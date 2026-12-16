@@ -13065,4 +13065,17 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v323 — nenhum atributo data-…-<número> lido por dataset (vem vazio)', ruins.length === 0, ruins.join('; '));
 })();
 
+// ── v324: recuperação no Emissor Nacional só aceita a MESMA DPS ──
+(function () {
+  const fs = require('fs');
+  const api = fs.readFileSync(__dirname + '/api/nfse-nacional.js', 'utf8');
+  verificar('v324 — recuperação confere a nota achada (mesmaDps) antes de aceitar', /mesmaDps\(dps, xmlAchado\)/.test(api) && /function proximoLivre/.test(api));
+  const fat = fs.readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
+  verificar('v324 — cliente recusa NFS-e de outro tomador/valor', /de outro tomador\/valor/.test(fat));
+  const css = fs.readFileSync(__dirname + '/css/erp.css', 'utf8');
+  verificar('v324 — janela larga empilha visor e rodapé', /\.modal\.modal-largo \.corpo\{[^}]*flex-direction:column/.test(css));
+  const rc = fs.readFileSync(__dirname + '/js/ui-receber.js', 'utf8');
+  verificar('v324 — botões do vínculo em linha própria', /class="vinc-acoes"/.test(rc));
+})();
+
 concluir();

@@ -146,7 +146,7 @@ ERP.receber = (function () {
       '<table style="margin-top:8px"><thead><tr>' +
       '<th>Previsão sugerida</th><th class="num">Previsto</th>' +
       '<th>Nota emitida</th><th class="num">Faturado</th>' +
-      '<th class="num">Diferença</th><th></th></tr></thead><tbody>' +
+      '<th class="num">Diferença</th></tr></thead><tbody>' +
       vs.map(function (v) {
         const cp = D.centro(v.previsto.centro) || {};
         const cn = D.centro(v.nota.centro) || {};
@@ -172,8 +172,12 @@ ERP.receber = (function () {
             : lado(cn, v.nota, !mesmoProjeto || !mesmaComp)) +
           '<td class="num">' + U.brl(v.do_grupo ? v.nota_liquido : v.nota.valor_liquido) + '</td>' +
           '<td class="num"' + (Math.abs(v.diferenca) > 0.05 ? ' style="color:var(--amber)"' : '') + '>' +
-            (v.diferenca ? U.brl(v.diferenca) : '—') + '</td>' +
-          '<td class="acoes">' +
+            (v.diferenca ? U.brl(v.diferenca) : '—') + '</td></tr>' +
+          /* v324: os botões numa linha PRÓPRIA, embaixo, quebrando
+             linha se precisar. Numa sexta coluna eles empurravam a
+             tabela para fora da janela e ficavam escondidos. */
+          '<tr class="vinc-acoes"><td colspan="5" style="padding-top:2px">' +
+          '<div style="display:flex;flex-wrap:wrap;gap:6px">' +
             '<button class="btn-sm btn-aprovar" data-vinc-int="' + v.previsto.id + '" title="a nota ocupa o lugar desta previsão">Substituir previsão</button>' +
             '<button class="btn-sm" data-vinc-parc="' + v.previsto.id + '">Faturamento parcial</button>' +
             '<button class="btn-sm" data-vinc-troca="' + v.nota.id + '" ' +
@@ -181,9 +185,9 @@ ERP.receber = (function () {
             '<button class="btn-sm btn-cancelar" data-vinc-nao="' + v.previsto.id + '">Não tem relação</button>' +
             (S.pode('cancelar') ? '<button class="btn-sm btn-cancelar" data-vinc-canc="' + v.nota.id + '" ' +
               'title="a nota foi cancelada na prefeitura: tira o lançamento">NF cancelada</button>' : '') +
-          '</td></tr>' +
+          '</div></td></tr>' +
           ((!mesmoProjeto || !mesmaComp)
-            ? '<tr><td colspan="6" class="sub erro" style="padding-top:0">' +
+            ? '<tr><td colspan="5" class="sub erro" style="padding-top:0">' +
               (mesmoProjeto ? '' : 'Projeto diferente dos dois lados. ') +
               (mesmaComp ? '' : 'Competência diferente dos dois lados. ') +
               'Confira antes de aceitar — ou use <b>Trocar previsão</b>.</td></tr>'
