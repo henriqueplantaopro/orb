@@ -18681,6 +18681,28 @@ ERP.store = (function () {
       ' (era ' + antes.tipo + ' ' + antes.ids.join(', ') + ')');
     return { ok: true, linha: l, desfeitos: meus.length };
   }
+  /* v327: LINHA CONCILIADA SEM BAIXA POR TRÁS. A linha diz "pago", mas
+     o título que ela aponta não existe mais no sistema ou não tem
+     pagamento nenhum — o lançamento se perdeu no caminho (caso real:
+     09/12, sete linhas do Bradesco de 08/12). Assim a despesa some do
+     contas pagas e do DRE, e a linha nunca mais volta para a fila. */
+  function conciliadasSemBaixa(banco) {
+    return (st.linhas || []).filter(function (l) {
+      if (l.situacao !== 'conciliado') return false;
+      if (banco && l.banco !== banco) return false;
+      if (['parcela', 'parcelas'].indexOf(l.alvo_tipo) < 0) return false;
+      const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+      if (!alvos.length) return false;
+      return !alvos.some(function (id) {
+        const p = st.parcelas.find(function (x) { return x.id === id; });
+        if (!p) return false;
+        return st.pagamentos.some(function (pg) {
+          return !pg.estornado && pg.parcela_id === id;
+        });
+      });
+    });
+  }
+
   function desconciliar(linhaId, motivo) {
     if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
     if (!motivo) return { erro: 'Diga por que está desfazendo a conciliação.' };
@@ -27636,7 +27658,7 @@ ERP.store = (function () {
     autorizadosDe, enviadosDe, emCursoDe, pagoDe, caixaDe, pagamentosDe, pagamentosTodos, eventosDe,
     pendentesAprovacao, semAnexo, pagoSemNota, temNota, dispensaNota, informarNF, todasParcelas,
     notaDaParcela, custosPorSetorTipo, setoresTiposDe, unidadesComProdutividade,
-    credorPorNome, tipoCredorPorConta, lancarReceberAvulso,
+    credorPorNome, tipoCredorPorConta, lancarReceberAvulso, conciliadasSemBaixa,
     aptasParaRemessa, remessaProntas, remessaBloqueadas, informarCodigoBarras,
     chaveDoGrupo, agruparRepasses, agruparPagamentos, nomeDoGrupo, aptasParaSolicitar, prontasParaRemessa, pendentesDeDados, solicitarLote, cancelarSolicitacao,
     marcarEnviados, liquidar, devolverParaRemessa, voltarPagamento, modoEmissaoNfse,

@@ -18,6 +18,7 @@ ERP.relatorios = (function () {
       if (atual === 'faturamento') return exportarFaturamento();
       if (atual === 'aPagarReceber' || atual === 'pagasRecebidas') return exportarPeriodo();
       if (atual === 'mutuos') return exportarMutuos();
+      if (atual === 'lancamentos') return exportarLancamentos();
       if (atual === 'movBancaria') return exportarMovBancaria();
       /* Nos outros, a tabela com mais linhas é a do relatório. */
       let dados = null;
@@ -55,6 +56,8 @@ ERP.relatorios = (function () {
       atual === 'dre'       ? timbrado('o que entrou e saiu por competência') + filtrosMes() + dre() :
       atual === 'empresas'  ? timbrado('resultado por empresa do grupo') + filtrosMes() + porEmpresa() :
       atual === 'centro'    ? timbrado('quanto cada centro consumiu no mês') + filtrosMes() + porCentro() :
+      atual === 'lancamentos' ? timbrado('todo o contas a pagar da competência — pago, em aberto e previsto — linha a linha, para conferir a classificação') +
+        filtrosMes(filtrosLanc()) + lancamentos() :
       atual === 'fluxo'     ? timbrado('caixa realizado e previsto, dia a dia dentro do período') + filtrosPeriodo() + fluxo() :
       atual === 'fluxoCompleto' ? timbrado('a planilha com fórmulas, para abrir no Excel e mexer') +
         fluxoCompleto() :
@@ -75,7 +78,8 @@ ERP.relatorios = (function () {
       atual === 'comparativoProd' ? timbrado('quanto a produtividade pesa sobre o faturamento, mês a mês') +
         filtrosComparativo() + comparativo() :
                                timbrado('receita, custo e margem por projeto') + filtrosMes() + projeto();
-    if (['dre', 'empresas', 'centro', 'setortipo', 'projeto'].indexOf(atual) >= 0) ligarFiltrosMes();
+    if (['dre', 'empresas', 'centro', 'setortipo', 'projeto', 'lancamentos'].indexOf(atual) >= 0) ligarFiltrosMes();
+    if (atual === 'lancamentos') ligarFiltrosLanc();
     if (atual === 'gerencial') ligarGerencial();
     if (atual === 'setortipo') ligarFiltrosSetorTipo();
     if (atual === 'faturamento') ligarFiltrosFaturamento();
@@ -145,6 +149,7 @@ ERP.relatorios = (function () {
     gerencial: 'DRE gerencial',
     dre: 'DRE por competência', empresas: 'Resultado por empresa', centro: 'Total por centro de custo',
     projeto: 'Resultado por projeto', fluxo: 'Fluxo de caixa',
+    lancamentos: 'Lançamentos por centro de custo e natureza',
     fluxoCompleto: 'Fluxo de caixa completo (Excel)', setortipo: 'Custos por setor/tipo',
     faturamento: 'Faturamento por projeto',
     fatEmissao: 'Faturamento por data de emissão',
@@ -1573,13 +1578,25 @@ ERP.relatorios = (function () {
     /* Quando há filtro, a régua do rateio precisa estar à vista:
        senão o número da despesa geral é um valor que apareceu. */
     if (r.alvo) {
+      const comFilial = cols.some(function (m) {
+        return ((r.rateio[m] || {}).bolsos || []).some(function (b) { return b.bolso !== 'casa'; });
+      });
       const linhasR = cols.map(function (m) {
         const x = r.rateio[m] || {};
+        /* v327: com filial que tem clientes próprios, cada bolso tem a
+           sua régua — mostra as duas, senão o número não fecha. */
+        if (comFilial && (x.bolsos || []).length) {
+          return U.fComp(m) + ': ' + x.bolsos.map(function (b) {
+            return b.nome + ' ' + U.num(b.pct) + '%';
+          }).join(', ');
+        }
         return U.fComp(m) + ': ' + U.num(x.pct || 0) + '%';
       }).join(' · ');
       html += '<div class="ajuda">Despesa geral rateada pelo faturamento do período: ' +
         U.esc(linhasR) + '. O que não é de projeto nenhum (matriz, filial, sem centro) ' +
-        'entra aqui nessa proporção.</div>';
+        'entra aqui nessa proporção' +
+        (comFilial ? '; a despesa da filial marcada no cadastro de clientes é rateada só entre ' +
+          'os projetos dos clientes que ela atende' : '') + '.</div>';
     }
     if (ger.regime === 'caixa') {
       html += '<div class="ajuda">No regime de caixa a depreciação não entra — ela não é desembolso. ' +
@@ -1814,6 +1831,161 @@ ERP.relatorios = (function () {
           'da linha. O sistema não separa principal de juro dentro de 9.02: lance o juro em ' +
           '9.03 ou 9.04 para que ele conte como despesa financeira.</div>'
         : '');
+  }
+
+  /* ── v327: LANÇAMENTOS POR CENTRO E NATUREZA ────────────
+     Para CONFERIR a classificação: todo o contas a pagar da
+     competência, uma linha por pedaço (natureza × centro, quando a
+     parcela é rateada), com o status dito — pago, em aberto,
+     previsto. Diferente do DRE, aqui a previsão APARECE (marcada),
+     porque o que se quer é ver tudo o que está lançado. Só o
+     cancelado e o substituído ficam fora. */
+  const lanc = { centro: '', conta: '', status: '', busca: '' };
+  const ST_LANC = { pago: 'pago', aberto: 'em aberto', parcial: 'pago em parte', previsto: 'previsto' };
+  function linhasLancamentos() {
+    const nomeConta = cod => ((D.plano || []).find(function (x) { return x.cod === cod; }) || {}).nome || '';
+    const out = [];
+    const titPorId = {};
+    (S.st.titulos || []).forEach(function (t) { titPorId[t.id] = t; });
+    S.todasParcelas().forEach(function (p) {
+      if (p.status === 'cancelado' || p.status === 'substituido') return;
+      if ((p.comp || '') < compIni() || (p.comp || '') > compFim()) return;
+      const nat = (p.contas_rateio && p.contas_rateio.length)
+        ? p.contas_rateio.map(function (x) { return { conta: x.conta, valor: Number(x.valor) || 0 }; })
+        : [{ conta: p.conta, valor: Number(p.valor) || 0 }];
+      const cen = (p.rateio && p.rateio.length) ? p.rateio : [{ centro: p.centro, pct: 100 }];
+      const credor = (D.credor(p.credor) || {}).nome || '';
+      nat.forEach(function (n) {
+        cen.forEach(function (c) {
+          const ctr = D.centro(c.centro) || {};
+          out.push({
+            id: p.id, comp: p.comp, venc: p.venc, pago_em: p.pago_em || '',
+            credor: S.nomeCredorVisivel ? S.nomeCredorVisivel(p, credor) : credor,
+            descricao: p.descricao || '', conta: n.conta || '', conta_nome: nomeConta(n.conta),
+            centro: c.centro || '', centro_nome: ctr.curto || ctr.nome || (c.centro ? c.centro : 'sem centro'),
+            centro_tipo: ctr.tipo || '', pct: Number(c.pct) || 0,
+            valor: Math.round(n.valor * (Number(c.pct) || 0)) / 100,
+            status: p.status, status_txt: ST_LANC[p.status] || p.status || '',
+            empresa: ((D.empresaPor && D.empresaPor(p.empresa || (titPorId[p.titulo_id] || {}).empresa_tomadora)) || {}).apelido || '',
+            criado_por: p.criado_por || '', doc: p.doc || ''
+          });
+        });
+      });
+    });
+    const b = String(lanc.busca || '').toLowerCase();
+    return out.filter(function (l) {
+      if (lanc.centro && l.centro !== lanc.centro) return false;
+      if (lanc.conta && String(l.conta).indexOf(lanc.conta) !== 0) return false;
+      if (lanc.status && l.status !== lanc.status) return false;
+      if (b && (l.credor + ' ' + l.descricao).toLowerCase().indexOf(b) < 0) return false;
+      return true;
+    }).sort(function (x, y) {
+      return (x.comp || '').localeCompare(y.comp || '') || x.centro_nome.localeCompare(y.centro_nome) ||
+        String(x.conta).localeCompare(String(y.conta)) || (y.valor - x.valor);
+    });
+  }
+  function filtrosLanc() {
+    return '<div class="f"><label for="lc-centro">Centro de custo</label><select id="lc-centro">' +
+        '<option value="">Todos</option>' + (D.centros || []).slice().sort(function (a, b) {
+          return String(a.curto || a.nome).localeCompare(String(b.curto || b.nome)); }).map(function (c) {
+          return '<option value="' + c.id + '"' + (lanc.centro === c.id ? ' selected' : '') + '>' +
+            U.esc(c.curto || c.nome) + (c.ativo === false ? ' (encerrado)' : '') + '</option>';
+        }).join('') + '</select></div>' +
+      '<div class="f"><label for="lc-conta">Natureza</label><select id="lc-conta">' +
+        '<option value="">Todas</option>' + (D.plano || []).map(function (x) {
+          return '<option value="' + U.esc(x.cod) + '"' + (lanc.conta === x.cod ? ' selected' : '') + '>' +
+            U.esc(x.cod + ' ' + x.nome) + '</option>';
+        }).join('') + '</select></div>' +
+      '<div class="f"><label for="lc-status">Status</label><select id="lc-status">' +
+        '<option value="">Todos</option>' + Object.keys(ST_LANC).map(function (k) {
+          return '<option value="' + k + '"' + (lanc.status === k ? ' selected' : '') + '>' + ST_LANC[k] + '</option>';
+        }).join('') + '</select></div>' +
+      '<div class="f"><label for="lc-busca">Fornecedor ou descrição</label>' +
+        '<input id="lc-busca" value="' + U.esc(lanc.busca) + '" placeholder="digite para filtrar"></div>';
+  }
+  function ligarFiltrosLanc() {
+    [['lc-centro', 'centro'], ['lc-conta', 'conta'], ['lc-status', 'status']].forEach(function (x) {
+      const e = U.el(x[0]); if (e) e.addEventListener('change', function () { lanc[x[1]] = this.value; render(); });
+    });
+    const bu = U.el('lc-busca');
+    if (bu) bu.addEventListener('change', function () { lanc.busca = this.value; render(); });
+  }
+  const MAX_LANC_TELA = 600;
+  function lancamentos() {
+    const ls = linhasLancamentos();
+    if (!ls.length) return vazio('Nenhum lançamento na competência e nos filtros escolhidos.');
+    const soma = function (f) { return Math.round(ls.filter(f).reduce(function (s, l) { return s + l.valor * 100; }, 0)) / 100; };
+    const tot = soma(function () { return true; });
+    /* Resumo por centro × status, para bater o olho antes da lista. */
+    const porCentro = {};
+    ls.forEach(function (l) {
+      const k = l.centro_nome;
+      const o = porCentro[k] = porCentro[k] || { pago: 0, aberto: 0, previsto: 0, total: 0 };
+      const ch = l.status === 'previsto' ? 'previsto' : (l.status === 'pago' ? 'pago' : 'aberto');
+      o[ch] += l.valor; o.total += l.valor;
+    });
+    let html = '<table class="rel"><thead><tr><th>Centro de custo</th><th class="num">Pago</th>' +
+      '<th class="num">Em aberto</th><th class="num">Previsto</th><th class="num">Total</th></tr></thead><tbody>' +
+      Object.keys(porCentro).sort(function (a, b) { return porCentro[b].total - porCentro[a].total; }).map(function (k) {
+        const o = porCentro[k];
+        return '<tr><td><div class="corta">' + U.esc(k) + '</div></td><td class="num">' + U.num(o.pago) + '</td>' +
+          '<td class="num">' + U.num(o.aberto) + '</td><td class="num">' + U.num(o.previsto) + '</td>' +
+          '<td class="num">' + U.num(o.total) + '</td></tr>';
+      }).join('') +
+      '<tr class="total"><td>Total</td><td class="num">' + U.num(soma(function (l) { return l.status === 'pago'; })) + '</td>' +
+      '<td class="num">' + U.num(soma(function (l) { return l.status !== 'pago' && l.status !== 'previsto'; })) + '</td>' +
+      '<td class="num">' + U.num(soma(function (l) { return l.status === 'previsto'; })) + '</td>' +
+      '<td class="num">' + U.num(tot) + '</td></tr></tbody></table>';
+    html += '<h3 style="font-size:13px;margin:18px 0 6px">Linha a linha (' + ls.length + ')</h3>' +
+      '<table class="rel"><thead><tr><th>Comp.</th><th>Venc.</th><th>Fornecedor</th><th>Descrição</th>' +
+      '<th>Natureza</th><th>Centro de custo</th><th>Status</th><th class="num">Valor</th></tr></thead><tbody>' +
+      ls.slice(0, MAX_LANC_TELA).map(function (l) {
+        return '<tr><td class="mono">' + U.fComp(l.comp) + '</td><td class="mono">' + U.fData(l.venc) + '</td>' +
+          '<td><div class="corta" title="' + U.esc(l.credor) + '">' + U.esc(l.credor) + '</div></td>' +
+          '<td><div class="corta" title="' + U.esc(l.descricao) + '">' + U.esc(l.descricao) + '</div></td>' +
+          '<td><div class="corta" title="' + U.esc(l.conta + ' ' + l.conta_nome) + '">' + U.esc(l.conta + ' ' + l.conta_nome) + '</div></td>' +
+          '<td><div class="corta" title="' + U.esc(l.centro_nome) + '">' + U.esc(l.centro_nome) +
+            (l.pct && l.pct < 100 ? ' <span class="sub">' + U.num(l.pct) + '%</span>' : '') + '</div></td>' +
+          '<td class="sub">' + U.esc(l.status_txt) + '</td>' +
+          '<td class="num">' + U.num(l.valor) + '</td></tr>';
+      }).join('') + '</tbody></table>' +
+      (ls.length > MAX_LANC_TELA
+        ? '<div class="ajuda">A tela mostra as ' + MAX_LANC_TELA + ' primeiras linhas. <b>Exportar</b> leva todas ' +
+          '(' + ls.length + '), com data de pagamento, empresa e quem lançou.</div>' : '') +
+      '<div class="ajuda">Entra tudo o que está no contas a pagar com competência no período — pago, em aberto e ' +
+        '<b>previsto</b> (marcado). Parcela rateada aparece numa linha por centro, com a porcentagem. O DRE, ' +
+        'ao contrário, deixa a previsão de fora: ele mostra o que aconteceu.</div>';
+    return html;
+  }
+  function exportarLancamentos() {
+    const ls = linhasLancamentos();
+    if (!ls.length) return ERP.app.aviso('Nada a exportar nestes filtros.', 'erro');
+    ERP.exportar.abrir({
+      nome: 'lancamentos-por-centro-e-natureza-' + compIni() + '-a-' + compFim(),
+      titulo: 'Lançamentos por centro e natureza',
+      colunas: [
+        { titulo: 'Competência', largura: 11, valor: l => U.fComp(l.comp) },
+        { titulo: 'Vencimento', largura: 12, tipo: 'data', valor: l => U.fData(l.venc) },
+        { titulo: 'Pago em', largura: 12, tipo: 'data', valor: l => l.pago_em ? U.fData(l.pago_em) : '' },
+        { titulo: 'Status', largura: 12, valor: l => l.status_txt },
+        { titulo: 'Fornecedor', largura: 34, valor: l => l.credor },
+        { titulo: 'Descrição', largura: 50, valor: l => l.descricao },
+        { titulo: 'Natureza', largura: 9, valor: l => l.conta },
+        { titulo: 'Nome da natureza', largura: 28, valor: l => l.conta_nome },
+        { titulo: 'Centro de custo', largura: 28, valor: l => l.centro_nome },
+        { titulo: 'Tipo do centro', largura: 10, valor: l => l.centro_tipo },
+        { titulo: '% do rateio', largura: 10, tipo: 'numero', valor: l => l.pct },
+        { titulo: 'Valor', largura: 15, tipo: 'numero', valor: l => l.valor },
+        { titulo: 'Empresa', largura: 14, valor: l => l.empresa },
+        { titulo: 'Documento', largura: 14, valor: l => l.doc },
+        { titulo: 'Lançado por', largura: 18, valor: l => l.criado_por },
+        { titulo: 'Id da parcela', largura: 12, valor: l => l.id }
+      ],
+      linhas: ls,
+      cabecalho: [['Lançamentos por centro de custo e natureza — pago, em aberto e previsto'],
+        ['Competência ' + U.fComp(compIni()) + ' a ' + U.fComp(compFim())]],
+      rodape: [[], ['Total', Math.round(ls.reduce(function (s, l) { return s + l.valor * 100; }, 0)) / 100]]
+    });
   }
 
   /* 2. Total por centro de custo */

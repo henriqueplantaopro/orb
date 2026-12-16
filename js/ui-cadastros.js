@@ -210,7 +210,7 @@ ERP.cadastros = (function () {
           [['1', 'Tributável'], ['2', 'Imunidade'], ['3', 'Exportação de serviço'], ['4', 'Não incidência (ex.: locação)']].map(function (o) {
             return '<option value="' + o[0] + '"' + (String(p.trib_issqn || '1') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
           }).join('') + '</select></div><div></div></div>' +
-        '<label>Texto fixo no fim da descrição</label><textarea data-pf="' + k + '" data-pf-campo="texto_complementar" rows="3" ' +
+        '<label>Texto fixo no fim da descrição <span class="sub">(só entra na nota se quem emite marcar, vendo o texto)</span></label><textarea data-pf="' + k + '" data-pf-campo="texto_complementar" rows="3" ' +
           'placeholder="ex.: observação de isenção, dados bancários">' + U.esc(p.texto_complementar || '') + '</textarea>' +
         '</div>';
     }).join('');
@@ -2165,6 +2165,20 @@ ERP.cadastros = (function () {
           '<div class="ajuda" style="align-self:end">Vale para todas as notas deste cliente. Na esteira dá ' +
             'para trocar só numa competência, quando for exceção.</div>' +
         '</div>' +
+        /* v327: QUAL FILIAL ATENDE ESTE CLIENTE. A despesa lançada na
+           filial passa a ser rateada, no DRE gerencial, só entre os
+           projetos dos clientes marcados com ela. */
+        '<div class="row2" style="margin-top:8px">' +
+          '<div><label for="cl-filial">Filial que atende este cliente</label><select id="cl-filial">' +
+            '<option value="">— nenhuma (só a matriz) —</option>' +
+            D.centros.filter(function (x) { return x.tipo === 'filial' && x.ativo !== false; }).map(function (x) {
+              return '<option value="' + x.id + '"' + (c && c.filial_despesas === x.id ? ' selected' : '') + '>' +
+                U.esc(x.curto || x.nome) + '</option>';
+            }).join('') + '</select></div>' +
+          '<div class="ajuda" style="align-self:end">As despesas lançadas nessa filial são rateadas, no DRE ' +
+            'gerencial, só entre os projetos dos clientes marcados com ela. A matriz continua rateada ' +
+            'entre todos.</div>' +
+        '</div>' +
         /* OS PROJETOS DESTE CLIENTE: mostrados, não escolhidos.
 
            O vínculo nasce no PROJETO, onde o cliente é obrigatório
@@ -2250,7 +2264,8 @@ ERP.cadastros = (function () {
           /* Vazio volta a seguir o cadastro do projeto — e precisa
              gravar o vazio, não ignorá-lo, senão desfazer a escolha
              seria impossível. */
-          empresa: U.val('cl-empresa') || null
+          empresa: U.val('cl-empresa') || null,
+          filial_despesas: U.val('cl-filial') || ''
         });
         if (ERP.app.erroDoRetorno(r)) return;
         /* O estado de ativo vai pelo store também, e DEPOIS do

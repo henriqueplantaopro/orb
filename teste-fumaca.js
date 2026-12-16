@@ -13081,4 +13081,71 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v324 — botões do vínculo em linha própria', /class="vinc-acoes"/.test(rc));
 })();
 
+// ── v326: texto fixo do perfil só vai na NFS-e se quem emite marcar ──
+(function () {
+  const DN = require(__dirname + '/js/dps-nacional.js');
+  const base = { empresa: { cnpj: '34958609000351', codigo_ibge: '2304400' },
+    perfil: { ctrib_nac: '990101', trib_issqn: '4', cst_piscofins: '0', ind_op: '100301', cst_ibscbs: '000', class_trib: '000001', nbs: '111019000',
+      texto_complementar: '*OBS: isenta*\nDados bancários\nAgência: 0700' },
+    ambiente: 'producao', serie: '1', numero: 200,
+    item: { tomador_documento: '05268526000502', tomador_nome: 'ISGH', valor: 100, discriminacao: 'Locação de camas\nAF nº 2' } };
+  const sem = DN.montar(base);
+  const xs = (sem.xml.match(/<xDescServ>([\s\S]*?)<\/xDescServ>/) || [])[1] || '';
+  verificar('v326 — sem marcar, o texto fixo do perfil NÃO vai na nota', xs && xs.indexOf('OBS') === -1 && xs.indexOf('Agência') === -1, xs);
+  verificar('v326 — a descrição mantém as quebras de linha', /Locação de camas\nAF nº 2/.test(xs), JSON.stringify(xs));
+  const com = DN.montar(Object.assign({}, base, { item: Object.assign({}, base.item, { incluir_texto_fixo: true }) }));
+  const xc = (com.xml.match(/<xDescServ>([\s\S]*?)<\/xDescServ>/) || [])[1] || '';
+  verificar('v326 — marcado, o texto fixo entra no fim, em linhas próprias', /AF nº 2\n\n\*OBS: isenta\*\nDados bancários\nAgência: 0700$/.test(xc), JSON.stringify(xc));
+  const fat = require('fs').readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
+  verificar('v326 — a tela de emissão mostra a descrição e o texto fixo (desmarcado)', /Descrição que vai na nota/.test(fat) && /data-nn-tf="/.test(fat) &&
+    fat.indexOf('data-nn-tf="\' + k + \'" style="width:auto;margin-top:3px"> \'') > -1);
+})();
+
+// ── v327: filial do CE rateada só entre os clientes do CE ──
+(function () {
+  const DRE = require(__dirname + '/js/dre-gerencial.js');
+  const plano = [
+    { cod:'3', nome:'Custos', nivel:1, tipo:'custo' },
+    { cod:'6', nome:'Despesas administrativas', nivel:1, tipo:'despesa' },
+    { cod:'6.01', nome:'Aluguel', nivel:2, pai:'6' }
+  ];
+  const centros = [
+    { id:'pjCE', curto:'SCFORT', tipo:'projeto', cliente:'clCE' },
+    { id:'pjSP', curto:'Barueri', tipo:'projeto', cliente:'clSP' },
+    { id:'cc100', curto:'Matriz', tipo:'matriz' },
+    { id:'cc300', curto:'Filial CE', tipo:'filial' }
+  ];
+  const receber = [
+    { id:'r1', centro:'pjCE', competencia:'2026-07', valor_bruto:100, valor_retido:0, origem:'nota', status:'emitida', baixas:[] },
+    { id:'r2', centro:'pjSP', competencia:'2026-07', valor_bruto:300, valor_retido:0, origem:'nota', status:'emitida', baixas:[] }
+  ];
+  const parcelas = [
+    { id:'a', conta:'6.01', centro:'cc300', comp:'2026-07', valor:1000, status:'aberto', descricao:'Aluguel Fortaleza' },
+    { id:'b', conta:'6.01', centro:'cc100', comp:'2026-07', valor:400, status:'pago', descricao:'Aluguel Barueri' }
+  ];
+  const geral = (cl, alvo) => DRE.calcular({ plano, centros, clientes: cl, receber, parcelas, pagamentos: [] },
+    { de:'2026-07', ate:'2026-07', centros:[alvo] }).linhas.find(x => x.id === 'geral').total;
+  const semMarca = [{ id:'clCE' }, { id:'clSP' }];
+  const comMarca = [{ id:'clCE', filial_despesas:'cc300' }, { id:'clSP' }];
+  verificar('v327 — sem marcar: filial rateada por todos (CE 25% de 1.400 = 350)', geral(semMarca, 'pjCE') === 350, geral(semMarca, 'pjCE'));
+  verificar('v327 — marcado: projeto do CE leva a filial inteira + 25% da matriz = 1.100', geral(comMarca, 'pjCE') === 1100, geral(comMarca, 'pjCE'));
+  verificar('v327 — marcado: projeto de SP não leva nada da filial CE (75% de 400 = 300)', geral(comMarca, 'pjSP') === 300, geral(comMarca, 'pjSP'));
+  const tot = DRE.calcular({ plano, centros, clientes: comMarca, receber, parcelas, pagamentos: [] },
+    { de:'2026-07', ate:'2026-07' }).linhas.find(x => x.id === 'geral').total;
+  verificar('v327 — empresa inteira não muda (1.400)', tot === 1400, tot);
+})();
+
+// ── v327: linha conciliada apontando para título que sumiu ──
+(function () {
+  const st = S.st;
+  const b = (D.bancos[0] || {}).id;
+  st.linhas.push({ id: 'lxorf1', banco: b, data: '2026-12-08', valor: -131.10, memo: 'ALGAR', situacao: 'conciliado', alvo_tipo: 'parcela', alvo_id: 'p-nao-existe' });
+  const orf = S.conciliadasSemBaixa(b).map(l => l.id);
+  verificar('v327 — linha conciliada sem título aparece como sem baixa', orf.indexOf('lxorf1') >= 0, orf.join(','));
+  const r = S.desconciliar('lxorf1', 'vínculo perdido');
+  verificar('v327 — e pode ser reaberta', !r.erro && st.linhas.find(l => l.id === 'lxorf1').situacao === 'pendente', r.erro);
+  st.linhas = st.linhas.filter(l => l.id !== 'lxorf1');
+  verificar('v327 — persistência zera a trilha de exemplo na primeira carga', /if \(!jaCarregou\) \{ st\.eventos = \[\]/.test(require('fs').readFileSync(__dirname + '/js/persistencia.js', 'utf8')));
+})();
+
 concluir();

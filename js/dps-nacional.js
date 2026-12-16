@@ -34,6 +34,11 @@
     // caractere de controle derruba o schema
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
   const limpo = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max || 255);
+  /* v326: a DESCRIÇÃO guarda as quebras de linha — é assim que as notas
+     do portal saem (dados bancários um por linha). Antes tudo virava uma
+     linha só. Junta só espaços repetidos e mais de uma linha em branco. */
+  const limpoTexto = (v, max) => String(v == null ? '' : v).replace(/\r\n?/g, '\n')
+    .replace(/[ \t\f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max || 2000);
   const tag = (nome, valor) => valor === undefined || valor === null || valor === ''
     ? '' : '<' + nome + '>' + esc(valor) + '</' + nome + '>';
 
@@ -184,7 +189,12 @@
        nt009, produção → antigo; a empresa pode forçar um dos dois. */
     const lei = d.leiaute || (d.empresa && d.empresa.leiaute) || 'auto';
     const nt009 = lei !== 'auto' ? lei === 'nt009' : d.ambiente !== 'producao';
-    const desc = tag('xDescServ', limpo(descricaoComTexto(it.discriminacao, p), 2000));
+    /* v326: o texto fixo do perfil SÓ entra quando quem emite marcou,
+       vendo o texto, na tela de emissão (it.incluir_texto_fixo). Antes
+       ele entrava sempre, sem aparecer em lugar nenhum antes de a nota
+       sair — e uma nota saiu com a observação de isenção e os dados
+       bancários que ninguém ali tinha escolhido pôr. */
+    const desc = tag('xDescServ', limpoTexto(it.incluir_texto_fixo ? descricaoComTexto(it.discriminacao, p) : it.discriminacao, 2000));
     /* Código 99.xx.xx = serviço sem incidência de ISSQN e ICMS: tributação
        do ISS obrigatoriamente 4 (Sefin E0532), e não existe ISS a reter. */
     const semIss = /^99/.test(so(p.ctrib_nac)) || String(p.trib_issqn) === '4';
@@ -221,7 +231,7 @@
        ligar para quebras de linha e espaços, senão ele sairia duas vezes. */
     const nz = x => x.replace(/\s+/g, ' ').toLowerCase();
     if (!t || nz(d).indexOf(nz(t)) > -1) return d;
-    return d ? d + ' ' + t : t;
+    return d ? d + '\n\n' + t : t;
   }
 
   /* Perfil a partir de uma NFS-e já emitida (lida por ERP.nfse). É o
@@ -243,7 +253,7 @@
   }
 
   const api = { NS, VERSAO, VER_APLIC, idDps, dhAgora, dataCompetencia, retencoesParaDps,
-    validar, montar, perfilDaNota, descricaoComTexto, textoRejeicao, CAMPOS_PERFIL };
+    validar, montar, perfilDaNota, descricaoComTexto, limpoTexto, textoRejeicao, CAMPOS_PERFIL };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (raiz) { raiz.ERP = raiz.ERP || {}; raiz.ERP.dpsNacional = api; }
 })(typeof window !== 'undefined' ? window : null);
