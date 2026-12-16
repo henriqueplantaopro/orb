@@ -719,7 +719,7 @@ ERP.contas = (function () {
            discriminar: function (pid) { abrirDiscriminar(pid); },
            'baixa-manual': function (pid) { abrirBaixaManual([pid]); },
            autorizar: autorizarUm, desfazer: desfazerSolicitacao,
-           editar: abrirEditar, efetivar: abrirEfetivar,
+           editar: abrirEditar, efetivar: abrirEfetivar, reclassificar: abrirReclassificar,
            cancelar: abrirCancelar, ver: abrirDetalhe, nf: abrirNF,
            'baixar-vale': abrirBaixarVale })[acao](id);
       });
@@ -858,6 +858,10 @@ ERP.contas = (function () {
       if (S.pode('lancar') && p.status !== 'pago' &&
           p.status !== 'substituido' && !S.emCursoDe(p.id).length) {
         b.push(btn('Editar', '', 'editar', p.id));
+      }
+      /* v328: pago se reclassifica (competência, natureza, centro). */
+      if (S.pode('lancar') && p.status === 'pago' && !S.tituloSigiloso(p)) {
+        b.push(btn('Reclassificar', '', 'reclassificar', p.id));
       }
     }
     /* NF fica disponível SEMPRE, inclusive em título já pago: a nota
@@ -1621,6 +1625,74 @@ ERP.contas = (function () {
     return '<div class="parcelas">' + rt.map(function (r) {
       return umaLinhaRateio(r.centro, r.pct); }).join('') + '</div>';
   };
+
+  /* v328: RECLASSIFICAR TÍTULO PAGO. Só o que não mexe no dinheiro:
+     competência, natureza, centro de custo, descrição e observação.
+     Valor, fornecedor e datas ficam à vista, mas travados. */
+  function abrirReclassificar(id) {
+    const p = S.parcela(id);
+    if (!p) return;
+    const grupos = D.plano.filter(function (g) { return g.nivel === 1 && g.tipo !== 'receita'; });
+    const opConta = grupos.map(function (g) {
+      return '<optgroup label="' + U.esc(g.cod + ' · ' + g.nome) + '">' +
+        D.plano.filter(function (s) { return s.pai === g.cod; }).map(function (s) {
+          return '<option value="' + s.cod + '"' + (s.cod === p.conta ? ' selected' : '') + '>' +
+            U.esc(s.cod + ' ' + s.nome) + '</option>';
+        }).join('') + '</optgroup>';
+    }).join('');
+    ERP.app.modal({
+      titulo: 'Reclassificar título pago',
+      corpo:
+        '<div class="pr-confere" style="margin:0 0 10px">' +
+          '<span>' + U.esc((D.credor(p.credor) || {}).nome || '—') + '</span>' +
+          '<span>Valor <b>' + U.brl(p.valor) + '</b></span>' +
+          '<span>Pago em <b>' + U.fData(p.pago_em) + '</b></span>' +
+          '<span>Venc. ' + U.fData(p.venc) + '</span></div>' +
+        '<div class="ajuda" style="margin:0 0 8px">Valor, fornecedor e datas ficam como estão — para mudá-los, ' +
+          'estorne o pagamento. Aqui muda a classificação, e a alteração fica no histórico.</div>' +
+        '<label>Descrição</label><input id="ed-desc" value="' + U.esc(p.descricao || '') + '">' +
+        '<div class="row2"><div><label>Competência</label><input type="month" id="ed-comp" value="' + (p.comp || '') + '"></div>' +
+        '<div><label>Natureza</label><select id="ed-conta">' + opConta + '</select></div></div>' +
+        '<label>Centro de custo</label>' +
+        '<div id="ed-rateio">' + linhasRateio(p) + '</div>' +
+        '<div class="ap-acoes"><button class="btn-sm" type="button" id="ed-rateio-add">+ dividir com outro centro</button>' +
+          '<span class="sub" id="ed-rateio-soma"></span></div>' +
+        '<label>Observação</label><textarea id="ed-obs">' + U.esc(p.obs || '') + '</textarea>',
+      aoAbrir: function () {
+        const somar = function () {
+          const t = Array.from(document.querySelectorAll('[data-rt-pct]'))
+            .reduce(function (a, e) { return a + U.parseValor(e.value); }, 0);
+          const el = U.el('ed-rateio-soma');
+          el.textContent = 'soma ' + U.num(Math.round(t * 100) / 100) + '%';
+          el.className = Math.abs(t - 100) < 0.01 ? 'sub' : 'sub erro';
+        };
+        const ligar = function () {
+          document.querySelectorAll('[data-rt-pct]').forEach(function (e) { e.addEventListener('input', somar); });
+          document.querySelectorAll('[data-rt-rem]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              if (document.querySelectorAll('#ed-rateio .lin').length <= 1) return ERP.app.aviso('Tem de sobrar um centro.', 'erro');
+              this.closest('.lin').remove(); somar();
+            });
+          });
+        };
+        U.el('ed-rateio-add').addEventListener('click', function () {
+          U.el('ed-rateio').insertAdjacentHTML('beforeend', umaLinhaRateio('', 0)); ligar(); somar();
+        });
+        ligar(); somar();
+      },
+      acoes: [{ txt: 'Salvar', cls: 'btn-aprovar', fn: function () {
+        const rateio = Array.from(document.querySelectorAll('#ed-rateio .lin')).map(function (l) {
+          return { centro: l.querySelector('[data-rt-centro]').value, pct: U.parseValor(l.querySelector('[data-rt-pct]').value) };
+        }).filter(function (r) { return r.centro && r.pct > 0; });
+        const r = S.editarParcela(id, { descricao: U.val('ed-desc'), comp: U.val('ed-comp'),
+          conta: U.val('ed-conta'), obs: U.val('ed-obs'), rateio: rateio });
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        ERP.app.aviso(r.n ? r.n + ' alteração(ões) salva(s): ' + r.mudou[0] : 'Nada mudou.', 'ok');
+        depois();
+      } }]
+    });
+  }
 
   function abrirEditar(id) {
     const p = S.parcela(id);

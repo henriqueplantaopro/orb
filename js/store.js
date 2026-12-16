@@ -12567,7 +12567,29 @@ ERP.store = (function () {
     const p = parcela(id);
     if (!p) return { erro: 'Parcela não encontrada.' };
     if (p.status === 'cancelado') return { erro: 'Parcela cancelada não é editável.' };
-    if (p.status === 'pago') return { erro: 'Parcela paga não é editável — estorne o pagamento antes.' };
+    /* v328: TÍTULO PAGO SE RECLASSIFICA. Competência, natureza, centro
+       de custo, descrição e observação mudam sem estornar — é a rotina
+       de fechamento, e o dinheiro não se mexe. Valor, fornecedor,
+       vencimento e documento continuam travados: esses o pagamento já
+       fixou, e mudar sem estorno deixaria a baixa sem lastro. */
+    if (p.status === 'pago') {
+      const RECLASS = ['comp', 'conta', 'rateio', 'descricao', 'obs'];
+      const trav = { valor: 'valor', credor: 'fornecedor', venc: 'vencimento', emissao: 'emissão',
+        doc: 'nº do título', tipo_titulo: 'tipo', codigo_barras: 'código de barras',
+        linha_digitavel: 'linha digitável', chave: 'chave da NF' };
+      const mexeu = Object.keys(dados).filter(function (k) {
+        if (RECLASS.indexOf(k) >= 0 || !trav[k]) return false;
+        const a = dados[k], b = p[k];
+        if (k === 'valor') return Math.abs(Number(a) - Number(b)) > 0.004;
+        return String(a == null ? '' : a) !== String(b == null ? '' : b);
+      });
+      if (mexeu.length) {
+        return { erro: 'Título pago: dá para mudar competência, natureza, centro de custo, descrição e ' +
+          'observação. ' + mexeu.map(function (k) { return trav[k]; }).join(', ') +
+          ' só com o pagamento estornado.' };
+      }
+      dados = RECLASS.reduce(function (o, k) { if (dados[k] !== undefined) o[k] = dados[k]; return o; }, {});
+    }
     if (emCursoDe(id).length) return { erro: 'Há pagamento em andamento. Desfaça ou recuse a solicitação antes de editar.' };
     if (dados.valor !== undefined && (!isFinite(Number(dados.valor)) || !(dados.valor > 0))) {
       return { erro: 'O valor precisa ser um número maior que zero.' };
@@ -12670,6 +12692,8 @@ ERP.store = (function () {
     Object.keys(CAMPOS_EDITAVEIS).forEach(function (k) {
       if (dados[k] === undefined || String(dados[k]) === String(p[k] || '')) return;
       const rot = v => k === 'valor' ? U.brl(v)
+        : k === 'comp' ? (v ? U.fComp(v) : '—')
+        : (k === 'venc' || k === 'emissao') ? (v ? U.fData(v) : '—')
         : k === 'credor' ? ((D.credor(v) || {}).nome || '—')
         : (v || '—');
       mudou.push(CAMPOS_EDITAVEIS[k] + ': ' + rot(p[k]) + ' → ' + rot(dados[k]));
