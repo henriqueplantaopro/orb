@@ -696,8 +696,8 @@ ERP.cadastros = (function () {
       const pres = S.prestacaoDoCliente(cli.id);
       const meses = cli.atestado_periodicidade || 6;
       return '<tr' + (p ? ' class="atrasada"' : '') + '>' +
-        '<td class="desc">' + U.esc(cli.nome) +
-          '<div class="sub">' + D.projetosDoCliente(cli.id).map(function (x) { return U.esc(x.curto); }).join(' · ') + '</div></td>' +
+        '<td class="desc" title="' + U.esc(cli.nome + ' — ' + D.projetosDoCliente(cli.id).map(function (x) { return x.curto; }).join(' · ')) + '"><div class="corta" style="--corta:260px">' + U.esc(cli.nome) + '</div>' +
+          '<div class="sub corta" style="--corta:260px">' + D.projetosDoCliente(cli.id).map(function (x) { return U.esc(x.curto); }).join(' · ') + '</div></td>' +
         '<td class="mono">' + (cli.atestado_em ? U.fData(cli.atestado_em) : '—') +
           (ult && ult.numero ? '<div class="sub">' + U.esc(ult.numero) + '</div>' : '') + '</td>' +
         '<td class="sub">a cada ' + meses + ' meses</td>' +
@@ -708,8 +708,8 @@ ERP.cadastros = (function () {
             : pres.comps.length ? '<span class="badge b-pago">em dia</span>' : '<span class="sub">sem prestação</span>')) + '</td>' +
         '<td class="sub">' + (pres.comps.length
           ? pres.comps.length + ' competência(s) · até ' + U.fComp(pres.comps[pres.comps.length - 1]) : '—') + '</td>' +
-        '<td class="acoes">' +
-          '<button class="btn-sm btn-aprovar" data-at-hist="' + cli.id + '">Histórico para o atestado</button> ' +
+        '<td class="acoes" style="white-space:normal;width:1%">' +
+          '<button class="btn-sm btn-aprovar" data-at-hist="' + cli.id + '" style="margin-bottom:3px">Histórico para o atestado</button> ' +
           '<button class="btn-sm" data-at-reg="' + cli.id + '">Registrar</button></td></tr>';
     };
     return '<h2>Atestados de capacidade técnica' +
@@ -1724,14 +1724,14 @@ ERP.cadastros = (function () {
         const pos = S.posicaoEstoque(a.id).filter(function (l) { return l.saldo > 0; });
         const valor = pos.reduce(function (s, l) { return s + l.valor; }, 0);
         return '<tr' + (a.ativo ? '' : ' class="cancelada"') + '>' +
-          '<td class="mono">' + U.esc(a.codigo) + '</td>' +
-          '<td class="desc">' + U.esc(a.nome) + '</td>' +
+          '<td class="mono" title="' + U.esc(a.codigo) + '"><div class="corta" style="--corta:110px">' + U.esc(a.codigo) + '</div></td>' +
+          '<td class="desc" title="' + U.esc(a.nome) + '"><div class="corta" style="--corta:180px">' + U.esc(a.nome) + '</div></td>' +
           '<td>' + U.esc(D.TIPOS_ARMAZEM[a.tipo] || a.tipo || '—') +
             (a.pai ? '<div class="sub">de ' + U.esc((D.armazem(a.pai) || {}).codigo || '') + '</div>'
                    : (D.setoresDe(a.id).length
                       ? '<div class="sub">' + D.setoresDe(a.id).length + ' setor(es)</div>' : '')) + '</td>' +
-          '<td>' + U.esc((D.centro(a.centro) || {}).curto || '—') + '</td>' +
-          '<td class="sub">' + U.esc(a.responsavel || '—') + '</td>' +
+          '<td title="' + U.esc((D.centro(a.centro) || {}).curto || '') + '"><div class="corta" style="--corta:130px">' + U.esc((D.centro(a.centro) || {}).curto || '—') + '</div></td>' +
+          '<td class="sub" title="' + U.esc(a.responsavel || '') + '"><div class="corta" style="--corta:120px">' + U.esc(a.responsavel || '—') + '</div></td>' +
           '<td class="num">' + pos.length + '</td>' +
           '<td class="num">' + U.brl(valor) + '</td>' +
           '<td>' + (a.ativo ? '<span class="badge b-aprovado">ativo</span>'
@@ -1869,17 +1869,17 @@ ERP.cadastros = (function () {
         const falta = pendenciaDe(c);
         return '<tr class="' + (sel.has(c.id) ? 'sel ' : '') + (c.ativo === false ? 'cancelada' : '') + '">' +
           '<td><input type="checkbox" style="width:auto" data-selc="' + c.id + '"' + (sel.has(c.id) ? ' checked' : '') + '></td>' +
-          '<td class="desc">' + U.esc(c.nome) +
-            (c.razao_social && c.razao_social !== c.nome ? '<div class="sub">' + U.esc(c.razao_social) + '</div>' : '') + '</td>' +
+          '<td class="desc" title="' + U.esc(c.nome + (c.razao_social && c.razao_social !== c.nome ? ' · ' + c.razao_social : '')) + '"><div class="corta">' + U.esc(c.nome) + '</div>' +
+            (c.razao_social && c.razao_social !== c.nome ? '<div class="sub corta">' + U.esc(c.razao_social) + '</div>' : '') + '</td>' +
           (ehMedico ? '<td class="mono">' + U.esc(c.crm || '—') + '</td>'
                     : '<td>' + U.esc(c.tipo || '—') + '</td>') +
           '<td class="mono">' + U.esc(c.documento || '—') + '</td>' +
           '<td>' + U.esc(f ? f.nome : '—') + '</td>' +
-          '<td class="desc">' + U.esc(c.pix || '—') +
+          '<td class="desc" title="' + U.esc(c.pix || '') + '"><div class="corta" style="--corta:150px">' + U.esc(c.pix || '—') + '</div>' +
             (c.tipo_chave ? '<div class="sub">' + U.esc(c.tipo_chave) + '</div>' : '') + '</td>' +
           '<td class="sub">' + U.esc(c.conta_padrao || '—') + '</td>' +
           '<td>' + (falta.length
-            ? '<span class="badge b-reprovado">' + U.esc(falta.join(' · ')) + '</span>'
+            ? '<span class="badge b-reprovado corta" style="--corta:150px;display:inline-block" title="' + U.esc(falta.join(' · ')) + '">' + U.esc(falta.join(' · ')) + '</span>'
             : '<span class="badge b-pago">pronto p/ remessa</span>') + '</td>' +
           '<td class="acoes"><button class="btn-sm" data-cred="' + c.id + '">Editar</button></td></tr>';
       }).join('') + '</tbody></table></div>' +

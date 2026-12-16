@@ -1406,3 +1406,37 @@ table.pr-lotes tr.pr-conf > td { background: var(--green-bg); }
 table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
 .btn-sm.btn-conf { background: var(--green-bg); border-color: #c3d5ca; color: var(--green); }
 .btn-sm.btn-naoconf { background: var(--amber-bg); border-color: #e3d7b8; color: var(--amber); }
+
+/* v320: CONCILIAÇÃO SEM ARRASTAR PARA O LADO. A célula padrão aqui é
+   `nowrap`; nos dois lados da comparação e no "Por quê" isso fazia
+   cada linha de texto empurrar a coluna — "No sistema" chegava a
+   ocupar meia tela e o botão de ação sumia à direita. Agora cada lado
+   tem largura fixa e cada linha de texto é cortada com reticências (o
+   texto inteiro fica no "title", ao passar o mouse); o "Por quê" quebra
+   em até três linhas; os botões de ação empilham em vez de enfileirar. */
+#cn-saida td.cn-lado{white-space:normal;min-width:0;width:220px;max-width:220px;}
+#cn-saida td.cn-lado > div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+#cn-saida td.cn-pq{white-space:normal;min-width:110px;max-width:190px;font-size:11.5px;line-height:1.3;
+  display:table-cell;overflow:hidden;}
+#cn-saida td.acoes{white-space:normal;width:1%;}
+#cn-saida td.acoes > button{display:block;width:100%;margin:2px 0;white-space:nowrap;}
+
+/* v320: TEXTO QUE NÃO EMPURRA A TABELA. A célula padrão é `nowrap`,
+   então um nome de fornecedor ou uma descrição longa fazia a coluna do
+   tamanho do texto, e a tabela passava da tela (era preciso arrastar
+   para o lado). `.corta` limita a largura e põe reticências; o texto
+   inteiro fica no title da célula, ao passar o mouse. A largura máxima
+   vai no PRÓPRIO bloco (e não no td): é ela que limita a largura mínima
+   que a coluna pede — max-width em célula de tabela o navegador ignora. */
+.corta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:var(--corta,200px);}
+.corta-forn{--corta:190px;}
+.corta-desc{--corta:200px;}
+/* Contas a pagar: os botões de ação quebram em duas linhas em vez de
+   formar uma fileira de 300px colada à direita. */
+#tbody-contas td.col-acoes .acoes{flex-wrap:wrap;max-width:190px;margin-left:auto;row-gap:3px;}
+#tbody-contas td.col-acoes{white-space:normal;}
+/* Conciliação: o limite também no bloco de cada linha de texto */
+#cn-saida td.cn-lado > div{max-width:214px;}
+/* v320: matriz de perfis cabendo em 1366px — as letras do nível quebram
+   em duas linhas quando o perfil tem muitas, em vez de alargar a coluna */
+.matriz-acesso td.mat-c{white-space:normal;line-height:1.1;}

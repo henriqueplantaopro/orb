@@ -493,15 +493,15 @@ ERP.conciliacao = (function () {
     const bate = Math.abs(valorExtrato - liquido) <= 0.05 ? 'líquido'
       : Math.abs(valorExtrato - bruto) <= 0.05 ? 'bruto' : null;
     return '<td class="cn-lado">' +
-      (alvo.competencia ? '<div class="cn-comp" title="competência do título">comp. <b>' + compTxt(alvo.competencia) + '</b>' +
+      (alvo.competencia ? '<div class="cn-comp" title="competência do título' + (alvo.gemeos && alvo.gemeos.length ? ' · mesmo valor também em ' + compTxt(alvo.gemeos.join(',')) : '') + '">comp. <b>' + compTxt(alvo.competencia) + '</b>' +
         (alvo.gemeos && alvo.gemeos.length ? ' <span class="erro">· mesmo valor também em ' + compTxt(alvo.gemeos.join(',')) + '</span>' : '') +
         '</div>' : '') +
       '<div class="num"><b>' + U.brl(liquido) + '</b>' +
         (temRetencao ? ' <span class="sub">líquido</span>' : '') + '</div>' +
       (temRetencao ? '<div class="num sub">' + U.brl(bruto) + ' bruto · ' +
         U.brl(Math.round((bruto - liquido) * 100) / 100) + ' retido</div>' : '') +
-      '<div class="desc">' + nomeCandidato(alvo) + '</div>' +
-      (alvo.detalhe ? '<div class="sub">' + U.esc(String(alvo.detalhe).slice(0, 48)) + '</div>' : '') +
+      '<div class="desc" title="' + U.esc((alvo.nome || '') + (alvo.codigo_hospital || alvo.projeto ? ' · ' + (alvo.codigo_hospital || alvo.projeto) : '')) + '">' + nomeCandidato(alvo) + '</div>' +
+      (alvo.detalhe ? '<div class="sub" title="' + U.esc(alvo.detalhe) + '">' + U.esc(String(alvo.detalhe).slice(0, 48)) + '</div>' : '') +
       (temRetencao && bate ? '<div class="sub">o extrato pagou o ' + bate + '</div>' : '') +
       '</td>';
   }
@@ -547,7 +547,7 @@ ERP.conciliacao = (function () {
           (i.regra.descricao ? '<div class="sub">' + U.esc(i.regra.descricao) + '</div>' : '') + '</div></td>' +
           '<td class="num sub">—</td>'
         : ladoSistema(i.alvo, vExtrato) + difCelula(vExtrato, i.alvo)) +
-      '<td class="sub">' + U.esc((i.porAplicacao ? 'histórico do banco' : i.porRegra ? 'regra: ' + i.regra.chave : i.alvo.motivo || '').slice(0, 50)) + '</td>' +
+      '<td class="sub cn-pq">' + U.esc((i.porAplicacao ? 'histórico do banco' : i.porRegra ? 'regra: ' + i.regra.chave : i.alvo.motivo || '').slice(0, 50)) + '</td>' +
       /* v291: o vínculo sugerido pode estar errado justamente por ser
          dinheiro entre empresas do grupo — mútuo tem de estar à mão
          aqui também, não só na linha sem vínculo. */
@@ -603,7 +603,7 @@ ERP.conciliacao = (function () {
           '<td class="num">' + U.brl(sistema) + '<div class="sub">no sistema</div></td>' +
           '<td class="num">' + (Math.abs(total - sistema) <= 0.005 ? '<span class="badge b-pago">bate</span>'
             : U.brl(Math.round((total - sistema) * 100) / 100)) + '</td>' +
-          '<td class="sub">valor exato, um a um</td>' +
+          '<td class="sub cn-pq">valor exato, um a um</td>' +
           '<td class="acoes"><button class="btn-sm" data-cn-abre-btn="' + U.esc(k) + '">' +
             (aberto ? 'Recolher' : 'Ver médicos') + '</button></td></tr>' +
         (aberto ? g.itens.map(function (i) { return linhaConcreto(i, true); }).join('') : '');
@@ -646,7 +646,7 @@ ERP.conciliacao = (function () {
       ladoSistema(c, vExtrato).replace('</td>', (i.cands.length > 1
         ? '<div class="sub">e mais ' + (i.cands.length - 1) + ' candidato(s)</div>' : '') + '</td>') +
       difCelula(vExtrato, c) +
-      '<td class="sub' + (c.parcial === 'acima' || i.foraPadrao ? ' erro' : '') + '">' + U.esc((c.motivo || '').slice(0, 90)) +
+      '<td class="sub cn-pq' + (c.parcial === 'acima' || i.foraPadrao ? ' erro' : '') + '" title="' + U.esc(c.motivo || '') + '">' + U.esc((c.motivo || '').slice(0, 90)) +
         (i.foraPadrao ? '<div><b>fora do padrão de ' + i.foraPadrao + ' deste fechamento</b></div>' : '') + '</td>' +
       '<td class="acoes"><button class="btn-sm btn-aprovar" data-cn-ver="' + i.linha.id + '">' +
         (abertaLinha === i.linha.id ? 'Fechar' : 'Escolher') + '</button>' + botaoLancarNovo(i.linha) + '</td></tr>' +
@@ -702,7 +702,7 @@ ERP.conciliacao = (function () {
               U.brl(total) + ' no extrato' + (nSel && nSel < ids.length ? ' · <b>' + nSel + ' marcado(s)</b>' : '') + '</div></td>' +
           '<td class="num">' + U.brl(saldo) + '<div class="sub">saldo antes</div></td>' +
           '<td class="num">' + U.brl(Math.round((saldo - total) * 100) / 100) + '<div class="sub">fica a pagar</div></td>' +
-          '<td class="sub">mesmo percentual em todos</td>' +
+          '<td class="sub cn-pq">mesmo percentual em todos</td>' +
           '<td class="acoes"><button class="btn-sm">' + (aberto ? 'Recolher' : 'Ver médicos') + '</button></td></tr>' +
         (aberto ? g.itens.map(function (i) { return linhaPossivel(i, true); }).join('') : '');
     }).join('');
@@ -1423,20 +1423,89 @@ ERP.conciliacao = (function () {
     });
   }
 
-  function perguntarResiduo(r, aoDecidir) {
+  /* v320: RECEBIMENTO DIFERENTE DO ESPERADO — o que houve?
+     Acima do líquido: o cliente reteve menos imposto (informe o que ele
+     reteve de cada um) ou pagou a nota cheia. Abaixo: reteve mais
+     (informe), teve glosa/multa (quita) ou fica resíduo a receber.
+     A retenção por tributo é o que a previsão de impostos usa — por
+     isso ela é pedida imposto a imposto, não só o total.
+     `aoDecidir` recebe { decisao, retencoes_reais }. Serve também à
+     baixa manual do contas a receber (ERP.conciliacao.perguntarRecebimento). */
+  const TRIB_REC = ['IRRF', 'ISS', 'INSS', 'PIS', 'COFINS', 'CSLL'];
+  function perguntarResiduo(r, aoDecidir) { return perguntarRecebimento(r, aoDecidir); }
+  function perguntarRecebimento(r, aoDecidir) {
+    const prev = {};
+    (r.retencoes_previstas || []).forEach(function (x) { prev[String(x.tributo).toUpperCase()] = (prev[String(x.tributo).toUpperCase()] || 0) + x.valor; });
+    const tribs = TRIB_REC.concat(Object.keys(prev).filter(function (t) { return TRIB_REC.indexOf(t) < 0; }));
+    const acima = r.decidir === 'retencao_acima';
+    const cheiaPossivel = Math.abs((r.valor || 0) - (r.restante_bruto || 0)) <= 0.05;
+    const btn = function (id, txt, cls) { return '<button type="button" class="' + cls + '" id="' + id + '" style="margin:3px 6px 0 0">' + txt + '</button>'; };
     ERP.app.modal({
-      titulo: 'Recebimento abaixo do esperado',
-      corpo: '<div class="ajuda">' + U.esc(r.mensagem) + '</div>' +
-        '<div class="ajuda">Feche esta janela (✕ ou "Fechar") se preferir não decidir agora — nada ' +
-        'é alterado, e dá pra corrigir o faturamento ou lançar uma glosa manual antes de voltar aqui.</div>',
-      acoes: [
-        { txt: 'Quitar (glosa de ' + U.brl(r.resta) + ')', cls: 'btn-pagar', fn: function () {
-            ERP.app.fecharModal(); aoDecidir('quitar');
-          } },
-        { txt: 'Manter resíduo em aberto', cls: 'btn-sm', fn: function () {
-            ERP.app.fecharModal(); aoDecidir('residual');
-          } }
-      ]
+      titulo: acima ? 'Recebimento acima do esperado' : 'Recebimento abaixo do esperado',
+      fecharTxt: 'Decidir depois',
+      corpo: '<div class="ajuda' + (acima ? ' erro' : '') + '">' + U.esc(r.mensagem) + '</div>' +
+        (r.numero ? '<div class="resumo-linha"><span>Nota</span><span class="v">' + U.esc(r.numero) +
+          (r.cliente ? ' <span class="sub">' + U.esc(String(r.cliente).slice(0, 50)) + '</span>' : '') + '</span></div>' : '') +
+        '<div class="resumo-linha"><span>Bruto da nota</span><span class="v">' + U.brl(r.bruto) + '</span></div>' +
+        (r.ja_recebido > 0.004 ? '<div class="resumo-linha"><span>Já recebido antes</span><span class="v">' + U.brl(r.ja_recebido) + '</span></div>' : '') +
+        '<div class="resumo-linha"><span>Entrou agora</span><span class="v"><b>' + U.brl(r.valor) + '</b></span></div>' +
+        '<h2 style="font-size:12px;margin:12px 0 4px">Retenção que o cliente fez</h2>' +
+        '<table class="parcelas" style="margin:0"><thead><tr><th>Tributo</th><th class="num">Previsto</th><th class="num">Retido de fato</th></tr></thead><tbody>' +
+          tribs.map(function (t) {
+            return '<tr><td>' + t + '</td><td class="num sub">' + (prev[t] ? U.brl(prev[t]) : '—') + '</td>' +
+              '<td><input class="num" data-rr="' + t + '" inputmode="decimal" style="width:120px" value="' + U.num(prev[t] || 0) + '"></td></tr>';
+          }).join('') +
+          '<tr><td><b>Total</b></td><td class="num">' + U.brl(r.retido_previsto || 0) + '</td><td class="num"><b id="rr-tot"></b></td></tr>' +
+        '</tbody></table>' +
+        '<div id="rr-res" class="resumo-linha" style="margin-top:8px"></div>' +
+        '<div id="rr-botoes" style="margin-top:6px">' +
+          btn('rr-registrar', 'Registrar com esta retenção', 'btn-aprovar') +
+          (cheiaPossivel ? btn('rr-cheia', 'Pagou a nota cheia, sem retenção', 'btn-pagar') : '') +
+          btn('rr-quitar', 'Quitar: o que falta é glosa/multa', 'btn-pagar') +
+          btn('rr-residual', 'Manter o que falta em aberto', 'btn-sm') +
+        '</div>' +
+        '<div class="ajuda" style="margin-top:8px">Ajuste o "Retido de fato" pelo comprovante do cliente. A retenção ' +
+          'informada vira a do título, imposto por imposto, e é ela que entra na previsão de impostos.</div>',
+      aoAbrir: function () {
+        const ler = function () {
+          return tribs.map(function (t) {
+            const v = U.parseValor(document.querySelector('[data-rr="' + t + '"]').value);
+            return { tributo: t, valor: isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0 };
+          });
+        };
+        const editou = function (ls) {
+          return ls.some(function (x) { return Math.abs(x.valor - (prev[x.tributo] || 0)) > 0.004; });
+        };
+        let estado = {};
+        const atualizar = function () {
+          const ls = ler();
+          const tot = Math.round(ls.reduce(function (a, x) { return a + x.valor; }, 0) * 100) / 100;
+          const liq = Math.round((r.bruto - tot - (r.glosa_prevista || 0) - (r.ja_recebido || 0)) * 100) / 100;
+          const falta = Math.round((liq - r.valor) * 100) / 100;
+          U.el('rr-tot').textContent = U.brl(tot);
+          const bate = Math.abs(falta) <= 0.05;
+          U.el('rr-res').innerHTML = '<span>Com esta retenção, o líquido a receber é ' + U.brl(liq) + '</span><span class="v' +
+            (bate ? '' : ' erro') + '">' + (bate ? 'bate com o que entrou' : falta > 0 ? 'falta ' + U.brl(falta) : 'entrou ' + U.brl(-falta) + ' a mais — confira') + '</span>';
+          /* só aparece o que serve para o que está na tela */
+          const mostra = function (id, sim) { const b = U.el(id); if (!b) return; b.disabled = !sim; b.style.display = sim ? '' : 'none'; };
+          mostra('rr-registrar', bate);
+          mostra('rr-quitar', falta > 0.05);
+          mostra('rr-residual', falta > 0.05);
+          U.el('rr-quitar').textContent = falta > 0.05 ? 'Quitar: ' + U.brl(falta) + ' de glosa/multa' : 'Quitar: o que falta é glosa/multa';
+          U.el('rr-residual').textContent = falta > 0.05 ? 'Manter ' + U.brl(falta) + ' em aberto' : 'Manter o que falta em aberto';
+          estado = { ls: ls, editou: editou(ls) };
+        };
+        document.querySelectorAll('[data-rr]').forEach(function (inp) { inp.addEventListener('input', atualizar); });
+        const enviar = function (decisao, comRet) {
+          ERP.app.fecharModal();
+          aoDecidir({ decisao: decisao, retencoes_reais: comRet ? estado.ls : undefined });
+        };
+        U.el('rr-registrar').addEventListener('click', function () { enviar('quitar', true); });
+        if (U.el('rr-cheia')) U.el('rr-cheia').addEventListener('click', function () { enviar('nota_cheia', false); });
+        U.el('rr-quitar').addEventListener('click', function () { enviar('quitar', estado.editou); });
+        U.el('rr-residual').addEventListener('click', function () { enviar('residual', estado.editou); });
+        atualizar();
+      }
     });
   }
 
@@ -1817,7 +1886,8 @@ ERP.conciliacao = (function () {
              (segue aberto). Quem concilia decide, e a chamada se repete
              já com a decisão. */
           const tentar = function (decisao, enc, pam) {
-            const r = S.conciliar(id, { tipo: tipo, id: alvo, decisao: decisao,
+            const r = S.conciliar(id, { tipo: tipo, id: alvo, decisao: decisao && decisao.decisao !== undefined ? decisao.decisao : decisao,
+              retencoes_reais: decisao && decisao.retencoes_reais,
               juros: enc ? enc.juros : undefined, multa: enc ? enc.multa : undefined, registrar_pago_a_mais: !!pam });
             if (r.pago_a_mais_produtividade && !pam) return perguntarPagoAMais(r, function () { tentar(decisao, enc, true); });
             if (r.pago_a_maior && !enc) return perguntarEncargos(r, function (e) { tentar(decisao, e); });
@@ -2162,6 +2232,17 @@ ERP.conciliacao = (function () {
         const p = c ? null : g.possiveis.find(function (i) { return i.linha.id === id; });
         if (!c && !p) return ERP.app.aviso('Esta linha mudou de situação — atualize a tela.', 'erro');
         const par = c ? { linha: id, alvo: c.alvo, aplicacao: !!c.porAplicacao } : { linha: id, alvo: p.cands[0] };
+        /* v320: recebimento que não bate pergunta o que houve (retenção, glosa, resíduo) */
+        if (par.alvo && par.alvo.tipo === 'receber' && !par.aplicacao) {
+          const tentarUm = function (dd) {
+            const r1 = S.conciliar(id, Object.assign({}, par.alvo, dd ? { decisao: dd.decisao, retencoes_reais: dd.retencoes_reais } : {}));
+            if (r1.decidir) return perguntarRecebimento(r1, tentarUm);
+            if (ERP.app.erroDoRetorno(r1)) return;
+            render(); ERP.app.atualizarContadores();
+            ERP.app.aviso('Lançamento conciliado.', 'ok');
+          };
+          return tentarUm();
+        }
         const r = S.conciliarLote([par]);
         render();
         ERP.app.atualizarContadores();
@@ -2375,7 +2456,8 @@ ERP.conciliacao = (function () {
       b.addEventListener('click', function () {
         const linha = this.dataset.cnOk, tipo = this.dataset.tipo, alvo = this.dataset.alvo;
         const tentar = function (decisao, enc, pam) {
-          const r = S.conciliar(linha, { tipo: tipo, id: alvo, decisao: decisao,
+          const r = S.conciliar(linha, { tipo: tipo, id: alvo, decisao: decisao && decisao.decisao !== undefined ? decisao.decisao : decisao,
+              retencoes_reais: decisao && decisao.retencoes_reais,
             juros: enc ? enc.juros : undefined, multa: enc ? enc.multa : undefined, registrar_pago_a_mais: !!pam });
           if (r.pago_a_mais_produtividade && !pam) return perguntarPagoAMais(r, function () { tentar(decisao, enc, true); });
           if (r.pago_a_maior && !enc) return perguntarEncargos(r, function (e) { tentar(decisao, e); });
@@ -2518,5 +2600,5 @@ ERP.conciliacao = (function () {
     });
   }
 
-  return { montar: montar, render: render, buscar: buscar };
+  return { montar: montar, render: render, buscar: buscar, perguntarRecebimento: perguntarRecebimento };
 })();

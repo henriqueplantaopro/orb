@@ -81,7 +81,7 @@ ERP.ofx = (function () {
        Bradesco usa REM:/DES:; Itaú escreve o nome logo após o meio;
        Santander usa ENVIADO/RECEBIDO seguido do nome. */
     const rem = memo.match(
-      /(?:REM:|REMET\.?|DES:|DEST\.?|BENEF\.?|PIX (?:ENVIADO|RECEBIDO|TRANSF)|SISPAG|TED[- ]?(?:OUTRA TIT|MESMA TIT)?)\s*(.+)$/i);
+      /(?:REM:|REMET\.?|DES:|DEST\.?|BENEF\.?|PIX (?:ENVIADO|RECEBIDO|TRANSF|DEVOLVIDO)|SISPAG|TED[- ]?(?:OUTRA TIT|MESMA TIT)?)\s*(.+)$/i);
     /* Dois marcadores na mesma linha ("PIX RECEBIDO REM: FULANO") faziam
        o primeiro capturar o segundo junto, e o nome saía com "REM:"
        grudado. */
@@ -103,7 +103,7 @@ ERP.ofx = (function () {
      "WALERIA EMMILLY PINHE 1". É o que a conciliação usa como
      descrição e como fornecedor quando lança em lote. */
   const RUIDO = new RegExp('^(?:' + [
-    'PIX\\s+(?:ENVIADO|RECEBIDO|QRS?|TRANSF\\w*)', 'PIX',
+    'PIX\\s+(?:ENVIADO|RECEBIDO|DEVOLVIDO|QRS?|TRANSF\\w*)', 'PIX',
     'TED\\s*[-–]?\\s*TRANSF\\s+ELET\\s+DISPON', 'TED', 'DOC',
     'TRANSFERENCIA\\s*(?:ENVIADA|RECEBIDA)?', 'TRANSF\\w*',
     'PAGTO\\s+ELETRON\\w*', 'PAGAMENTO\\s+ELETRONICO', 'PAGAMENTO', 'PAGTO',

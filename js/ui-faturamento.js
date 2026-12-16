@@ -5433,15 +5433,25 @@ ERP.faturamento = (function () {
         }).filter(function (p) { return p.valor !== null; });
         if (pagamentos.some(function (p) { return !p.banco; })) return ERP.app.aviso('Escolha a conta de crédito de cada pagamento.', 'erro');
         const dec = (document.querySelector('input[name="rb-dec"]:checked') || {}).value || 'residual';
-        const res = S.receberBaixas(id, { pagamentos: pagamentos, decisao: dec });
-        if (ERP.app.erroDoRetorno(res)) return;
-        ERP.app.fecharModal();
-        ERP.app.aviso(res.n + ' pagamento(s) registrado(s).' +
-          (res.resta > 0.004 ? ' Continua a receber ' + U.brl(res.resta) + ' desta nota.'
-            : res.glosa > 0.004 ? ' Nota quitada, com glosa de ' + U.brl(res.glosa) + '.' : ' Nota quitada.'), 'ok');
-        if (lote) render();
-        if (depois) depois();
-        ERP.app.atualizarContadores();
+        /* v320: acima do líquido (retenção menor / nota cheia) — ou
+           retenção maior — pergunta imposto a imposto, na mesma janela
+           da conciliação */
+        const gravar = function (dd) {
+          const res = S.receberBaixas(id, Object.assign({ pagamentos: pagamentos, decisao: dec },
+            dd ? { decisao: dd.decisao, retencoes_reais: dd.retencoes_reais } : {}));
+          if (res.decidir && ERP.conciliacao && ERP.conciliacao.perguntarRecebimento) {
+            return ERP.conciliacao.perguntarRecebimento(res, gravar);
+          }
+          if (ERP.app.erroDoRetorno(res)) return;
+          ERP.app.fecharModal();
+          ERP.app.aviso(res.n + ' pagamento(s) registrado(s).' +
+            (res.resta > 0.004 ? ' Continua a receber ' + U.brl(res.resta) + ' desta nota.'
+              : res.glosa > 0.004 ? ' Nota quitada, com glosa de ' + U.brl(res.glosa) + '.' : ' Nota quitada.'), 'ok');
+          if (lote) render();
+          if (depois) depois();
+          ERP.app.atualizarContadores();
+        };
+        gravar();
       } }]
     });
   }
