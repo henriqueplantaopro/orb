@@ -1451,3 +1451,10 @@ table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
 /* v324: botão escuro nunca com texto da mesma cor — btn-aprovar põe o
    texto na cor da marca, que é o fundo do btn-linha */
 .btn-linha.btn-aprovar,.btn-linha.btn-pagar,.btn-linha.btn-cancelar{color:#fff;}
+/* v325: lista de anexos (um documento por linha) */
+.anx-lista{display:flex;flex-direction:column;gap:4px;}
+.anx-linha{display:grid;grid-template-columns:minmax(0,1fr) 210px auto;gap:6px;align-items:center;padding:4px 6px;border:1px solid var(--borda,#ddd);border-radius:6px;}
+.anx-linha select{margin:0;}
+.anx-nome{font-size:12.5px;}
+.anx-escolher{border:1px dashed var(--borda,#bbb);padding:5px 12px !important;border-radius:6px;background:transparent;}
+.anx-escolher:hover{border-style:solid;}
