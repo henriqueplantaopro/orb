@@ -7671,10 +7671,96 @@ ERP.store = (function () {
       .sort(function (a, b) { return (b.ano + b.parcela).localeCompare(a.ano + a.parcela); });
   }
 
-  function fechar13(ano, parcela) {
+  /* v322: VALOR DA CONTABILIDADE NO LUGAR DO CALCULADO.
+     O 13º integra a média das horas extras do ano, e o histórico delas
+     não está todo no sistema: o calculado é só a base. Quem lança põe o
+     valor que a contabilidade mandou, funcionário a funcionário; o que
+     ficar em branco segue o calculado. O sugerido fica guardado junto,
+     para saber depois o quanto mudou. */
+  function aplicarManual13(calc, m, f) {
+    if (!m || calc.erro) return calc;
+    const num = function (v) { return v === '' || v === null || v === undefined || !isFinite(Number(v)) ? null : Math.round(Number(v) * 100) / 100; };
+    const r = Object.assign({}, calc);
+    r.sugerido = { valor_total_ano: calc.valor_total_ano, valor: calc.valor, valor_inss: calc.valor_inss,
+      valor_irrf: calc.valor_irrf, liquido: calc.liquido };
+    if (calc.parcela === 1) {
+      const v = num(m.valor);
+      const tot = num(m.valor_total_ano);
+      if (tot !== null) r.valor_total_ano = tot;
+      if (v !== null) { r.valor = v; r.liquido = v; }
+    } else {
+      const tot = num(m.valor_total_ano);
+      if (tot !== null) r.valor_total_ano = tot;
+      r.valor = Math.round((r.valor_total_ano - (calc.primeira_parcela || 0)) * 100) / 100;
+      const inss = num(m.valor_inss), irrf = num(m.valor_irrf);
+      r.valor_inss = inss !== null ? inss : (tot !== null ? calcularINSS(r.valor_total_ano) : calc.valor_inss);
+      r.valor_irrf = irrf !== null ? irrf : (tot !== null ? calcularIRRF(r.valor_total_ano, r.valor_inss, (f || {}).dependentes_irrf, calc.pensao_alimenticia || 0) : calc.valor_irrf);
+      const liq = num(m.liquido);
+      r.liquido = liq !== null ? liq : Math.round((r.valor - r.valor_inss - r.valor_irrf - (calc.pensao_alimenticia || 0)) * 100) / 100;
+    }
+    const mudou = ['valor_total_ano', 'valor', 'valor_inss', 'valor_irrf', 'liquido'].some(function (k) {
+      return Math.abs((r[k] || 0) - (r.sugerido[k] || 0)) > 0.004; });
+    if (!mudou) return calc;
+    r.manual = true;
+    r.fonte_manual = m.fonte || 'contabilidade';
+    return r;
+  }
+
+  /* v322: 13º FECHADO SEM O REGISTRO DO FECHAMENTO.
+     Até a v321 o registro do fechamento ia para o banco sem
+     funcionário, e o banco recusava (a coluna aponta para um
+     funcionário). Os títulos ficavam gravados; o fechamento, não — e o
+     cancelamento dizia "13º não encontrado". Aqui o fechamento é
+     remontado a partir dos títulos, para poder ser cancelado ou
+     conferido. */
+  function recuperar13Orfaos() {
+    const usados = new Set();
+    st.decimos.forEach(function (d) { (d.titulo_ids || []).forEach(function (id) { usados.add(id); }); });
+    const grupos = {};
+    st.titulos.forEach(function (t) {
+      if (t.origem !== 'decimo' || usados.has(t.id)) return;
+      const ref = String(t.origem_ref || '');
+      let m = /^decimo-([12])-(\d{4})-(.+)$/.exec(ref), ano, parcela, func = null;
+      if (m) { parcela = +m[1]; ano = m[2]; func = m[3]; }
+      else if ((m = /^decimo-(?:guia|fgts|inss-patronal|pensao)-(\d{4})/.exec(ref))) { parcela = 2; ano = m[1]; }
+      else return;
+      const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id; });
+      if (!ps.length || ps.every(function (p) { return p.status === 'cancelado'; })) return;
+      const k = ano + '|' + parcela;
+      const g = grupos[k] = grupos[k] || { ano: ano, parcela: parcela, ids: [], calculos: [], total: 0 };
+      g.ids.push(t.id);
+      if (func) {
+        const v = Math.round(ps.reduce(function (a, p) { return a + (p.status === 'cancelado' ? 0 : p.valor); }, 0) * 100) / 100;
+        g.calculos.push({ funcionario: func, ano: ano, parcela: parcela, liquido: v, valor: v, valor_inss: 0, valor_irrf: 0, recuperado: true });
+        g.total = Math.round((g.total + v) * 100) / 100;
+      }
+    });
+    let n = 0;
+    Object.keys(grupos).forEach(function (k) {
+      const g = grupos[k];
+      if (st.decimos.some(function (d) { return d.ano === g.ano && d.parcela === g.parcela && !d.cancelado; })) return;
+      const dec = { id: novoId('dec'), ano: g.ano, parcela: g.parcela, titulo_ids: g.ids,
+        funcionarios: g.calculos.length, total_liquido: g.total, total_inss: 0, total_irrf: 0,
+        total_fgts: 0, total_inss_patronal: 0, total_outros_encargos: 0, calculos: g.calculos, cancelado: false,
+        recuperado: true, funcionario: (g.calculos[0] || {}).funcionario || (D.funcionarios[0] || {}).id || null, valor: g.total,
+        criado_por: 'remontado dos títulos (v322)', criado_em: new Date() };
+      st.decimos.push(dec);
+      logar('decimo', dec.id, 'fechamento do 13º remontado dos títulos',
+        g.ano + ' · ' + g.parcela + 'ª parcela · ' + g.calculos.length + ' funcionário(s) · ' + U.brl(g.total) +
+        ' — o registro original não tinha sido gravado no banco');
+      n++;
+    });
+    return n;
+  }
+
+  function fechar13(ano, parcela, manuais) {
     if (!pode('dp')) return { erro: 'Seu perfil não fecha 13º salário.' };
     if (!ano) return { erro: 'Informe o ano.' };
     if (parcela !== 1 && parcela !== 2) return { erro: 'Parcela tem que ser 1 ou 2.' };
+    /* títulos de um fechamento que não ficou registrado contam como
+       fechado — refechar duplicaria o 13º de todo mundo */
+    recuperar13Orfaos();
+    manuais = manuais || {};
     if (st.decimos.some(function (d) { return d.ano === ano && d.parcela === parcela && !d.cancelado; })) {
       return { erro: 'Já existe a ' + parcela + 'ª parcela do 13º de ' + ano + ' fechada. Cancele antes de refazer.' };
     }
@@ -7696,7 +7782,7 @@ ERP.store = (function () {
     const porCentroRetido = {}, porCentroINSSPatronal = {}, porCentroFGTS = {}, porCentroOutrosEncargos = {};
 
     ativos.forEach(function (f) {
-      const calc = calcular13(f.id, ano, parcela);
+      const calc = aplicarManual13(calcular13(f.id, ano, parcela), manuais[f.id], f);
       calculos.push(calc);
       /* FGTS (8%), INSS patronal e RAT×FAP+terceiros incidem sobre o
          13º inteiro — encargo GENUÍNO da empresa, nunca tinham título
@@ -7732,7 +7818,8 @@ ERP.store = (function () {
         tipo_titulo: 'decimo', credor: f.credor_id, conta: '4.06',
         centro: (f.rateio || [])[0] ? f.rateio[0].centro : f.centro, rateio: f.rateio,
         emissao: dataDoc, origem: 'decimo', origem_ref: 'decimo-' + parcela + '-' + ano + '-' + f.id,
-        obs: 'Total do ano ' + U.brl(calc.valor_total_ano) + ' (' + calc.avos + '/12)' +
+        obs: (calc.manual ? 'Valor informado (' + calc.fonte_manual + ') · sugerido pelo sistema ' + U.brl(calc.sugerido.liquido) + ' · ' : '') +
+          'Total do ano ' + U.brl(calc.valor_total_ano) + ' (' + calc.avos + '/12)' +
           (parcela === 2 ? ' · INSS ' + U.brl(calc.valor_inss) + ' · IRRF ' + U.brl(calc.valor_irrf)
             : ' · sem desconto (1ª parcela é sempre isenta)')
       }, [{ num: 1, venc: dataDoc, comp: ano + '-12', valor: calc.liquido }]);
@@ -7838,6 +7925,12 @@ ERP.store = (function () {
       funcionarios: ativos.length, total_liquido: totalLiquido, total_inss: totalINSS, total_irrf: totalIRRF,
       total_fgts: totalFGTS, total_inss_patronal: totalINSSPatronal, total_outros_encargos: totalOutrosEncargos,
       calculos: calculos, cancelado: false,
+      manuais: calculos.filter(function (c) { return c.manual; }).length,
+      /* a tabela do banco tem uma coluna de funcionário obrigatória (e
+         que aponta para um funcionário que exista); o fechamento é de
+         todos — vai o primeiro da lista como referência, e o valor
+         total na coluna de valor */
+      funcionario: (calculos[0] || {}).funcionario || ativos[0].id, valor: totalLiquido,
       criado_por: usuario().nome, criado_por_id: (usuario() || {}).id || null, criado_em: new Date()
     };
     st.decimos.push(dec);
@@ -27534,7 +27627,7 @@ ERP.store = (function () {
     aprovarDadosPagamento, pagamentoLiberado,
     funcionariosForaDaFolha, calcularFerias, lancarFerias, cancelarFerias, situacaoFerias, calcularRescisao, lancarRescisao, cancelarRescisao, TIPOS_RESCISAO, alertasDP,
     funcionariosParaRescisao,
-    custoFuncionarios, provisaoMensalPessoal, calcular13, decimos, fechar13, cancelar13,
+    custoFuncionarios, provisaoMensalPessoal, calcular13, decimos, fechar13, cancelar13, recuperar13Orfaos, aplicarManual13,
     retencoesPendentes, resumoRetencoesPendentes, guiasRetencao, fecharGuiaRetencao, cancelarGuiaRetencao,
     listar, parcela, saldoDe, valorNoCentro, aguardandoDe,
     formaDoCredor, impedimentos, travaDaProdutividade, classificarProjeto, podeCorrigirProdutividade, editarParcela, CAMPOS_EDITAVEIS,

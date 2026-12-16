@@ -13014,4 +13014,37 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   S.setUsuario('u1');
 })();
 
+// ── v322: 13º — registro gravável, recuperação e valor da contabilidade ──
+(function () {
+  S.setUsuario('u8');
+  const ano = '2031';
+  const ativos = D.funcionarios.filter(function (f) { return f.ativo && f.admissao <= ano + "-12-31"; }).sort(sandbox.window.ERP.util.porNome);
+  const f0 = ativos[0], f1 = ativos[1];
+  const base0 = S.calcular13(f0.id, ano, 1);
+  const man = {}; man[f0.id] = { valor: 4321.09 };
+  const r1 = S.fechar13(ano, 1, man);
+  verificar('v322 — fechamento do 13º leva funcionário e valor (a tabela do banco exige)', r1.ok && !!r1.decimo.funcionario && D.funcionario(r1.decimo.funcionario) && r1.decimo.valor === r1.decimo.total_liquido, JSON.stringify(r1.decimo && [r1.decimo.funcionario, r1.decimo.valor]));
+  const c0 = r1.decimo.calculos.find(function (c) { return c.funcionario === f0.id; });
+  verificar('v322 — valor da contabilidade vale no lugar do sugerido e guarda o sugerido', c0.manual && c0.liquido === 4321.09 && c0.sugerido.liquido === base0.liquido && r1.decimo.manuais === 1, JSON.stringify(c0));
+  const t0 = S.st.titulos.find(function (t) { return t.origem_ref === 'decimo-1-' + ano + '-' + f0.id; });
+  const p0 = S.st.parcelas.find(function (p) { return p.titulo_id === t0.id; });
+  verificar('v322 — título do funcionário sai com o valor da contabilidade', Math.abs(p0.valor - 4321.09) < 0.01 && /contabilidade/.test(t0.obs || ''), p0.valor);
+  // simula o que aconteceu: o registro do fechamento não ficou gravado
+  S.st.decimos.splice(S.st.decimos.indexOf(r1.decimo), 1);
+  const dup = S.fechar13(ano, 1);
+  verificar('v322 — com títulos de um fechamento sem registro, não fecha de novo (não duplica)', !!dup.erro && /Já existe/.test(dup.erro), dup.erro);
+  const rec = S.decimos({ ano: ano }).find(function (d) { return d.parcela === 1 && !d.cancelado; });
+  verificar('v322 — o fechamento é remontado dos títulos, com os mesmos títulos', rec && rec.recuperado && rec.titulo_ids.length === r1.decimo.titulo_ids.length && Math.abs(rec.total_liquido - r1.decimo.total_liquido) < 0.01, JSON.stringify(rec && [rec.titulo_ids.length, rec.total_liquido]));
+  const can = S.cancelar13(rec.id, 'teste v322');
+  verificar('v322 — e o remontado pode ser cancelado', can.ok && rec.cancelado, JSON.stringify(can));
+  // 2ª parcela com total do ano informado: INSS/IRRF recalculados
+  const r1b = S.fechar13(ano, 1);
+  const man2 = {}; man2[f1.id] = { valor_total_ano: 6000 };
+  const c2 = S.aplicarManual13(S.calcular13(f1.id, ano, 2), man2[f1.id], f1);
+  verificar('v322 — 2ª parcela: total do ano da contabilidade recalcula INSS e o líquido', c2.manual && c2.valor_total_ano === 6000 &&
+    Math.abs(c2.liquido - (6000 - c2.primeira_parcela - c2.valor_inss - c2.valor_irrf - (c2.pensao_alimenticia || 0))) < 0.01, JSON.stringify(c2));
+  S.cancelar13(r1b.decimo.id, 'limpeza teste');
+  S.setUsuario('u1');
+})();
+
 concluir();
