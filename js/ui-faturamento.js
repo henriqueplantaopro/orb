@@ -668,7 +668,7 @@ ERP.faturamento = (function () {
           (escRps.length ? '' : ' disabled title="Nenhuma cobrança de RPS (Barueri) marcada"') +
           '>Gerar arquivo (' + escRps.length + ' RPS)</button>' +
         (pend.some(function (p) { return p.nacional; })
-          ? '<button class="btn-linha btn-aprovar" id="rps-nacional" style="align-self:flex-end"' +
+          ? '<button class="btn-linha" id="rps-nacional" style="align-self:flex-end"' +
             (escNac.length ? '' : ' disabled title="Nenhuma cobrança do Emissor Nacional marcada"') +
             '>Emitir no Emissor Nacional (' + escNac.length + ')</button>' : '') +
         (prontos.length > 1
@@ -1102,9 +1102,21 @@ ERP.faturamento = (function () {
       }
       const lida = ERP.nfse.ler(r.nfse_xml || '');
       const nota = (lida.notas || [])[0] || { chave: r.chave, numero: r.numero, emissao: U.hoje() };
+      /* v324: segunda trava (a primeira está no servidor). A nota que
+         voltou tem de ser DESTE tomador e DESTE valor — senão não entra
+         no contas a receber. Foi assim que a NF 93 (outro cliente,
+         R$ 900, de novembro) virou o faturamento do IPADE. */
+      const docItem = String(i.tomador_documento || '').replace(/\D/g, '');
+      if (nota.tomador_doc !== undefined && ((docItem && nota.tomador_doc && nota.tomador_doc !== docItem) ||
+          (nota.valor_servicos && Math.abs(nota.valor_servicos - i.valor) > 0.01))) {
+        res.push({ item: i, erro: 'A Sefin devolveu a NFS-e ' + (nota.numero || '') + ', que é de outro tomador/valor (' +
+          (nota.tomador_doc || '?') + ' · ' + U.brl(nota.valor_servicos || 0) + '). Nada foi lançado. Avise o suporte.' });
+        continue;
+      }
       const reg = S.registrarNfseNacional(i, nota, { ambiente: e.ambiente });
       if (reg.receber && r.nfse_xml) await ERP.espelhoNfse.guardarXml(reg.receber.id, r.nfse_xml);   // v278
-      res.push({ item: i, ok: true, nota: nota, ambiente: e.ambiente, xml: r.nfse_xml, aviso: reg.erro || null, alertas: r.alertas || [] });
+      res.push({ item: i, ok: true, nota: nota, ambiente: e.ambiente, xml: r.nfse_xml, aviso: reg.erro || null, alertas: r.alertas || [],
+        pulados: r.numeros_pulados || [] });
       /* v278: a API de PDF do portal nacional foi suspensa (NT 008/2026):
          o DANFSe é gerado pelo sistema a partir do XML guardado na nota. */
     }
@@ -1126,6 +1138,8 @@ ERP.faturamento = (function () {
               ? '<span class="badge b-pago">NFS-e ' + U.esc(x.nota.numero) + (x.ambiente === 'producao' ? '' : ' (teste)') + '</span>' +
                 '<div class="sub mono" style="word-break:break-all">' + U.esc(x.nota.chave) + '</div>' +
                 (x.aviso ? '<div class="sub erro">' + U.esc(x.aviso) + '</div>' : '') +
+                (x.pulados && x.pulados.length ? '<div class="sub">O número de DPS ' + U.esc(x.pulados.join(', ')) +
+                  ' já tinha sido usado no portal; o sistema pulou para o próximo livre.</div>' : '') +
                 (x.alertas.length ? '<div class="sub">' + U.esc(JSON.stringify(x.alertas).slice(0, 300)) + '</div>' : '')
               : '<span class="badge b-vencido">recusada</span><div class="sub erro">' + U.esc(x.erro) + '</div>') + '</td>' +
             '<td class="acoes">' + (x.ok && x.xml ? '<button class="btn-sm" data-nn-xml="' + k + '">XML</button>' : '') + '</td></tr>';

@@ -120,6 +120,44 @@ function supa(env) {
   };
 }
 
+/* v324: a nota achada pelo número da DPS é a que ESTE pedido mandou?
+   Confere data/hora de emissão da DPS, valor do serviço e documento do
+   tomador — os três juntos não se repetem entre duas notas diferentes. */
+function camposDps(xml) {
+  const i = String(xml || '').search(/<infDPS[\s>]/);
+  const d = i > -1 ? xml.slice(i) : String(xml || '');
+  const pega = (t) => (d.match(new RegExp('<' + t + '>([^<]*)</' + t + '>')) || [])[1] || '';
+  const toma = (d.match(/<toma>([\s\S]*?)<\/toma>/) || [])[1] || '';
+  const doc = (toma.match(/<(?:CNPJ|CPF|NIF)>([^<]*)</) || [])[1] || '';
+  return { dhEmi: pega('dhEmi'), vServ: Number(pega('vServ')) || 0, toma: doc };
+}
+function mesmaDps(enviada, nfseXml) {
+  const a = camposDps(enviada), b = camposDps(nfseXml);
+  return !!a.dhEmi && a.dhEmi === b.dhEmi && Math.abs(a.vServ - b.vServ) < 0.005 && a.toma === b.toma;
+}
+function trocarNumero(xml, conf, n) {
+  const novoId = conf.id.slice(0, -15) + String(n).padStart(15, '0');
+  return xml.replace('<infDPS Id="' + conf.id + '">', '<infDPS Id="' + novoId + '">')
+    .replace('<nDPS>' + conf.numero + '</nDPS>', '<nDPS>' + n + '</nDPS>');
+}
+/* Sonda números seguidos, 10 por vez, até achar um que a Sefin não
+   conhece (404). Até 200 adiante. */
+async function proximoLivre(de, conf, base, cert, sefin) {
+  const prefixo = conf.id.replace(/^DPS/, '').slice(0, -15);
+  for (let ini = de; ini < de + 200; ini += 10) {
+    const nums = []; for (let k = ini; k < ini + 10; k++) nums.push(k);
+    const st = await Promise.all(nums.map(function (k) {
+      return sefin(base + '/dps/' + prefixo + String(k).padStart(15, '0'), 'GET', undefined, cert)
+        .then(function (x) { return x.status; }, function () { return 0; });
+    }));
+    for (let k = 0; k < nums.length; k++) {
+      if (st[k] === 404) return nums[k];
+      if (st[k] !== 200) return null;   /* resposta estranha: não arrisca */
+    }
+  }
+  return null;
+}
+
 async function tratar(corpo, token, env, deps) {
   const S = (deps && deps.supa) || supa(env);
   const sefin = (deps && deps.chamarSefin) || chamarSefin;
@@ -206,26 +244,56 @@ async function tratar(corpo, token, env, deps) {
   }
 
   if (acao === 'emitir') {
-    const dps = String(corpo.dps_xml || '');
-    const conf = N.conferirDps(dps, { cnpjEmpresa: so(emp.cnpj), ambiente: ambiente, cnpjCert: cert.cnpj });
+    let dps = String(corpo.dps_xml || '');
+    let conf = N.conferirDps(dps, { cnpjEmpresa: so(emp.cnpj), ambiente: ambiente, cnpjCert: cert.cnpj });
     if (conf.erros.length) return [400, { erro: 'DPS recusada antes do envio: ' + conf.erros.join('; ') }];
-    const assinada = N.assinar(dps, 'infDPS', cert.chavePem, cert.certB64);
-    const r = await sefin(base + '/nfse', 'POST', { dpsXmlGZipB64: N.gzipB64(assinada) }, cert);
-    let json = null;
-    try { json = JSON.parse(r.texto); } catch (_e) { json = { bruto: String(r.texto || '').slice(0, 2000) }; }
-    /* Resposta perdida ou DPS já processada: pergunta à Sefin antes de
-       dar como erro, senão a nota existe lá e sairia de novo. */
-    if (!(r.status >= 200 && r.status < 300 && json && json.chaveAcesso)) {
+    let assinada, r, json = null;
+    const pulados = [];
+    /* v324: até 3 voltas. Uma volta a mais só acontece quando o NÚMERO
+       da DPS já foi usado por outra nota (emitida direto no portal, fora
+       do sistema): aí acha o próximo livre e manda de novo. */
+    for (let volta = 0; volta < 3; volta++) {
+      assinada = N.assinar(dps, 'infDPS', cert.chavePem, cert.certB64);
+      r = await sefin(base + '/nfse', 'POST', { dpsXmlGZipB64: N.gzipB64(assinada) }, cert);
+      json = null;
+      try { json = JSON.parse(r.texto); } catch (_e) { json = { bruto: String(r.texto || '').slice(0, 2000) }; }
+      if (r.status >= 200 && r.status < 300 && json && json.chaveAcesso) break;
+      /* Resposta perdida ou DPS já processada: pergunta à Sefin antes de
+         dar como erro, senão a nota existe lá e sairia de novo.
+         v324: MAS SÓ ACEITA SE A NOTA ACHADA FOR ESTA. Antes qualquer
+         nota com o mesmo número de DPS era tomada como "a nossa" — e uma
+         nota de outro cliente, emitida no portal em novembro, entrou
+         como faturamento de outro projeto (NF 92 e 93 da HJM CE). */
+      let colisao = false;
       try {
         const q = await sefin(base + '/dps/' + conf.id.replace(/^DPS/, ''), 'GET', undefined, cert);
         const qj = JSON.parse(q.texto || '{}');
         if (q.status === 200 && qj && qj.chaveAcesso) {
           const c2 = await sefin(base + '/nfse/' + qj.chaveAcesso, 'GET', undefined, cert);
           const cj = JSON.parse(c2.texto || '{}');
-          json = { chaveAcesso: qj.chaveAcesso, idDps: conf.id, nfseXmlGZipB64: cj.nfseXmlGZipB64, recuperada: true, resposta_original: json };
-          r.status = 200;
+          const xmlAchado = cj.nfseXmlGZipB64 ? N.deGzipB64(cj.nfseXmlGZipB64) : '';
+          if (xmlAchado && mesmaDps(dps, xmlAchado)) {
+            json = { chaveAcesso: qj.chaveAcesso, idDps: conf.id, nfseXmlGZipB64: cj.nfseXmlGZipB64, recuperada: true, resposta_original: json };
+            r.status = 200;
+            break;
+          }
+          colisao = true;
         }
       } catch (_e) { /* fica com a resposta original */ }
+      if (!colisao) break;
+      /* Número ocupado por outra nota: procura o próximo livre. */
+      pulados.push(conf.numero);
+      const livre = await proximoLivre(Number(conf.numero) + 1, conf, base, cert, sefin);
+      if (!livre) {
+        json = { erros: [{ Codigo: 'ORB-NUM', Descricao: 'O número de DPS ' + conf.numero + ' (e os seguintes) já foi usado por notas emitidas fora do sistema. ' +
+          'Ajuste o "próximo número da DPS" em Cadastros › Empresas para o número seguinte ao da última nota emitida no portal.' }] };
+        r.status = 409;
+        break;
+      }
+      const n = await S.rpc('proximo_dps', { p_empresa: emp.id, p_serie: conf.serie + ':' + ambiente, p_minimo: livre });
+      dps = trocarNumero(dps, conf, Number(n));
+      conf = N.conferirDps(dps, { cnpjEmpresa: so(emp.cnpj), ambiente: ambiente, cnpjCert: cert.cnpj });
+      if (conf.erros.length) return [400, { erro: 'DPS recusada antes do envio: ' + conf.erros.join('; ') }];
     }
     const nfseXml = json && json.nfseXmlGZipB64 ? N.deGzipB64(json.nfseXmlGZipB64) : '';
     const numero = (nfseXml.match(/<nNFSe>(\d+)<\/nNFSe>/) || [])[1] || '';
@@ -245,7 +313,7 @@ async function tratar(corpo, token, env, deps) {
         erros: Array.isArray(erros) ? erros.map(function (x) { return { codigo: x.Codigo || x.codigo, descricao: x.Descricao || x.descricao, complemento: x.Complemento || x.complemento }; }) : [],
         resposta: semXml }];
     }
-    return [200, { ok: true, chave: json.chaveAcesso, numero: numero, id_dps: json.idDps || conf.id,
+    return [200, { ok: true, chave: json.chaveAcesso, numero: numero, id_dps: json.idDps || conf.id, numeros_pulados: pulados,
       nfse_xml: nfseXml, alertas: json.alertas || [], via: r.via, ambiente: ambiente }];
   }
 
