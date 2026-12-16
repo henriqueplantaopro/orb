@@ -1018,9 +1018,18 @@ ERP.dp = (function () {
   }
 
   /* ══════════════════ 13º SALÁRIO ══════════════════ */
+  /* valores que a contabilidade mandou, por ano|parcela → funcionário */
+  const man13 = {};
   function renderDecimo() {
     const box = U.el('dp-aba-decimo');
     const ano = U.el('dp-13-ano') ? U.val('dp-13-ano') : String(new Date().getUTCFullYear());
+    /* v322: fechamento cujo registro não foi gravado (até a v321) é
+       remontado dos títulos — senão não dava para cancelar */
+    if (podeDP()) {
+      const rec = S.recuperar13Orfaos();
+      if (rec) ERP.app.aviso('O fechamento do 13º que não tinha ficado registrado foi remontado a partir dos títulos — ' +
+        'agora dá para conferir e cancelar.', 'ok');
+    }
     const fechada1 = S.decimos({ ano: ano }).find(function (d) { return d.parcela === 1 && !d.cancelado; });
     const fechada2 = S.decimos({ ano: ano }).find(function (d) { return d.parcela === 2 && !d.cancelado; });
 
@@ -1028,7 +1037,9 @@ ERP.dp = (function () {
       '<h2>13º salário<span class="sub">1ª parcela até 30/11, sem desconto — 2ª até 20/12, com INSS e IRRF sobre o total</span></h2>' +
       '<div class="filtros"><div class="f"><label for="dp-13-ano">Ano</label>' +
         '<input class="num" id="dp-13-ano" inputmode="numeric" value="' + ano + '"></div></div>' +
-      '<div class="row2" style="margin-top:8px">' +
+      /* v322: uma parcela embaixo da outra — a tabela da 2ª, com os
+         campos da contabilidade, não cabe em meia tela */
+      '<div style="margin-top:8px;display:flex;flex-direction:column;gap:14px">' +
         '<div>' + (fechada1
           ? '<div class="ajuda">1ª parcela de ' + ano + ' já fechada — vencimento ' + U.fData(ano + '-11-30') + ', ' +
             fechada1.funcionarios + ' funcionário(s), ' + U.brl(fechada1.total_liquido) +
@@ -1059,33 +1070,77 @@ ERP.dp = (function () {
     const ativos = D.funcionarios.filter(function (f) { return f.ativo && f.admissao <= (ano + '-12-31'); })
       .sort(U.porNome);
     if (!ativos.length) { box.innerHTML = '<div class="ajuda">Nenhum funcionário ativo neste ano.</div>'; return; }
-    let totalLiquido = 0;
+    const chave = ano + '|' + parcela;
+    const man = man13[chave] = man13[chave] || {};
+    /* v322: o calculado é a SUGESTÃO; o que a contabilidade mandou,
+       digitado na linha, vale no lugar */
     const linhas = ativos.map(function (f) {
-      const calc = S.calcular13(f.id, ano, parcela);
-      totalLiquido += calc.liquido;
-      return { f: f, calc: calc };
+      const base = S.calcular13(f.id, ano, parcela);
+      return { f: f, base: base, calc: S.aplicarManual13(base, man[f.id], f) };
     });
+    const total = Math.round(linhas.reduce(function (a, x) { return a + (x.calc.liquido || 0); }, 0) * 100) / 100;
+    const nMan = linhas.filter(function (x) { return x.calc.manual; }).length;
+    const campo = function (f, k, sug) {
+      const v = (man[f.id] || {})[k];
+      return '<input class="num" data-m13="' + f.id + '|' + k + '" inputmode="decimal" style="width:84px" placeholder="' +
+        U.num(sug || 0) + '" value="' + (v === undefined || v === null || v === '' ? '' : U.num(v)) + '">';
+    };
     box.innerHTML =
       '<h3 style="font-size:12px;margin:0 0 6px">' + (parcela === 1 ? '1ª parcela' : '2ª parcela') + '</h3>' +
-      '<table class="parcelas"><thead><tr><th>Funcionário</th><th class="num">Avos</th>' +
-        (parcela === 2 ? '<th class="num">INSS</th><th class="num">IRRF</th><th class="num">Pensão</th>' : '') +
-        '<th class="num">Líquido</th></tr></thead><tbody>' +
+      '<div class="ajuda">O valor em cinza é a <b>sugestão</b> do sistema (salário e adicionais do cadastro' +
+        ' — sem a média das horas extras do ano, que não está toda aqui). Digite o valor que a contabilidade' +
+        ' enviou onde for diferente; o que ficar em branco segue a sugestão.' +
+        (parcela === 2 ? ' Informando o total do ano, INSS e IRRF são recalculados — ou digite os da contabilidade também.' : '') + '</div>' +
+      '<div class="tabela-rolagem"><table class="parcelas"><thead><tr><th>Funcionário</th><th class="num">Avos</th>' +
+        (parcela === 1
+          ? '<th class="num">Valor da 1ª parcela</th>'
+          : '<th class="num">Total do 13º no ano</th><th class="num">1ª paga</th><th class="num">INSS</th><th class="num">IRRF</th><th class="num">Pensão</th><th class="num">Líquido</th>') +
+        '<th class="num">A pagar</th></tr></thead><tbody>' +
         linhas.map(function (x) {
-          return '<tr><td>' + U.esc(x.f.nome) + '</td><td class="num">' + x.calc.avos + '/12</td>' +
-            (parcela === 2 ? '<td class="num">−' + U.brl(x.calc.valor_inss) + '</td><td class="num">−' + U.brl(x.calc.valor_irrf) +
-              '</td><td class="num">' + U.brl(x.calc.pensao_alimenticia || 0) + '</td>' : '') +
-            '<td class="num">' + U.brl(x.calc.liquido) + '</td></tr>';
+          const c = x.calc, b = x.base;
+          return '<tr' + (c.manual ? ' style="background:var(--realce)"' : '') + '><td title="' + U.esc(x.f.nome) + '"><div class="corta" style="--corta:220px">' + U.esc(x.f.nome) + '</div>' +
+              (c.manual ? '<div class="sub">valor da contabilidade · sugerido ' + U.brl(b.liquido) + '</div>' : '') + '</td>' +
+            '<td class="num">' + b.avos + '/12</td>' +
+            (parcela === 1
+              ? '<td class="num">' + campo(x.f, 'valor', b.valor) + '</td>'
+              : '<td class="num">' + campo(x.f, 'valor_total_ano', b.valor_total_ano) + '</td>' +
+                '<td class="num sub">' + U.brl(b.primeira_parcela || 0) + '</td>' +
+                '<td class="num">' + campo(x.f, 'valor_inss', c.valor_inss) + '</td>' +
+                '<td class="num">' + campo(x.f, 'valor_irrf', c.valor_irrf) + '</td>' +
+                '<td class="num sub">' + U.brl(b.pensao_alimenticia || 0) + '</td>' +
+                '<td class="num">' + campo(x.f, 'liquido', Math.round((c.valor - c.valor_inss - c.valor_irrf - (b.pensao_alimenticia || 0)) * 100) / 100) + '</td>') +
+            '<td class="num"><b>' + U.brl(c.liquido) + '</b></td></tr>';
         }).join('') +
-      '</tbody></table>' +
-      '<div class="dif ok" style="margin-top:8px">Total: ' + U.brl(Math.round(totalLiquido * 100) / 100) + '</div>' +
+      '</tbody></table></div>' +
+      '<div class="dif ok" style="margin-top:8px">Total a pagar: ' + U.brl(total) +
+        (nMan ? ' · ' + nMan + ' com valor da contabilidade' : ' · todos pela sugestão') + '</div>' +
+      (nMan ? '<button class="btn-sm" id="dp-13-limpar-' + parcela + '" style="margin-top:6px">Voltar tudo à sugestão</button> ' : '') +
       (podeDP() ? '<button class="btn-linha" id="dp-13-fechar-' + parcela + '" style="margin-top:10px">Fechar ' +
         (parcela === 1 ? '1ª' : '2ª') + ' parcela</button>' : '');
+    box.querySelectorAll('[data-m13]').forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        const par = this.dataset.m13.split('|');
+        const txt = this.value.trim();
+        man[par[0]] = man[par[0]] || {};
+        if (!txt) delete man[par[0]][par[1]];
+        else {
+          const v = U.parseValor(txt);
+          if (!isFinite(v) || v < 0) { ERP.app.aviso('Valor inválido.', 'erro'); this.value = ''; return; }
+          man[par[0]][par[1]] = v;
+        }
+        renderPrevia13(ano, parcela, idBox);
+      });
+    });
+    if (U.el('dp-13-limpar-' + parcela)) U.el('dp-13-limpar-' + parcela).addEventListener('click', function () {
+      man13[chave] = {}; renderPrevia13(ano, parcela, idBox);
+    });
     if (U.el('dp-13-fechar-' + parcela)) {
       U.el('dp-13-fechar-' + parcela).addEventListener('click', function () {
-        if (!confirm('Fechar a ' + (parcela === 1 ? '1ª' : '2ª') + ' parcela do 13º de ' + ano + '? Total: ' +
-            U.brl(Math.round(totalLiquido * 100) / 100))) return;
-        const r = S.fechar13(ano, parcela);
+        if (!confirm('Fechar a ' + (parcela === 1 ? '1ª' : '2ª') + ' parcela do 13º de ' + ano + '? Total: ' + U.brl(total) +
+            (nMan ? ' (' + nMan + ' com valor da contabilidade)' : ''))) return;
+        const r = S.fechar13(ano, parcela, man);
         if (ERP.app.erroDoRetorno(r)) return;
+        man13[chave] = {};
         ERP.app.aviso((parcela === 1 ? '1ª' : '2ª') + ' parcela do 13º fechada' +
           (r.erros && r.erros.length ? ' — ' + r.erros.length + ' pendência(s): ' + r.erros.join('; ') : '') + '.',
           r.erros && r.erros.length ? 'erro' : 'ok');
@@ -1138,7 +1193,10 @@ ERP.dp = (function () {
           (d.parcela === 2 ? '<th class="num">INSS</th><th class="num">IRRF</th>' : '') +
           '<th class="num">Líquido</th></tr></thead><tbody>' +
           linhas.map(function (x) {
-            return '<tr><td>' + U.esc(x.f.nome) + '</td><td class="num">' + x.c.avos + '/12</td>' +
+            return '<tr><td>' + U.esc(x.f.nome) +
+                (x.c.manual ? '<div class="sub">valor da contabilidade · sugerido ' + U.brl((x.c.sugerido || {}).liquido || 0) + '</div>' : '') +
+                (x.c.recuperado ? '<div class="sub">remontado do título</div>' : '') +
+                '</td><td class="num">' + (x.c.avos ? x.c.avos + '/12' : '—') + '</td>' +
               (d.parcela === 2 ? '<td class="num">−' + U.brl(x.c.valor_inss) + '</td><td class="num">−' + U.brl(x.c.valor_irrf) + '</td>' : '') +
               '<td class="num">' + U.brl(x.c.liquido) + '</td></tr>';
           }).join('') +
