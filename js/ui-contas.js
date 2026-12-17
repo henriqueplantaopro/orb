@@ -526,7 +526,7 @@ ERP.contas = (function () {
             (g.aguardando_confirmacao ? ' · <b>fechamento ainda não confirmado pela produtividade</b>' : '') +
             (g.sem_fechamento ? ' · <span class="erro">fechamento de produtividade não encontrado</span>' : '') +
             (g.pagas ? ' · ' + g.pagas + ' pago(s)' : '') + '</div></td>' +
-        '<td class="sub">' + U.esc((g.projeto || {}).curto || '') + '</td>' +
+        '<td class="sub" title="' + U.esc((g.projeto || {}).curto || '') + '"><div class="corta" style="max-width:104px">' + U.esc((g.projeto || {}).curto || '') + '</div></td>' +
         '<td class="num">' + U.brl(g.valor) + '</td>' +
         '<td class="num">' + U.brl(g.saldo) + '</td>' +
         '<td class="mono">' + U.fData(g.venc) + '</td>' +
@@ -610,8 +610,7 @@ ERP.contas = (function () {
           const nome = S.nomeCredorVisivel(p, ERP.lancamento.nomeCredor(p.credor) || '—');
           return '<td class="desc" title="' + U.esc(nome) + '"><div class="corta corta-forn">' + U.esc(nome) + '</div></td>';
         })() +
-        '<td class="sub" title="' + U.esc(centros || '') + '">' + U.esc((centros || '—').slice(0, 14)) +
-          (centros && centros.length > 14 ? '…' : '') + '</td>' +
+        '<td class="sub" title="' + U.esc(centros || '') + '"><div class="corta" style="max-width:104px">' + U.esc(centros || '—') + '</div></td>' +
         '<td class="num">' + U.brl(p.valor) + '</td>' +
         '<td class="num">' + (p.status === 'cancelado' ? '—' : U.brl(saldo)) + '</td>' +
         '<td class="mono">' + U.fData(p.venc) + (atraso ? ' <span class="atraso">' + atraso + 'd</span>' : '') +
@@ -629,11 +628,11 @@ ERP.contas = (function () {
             const c = b ? (D.banco(b) || {}) : null;
             if (!c) return '—';
             const e = D.empresaPor(c.empresa);
-            return '<div class="corta" style="max-width:110px" title="' + U.esc(c.apelido + (e ? ' · ' + e.apelido : '')) + '">' +
+            return '<div class="corta" style="max-width:76px" title="' + U.esc(c.apelido + (e ? ' · ' + e.apelido : '')) + '">' +
               U.esc(c.apelido) + '</div>';
           })() + '</td>' +
-        '<td class="mono" title="' + U.esc(p.doc || '') + '">' + U.esc(refCurta(p.doc)) +
-          (p.total > 1 ? ' <span class="sub">' + p.num + '/' + p.total + '</span>' : '') + '</td>' +
+        '<td class="mono" title="' + U.esc(p.doc || '') + '"><div class="corta" style="max-width:72px">' + U.esc(refCurta(p.doc)) +
+          (p.total > 1 ? ' <span class="sub">' + p.num + '/' + p.total + '</span>' : '') + '</div></td>' +
         '<td class="desc" title="' + U.esc(titulo) + '"><div class="corta corta-desc">' + U.esc(S.descricaoVisivel(p)) + '</div>' +
           (function () {
             /* v306: de onde veio e quem lançou */

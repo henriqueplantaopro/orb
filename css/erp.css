@@ -1441,8 +1441,19 @@ table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
 .corta-desc{--corta:200px;}
 /* Contas a pagar: os botões de ação quebram em duas linhas em vez de
    formar uma fileira de 300px colada à direita. */
-#tbody-contas td.col-acoes .acoes{flex-wrap:wrap;max-width:190px;margin-left:auto;row-gap:3px;}
-#tbody-contas td.col-acoes{white-space:normal;}
+/* v333: GRADE DE 3 COLUNAS. Com o bloco limitado a 190px e a coluna
+   espremida pela tabela, cada botão caía numa linha própria — cinco
+   botões, cinco linhas, e o lançamento ficava com 190px de altura.
+   Agora a coluna tem largura própria e os botões fecham em, no máximo,
+   duas linhas (a pagar) e uma (paga). */
+#tbody-contas td.col-acoes{white-space:normal;width:188px;min-width:188px;max-width:188px;padding-top:4px;padding-bottom:4px;}
+#tbody-contas td.col-acoes .acoes{display:flex;flex-wrap:wrap;justify-content:flex-end;
+  gap:3px;max-width:none;margin-left:auto;}
+#tbody-contas td.col-acoes .acoes > button{margin:0;padding:3px 5px;font-size:11.5px;line-height:1.25;white-space:nowrap;}
+#tbody-contas td.col-acoes .acoes > span{flex-basis:100%;text-align:right;}
+#tbody-contas .corta-forn{--corta:150px;}
+#tbody-contas td.col-situacao .badge{display:inline-block;max-width:116px;white-space:normal;line-height:1.2;}
+#tbody-contas .corta-desc{--corta:176px;}
 /* Conciliação: o limite também no bloco de cada linha de texto */
 #cn-saida td.cn-lado > div{max-width:214px;}
 /* v320: matriz de perfis cabendo em 1366px — as letras do nível quebram

@@ -13196,4 +13196,10 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v332 — importação: cancelada pelo nome do arquivo e recebidas fora do contas a receber', /CANCELADA\|SUBSTITU/.test(f) && /ficaram de fora — são despesa/.test(f));
 })();
 
+// ── v333: botões do contas a pagar em no máximo duas linhas ──
+(function () {
+  const css = require('fs').readFileSync(__dirname + '/css/erp.css', 'utf8');
+  verificar('v333 — coluna de ações com largura própria e botões lado a lado', /#tbody-contas td\.col-acoes\{white-space:normal;width:188px/.test(css) && /#tbody-contas td\.col-acoes \.acoes\{display:flex;flex-wrap:wrap/.test(css));
+})();
+
 concluir();
