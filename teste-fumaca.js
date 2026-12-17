@@ -13190,4 +13190,10 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v331 — lote: escolhe o município emissor (xLocEmi) antes de montar o arquivo', /xLocEmi/.test(ln) && /data-ln-mun/.test(ln) && /'Município emissor'/.test(ln));
 })();
 
+// ── v332: importar o .zip do download em lote ──
+(function () {
+  const f = require('fs').readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
+  verificar('v332 — importação: cancelada pelo nome do arquivo e recebidas fora do contas a receber', /CANCELADA\|SUBSTITU/.test(f) && /ficaram de fora — são despesa/.test(f));
+})();
+
 concluir();

@@ -4794,6 +4794,27 @@ ERP.faturamento = (function () {
           return r.erro ? { erro: x.nome + ': ' + r.erro, notas: [] } : r;
         });
         const falhas = lidos.filter(function (x) { return x.erro; }).map(function (x) { return x.erro; });
+        /* v332: o .zip do download em lote (Faturamento › Notas do portal)
+           entra direto aqui. Dois cuidados:
+           1. a nota cancelada/substituída vem marcada no NOME do arquivo
+              ("(CANCELADA)") — o XML da nota não diz isso, quem diz é o
+              evento, que já foi lido na hora de baixar;
+           2. as notas RECEBIDAS (prestador de fora do grupo) são despesa,
+              não faturamento: ficam fora do contas a receber. */
+        lidos.forEach(function (r, i) {
+          if (/\((CANCELADA|SUBSTITU[ÍI]DA)\)/i.test(xmls[i].nome)) {
+            (r.notas || []).forEach(function (n) { n.cancelada = true; });
+          }
+        });
+        const doGrupo = (D.empresas || []).map(function (e) { return String(e.cnpj || '').replace(/\D/g, ''); }).filter(Boolean);
+        let recebidas = 0;
+        lidos.forEach(function (r) {
+          if (!r.notas || r.padrao !== 'nacional') return;
+          const antes = r.notas.length;
+          r.notas = r.notas.filter(function (n) { return !n.prestador_doc || doGrupo.indexOf(n.prestador_doc) >= 0; });
+          recebidas += antes - r.notas.length;
+        });
+        if (recebidas) falhas.push(recebidas + ' nota(s) recebida(s) de fornecedores ficaram de fora — são despesa, não faturamento.');
         const todas = [].concat.apply([], lidos.map(function (x) { return x.notas || []; }));
         if (!todas.length) {
           U.el('fa-saida').innerHTML = '<div class="vazio"><strong>Nenhuma NFS-e no arquivo.</strong>' +
