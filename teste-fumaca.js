@@ -13237,4 +13237,12 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('gravar no projeto só com a caixa marcada e acesso a cadastros', /function gravarTarifasNoProjeto[\s\S]{0,300}gravar_tarifas[\s\S]{0,300}acesso\('cadastros'\)\.mover/.test(pr), '');
   verificar('gerar grava o valor antes de lançar', /function gerar\(\) \{\s*if \(lote && lote\.tarifa_do_projeto\) gravarTarifasNoProjeto/.test(pr), '');
 }
+
+/* v337: EPACS — campos de valor sempre visíveis e projeto pela palavra da unidade */
+{
+  const pr = require('fs').readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  verificar('valor por laudo aparece mesmo sem projeto escolhido', pr.indexOf("Escolha também o centro de custo abaixo") > -1 && pr.indexOf("'Relatório do EPACS: escolha o projeto abaixo") < 0, '');
+  verificar('trocar o projeto não apaga o valor digitado', pr.indexOf('delete lote.tarifas_lote') < 0, '');
+  verificar('projeto achado pela palavra só no EPACS e só com um candidato', /cand\.length === 1 \? cand\[0\]\.id : ''/.test(pr) && /lerEpacsPdf\(lido, arq\.name\);[\s\S]{0,200}centroPorPalavra/.test(pr), '');
+}
 concluir();
