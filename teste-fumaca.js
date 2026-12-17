@@ -13184,4 +13184,10 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v330 — lote lista as empresas com certificado guardado', /comCertificado\.indexOf\(e\.id\)/.test(ln));
 })();
 
+// ── v331: filtro por município emissor no download em lote ──
+(function () {
+  const ln = require('fs').readFileSync(__dirname + '/js/lote-nacional.js', 'utf8');
+  verificar('v331 — lote: escolhe o município emissor (xLocEmi) antes de montar o arquivo', /xLocEmi/.test(ln) && /data-ln-mun/.test(ln) && /'Município emissor'/.test(ln));
+})();
+
 concluir();

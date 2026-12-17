@@ -57,6 +57,7 @@ ERP.loteNacional = (function () {
   }
 
   function abrir() {
+    pendente = null;
     const emps = empresasNacionais();
     const hoje = U.hoje();
     const ini = hoje.slice(0, 8) + '01';
@@ -76,12 +77,14 @@ ERP.loteNacional = (function () {
           '<input type="checkbox" id="ln-pdf" checked style="width:auto"> Incluir o DANFSe em PDF de cada nota</label>' +
         '<div class="ajuda" style="margin-top:6px">A Receita entrega os documentos em ordem de chegada, 50 por vez: ' +
           'a primeira baixada de uma empresa pode levar alguns minutos. Nada é lançado no sistema.</div>' +
+        '<div id="ln-mun" style="margin-top:8px"></div>' +
         '<div id="ln-prog" class="sub" style="margin-top:8px"></div>',
       acoes: [{ txt: 'Baixar', cls: 'btn-aprovar', fn: function () { executar(); } }]
     });
   }
 
   let rodando = false;
+  let pendente = null;   // fila já lida, esperando a escolha dos municípios
   async function executar() {
     if (rodando) return;
     const empId = U.val('ln-emp'), de = U.val('ln-de'), ate = U.val('ln-ate');
@@ -97,9 +100,37 @@ ERP.loteNacional = (function () {
     const btn = document.querySelector('.modal .btn-aprovar');
     rodando = true; if (btn) btn.disabled = true;
     try {
-      const r = await baixarFila(emp, ambiente, de, prog);
-      if (r.erro) { prog(''); return ERP.app.aviso(r.erro, 'erro'); }
-      const sel = separar(r.docs, emp, de, ate, querEmit, querReceb);
+      const chave = [empId, de, ate, querEmit, querReceb].join('|');
+      let sel;
+      if (pendente && pendente.chave === chave) {
+        /* segunda volta: a pessoa já escolheu os municípios */
+        const marcados = Array.from(document.querySelectorAll('[data-ln-mun]')).filter(function (c) { return c.checked; })
+          .map(function (c) { return c.getAttribute('data-ln-mun'); });
+        if (!marcados.length) { rodando = false; if (btn) btn.disabled = false; return ERP.app.aviso('Marque ao menos um município.', 'erro'); }
+        const ns = pendente.sel.notas.filter(function (x) { return marcados.indexOf(x.mun) >= 0; });
+        sel = { notas: ns, canceladas: ns.filter(function (x) { return x.situacao !== 'autorizada'; }).length };
+      } else {
+        const r = await baixarFila(emp, ambiente, de, prog);
+        if (r.erro) { prog(''); return ERP.app.aviso(r.erro, 'erro'); }
+        sel = separar(r.docs, emp, de, ate, querEmit, querReceb);
+        /* v331: a mesma empresa pode ter emitido em mais de um município
+           (a matriz em Petrópolis e, depois, em Barueri — que também
+           manda as notas para o Ambiente Nacional). Com mais de um, a
+           pessoa escolhe quais entram antes de montar o arquivo. */
+        const muns = {};
+        sel.notas.forEach(function (x) { muns[x.mun] = (muns[x.mun] || 0) + 1; });
+        if (Object.keys(muns).length > 1) {
+          pendente = { chave: chave, sel: sel };
+          U.el('ln-mun').innerHTML = '<b style="font-size:12.5px">Município onde a nota foi emitida</b>' +
+            Object.keys(muns).sort().map(function (m) {
+              return '<label style="display:flex;gap:6px;align-items:center;font-weight:400">' +
+                '<input type="checkbox" data-ln-mun="' + U.esc(m) + '" checked style="width:auto"> ' +
+                U.esc(m) + ' <span class="sub">(' + muns[m] + ' nota' + (muns[m] > 1 ? 's' : '') + ')</span></label>';
+            }).join('');
+          prog('Desmarque os municípios que não quer e clique em Baixar de novo — a fila já foi lida.');
+          return;
+        }
+      }
       if (!sel.notas.length) {
         prog('');
         return ERP.app.aviso('Nenhuma nota ' + (querEmit && querReceb ? '' : querEmit ? 'emitida ' : 'recebida ') +
@@ -113,6 +144,7 @@ ERP.loteNacional = (function () {
       a.href = URL.createObjectURL(blob); a.download = nome;
       document.body.appendChild(a); a.click();
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      pendente = null;
       ERP.app.fecharModal();
       const nEmit = sel.notas.filter(function (n) { return n.lado === 'emitida'; }).length;
       ERP.app.aviso(sel.notas.length + ' nota(s) no arquivo: ' + nEmit + ' emitida(s), ' + (sel.notas.length - nEmit) +
@@ -178,7 +210,9 @@ ERP.loteNacional = (function () {
       if (lado === 'recebida' && !querReceb) return;
       if (lado === 'outra') return;
       const ch = so(n.chave || d.chave);
-      notas.push({ lado: lado, nota: n, xml: d.xml, chave: ch, situacao: situacao[ch] || 'autorizada' });
+      const mun = ((d.xml.match(/<xLocEmi>([^<]*)<\/xLocEmi>/) || [])[1] ||
+        (d.xml.match(/<cLocEmi>([^<]*)<\/cLocEmi>/) || [])[1] || 'sem município').trim().toUpperCase();
+      notas.push({ lado: lado, nota: n, xml: d.xml, chave: ch, mun: mun, situacao: situacao[ch] || 'autorizada' });
     });
     notas.sort(function (a, b) {
       return a.lado.localeCompare(b.lado) || (a.nota.emissao || '').localeCompare(b.nota.emissao || '') ||
@@ -216,14 +250,14 @@ ERP.loteNacional = (function () {
       ['NFS-e ' + (emp.apelido || emp.nome) + ' — ' + U.fData(de) + ' a ' + U.fData(ate)],
       [],
       ['Tipo', 'Situação', 'Número', 'Emissão', 'Competência', 'CNPJ prestador', 'Prestador',
-        'CNPJ tomador', 'Tomador', 'Valor do serviço', 'Valor líquido', 'Chave de acesso']
+        'CNPJ tomador', 'Tomador', 'Valor do serviço', 'Valor líquido', 'Chave de acesso', 'Município emissor']
     ];
     sel.notas.forEach(function (x) {
       const n = x.nota;
       linhas.push([x.lado === 'emitida' ? 'Emitida' : 'Recebida', x.situacao, Number(n.numero) || n.numero || '',
         dt(n.emissao), n.competencia ? n.competencia.slice(5, 7) + '/' + n.competencia.slice(0, 4) : '',
         n.prestador_doc, n.prestador_nome, n.tomador_doc, n.tomador_nome,
-        Number(n.valor_servicos) || 0, Number(n.valor_liquido) || 0, x.chave]);
+        Number(n.valor_servicos) || 0, Number(n.valor_liquido) || 0, x.chave, x.mun]);
     });
     const ws = XLSX.utils.aoa_to_sheet(linhas, { cellDates: true });
     const fim = linhas.length;
@@ -232,7 +266,7 @@ ERP.loteNacional = (function () {
       if (ws['D' + r]) ws['D' + r].z = 'dd/mm/yyyy';
       ['F', 'H', 'L'].forEach(function (c) { if (ws[c + r]) { ws[c + r].t = 's'; ws[c + r].v = String(ws[c + r].v); } });
     }
-    ws['!cols'] = [9, 12, 9, 11, 11, 16, 36, 16, 36, 15, 15, 54].map(function (w) { return { wch: w }; });
+    ws['!cols'] = [9, 12, 9, 11, 11, 16, 36, 16, 36, 15, 15, 54, 18].map(function (w) { return { wch: w }; });
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Notas');
     return XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
