@@ -3314,14 +3314,16 @@ ERP.produtividade = (function () {
       periodo_ausente: !competencia,
       soma: 0, somaFin: 0, totalArquivo: 0,
       conferencias: conferencias, qtd_procedimentos: qtdLida, fora_do_mes: 0,
-      notas: ['Relatório do EPACS: o arquivo não traz valor — vale o valor por laudo do cadastro do projeto.']
+      notas: ['Relatório do EPACS: o arquivo não traz valor — vale o valor por laudo informado acima (vem do cadastro do projeto).']
     };
   }
   /* Valor = quantidade × valor por laudo do projeto escolhido. Roda a
      cada desenho da prévia: trocar o projeto troca o valor. */
   function aplicarTarifas(L, centroId) {
     const c = (centroId && D.centro(centroId)) || {};
-    const t = c.tarifas_laudo || {};
+    /* O que foi digitado na prévia vale por cima do cadastro. */
+    const t = Object.assign({}, c.tarifas_laudo || {}, L.tarifas_lote || {});
+    L.tarifas_usadas = t;
     let falta = false;
     L.linhas.forEach(function (g) {
       const v = t[g.prioridade] || 0;
@@ -4136,20 +4138,72 @@ ERP.produtividade = (function () {
     const cc = (alvoImport && alvoImport.centro) || L.centro_destino || centroSugerido(L.projeto);
     if (L.tarifa_do_projeto) aplicarTarifas(L, cc);
     renderPrevia();
-    if (L.tarifa_do_projeto) {
-      const c = cc && D.centro(cc);
-      const saida = U.el('pr-saida');
-      if (saida) saida.insertAdjacentHTML('afterbegin', '<div class="' + (L.tarifa_falta ? 'aviso' : 'aviso-linha') +
-        '" style="margin:8px 0" id="pr-tarifa-laudo">' +
-        (!c ? 'Relatório do EPACS: escolha o projeto abaixo — o valor de cada laudo vem do cadastro do projeto.'
-          : L.tarifa_falta
-            ? '<b>O projeto ' + U.esc(c.curto || c.nome) + ' não tem valor por laudo cadastrado</b> para todas as prioridades deste arquivo. ' +
-              'Cadastre em Cadastros › Projetos › ' + U.esc(c.curto || c.nome) + ' › "Valor por laudo pago ao médico" e suba o PDF de novo.'
-            : 'Valor por laudo do projeto ' + U.esc(c.curto || c.nome) + ': ' +
-              PRIOR_LAUDO.map(function (p) { return p.curto + ' ' + U.brl((c.tarifas_laudo || {})[p.k] || 0); }).join(' · ') +
-              ' <span class="sub">(Cadastros › Projetos)</span>') +
-        '</div>');
-    }
+    if (L.tarifa_do_projeto) desenharTarifas(L, cc);
+  }
+
+  /* v336: VALOR POR LAUDO NA PRÓPRIA PRÉVIA.
+
+     O relatório do EPACS não traz valor; o valor vem do cadastro do
+     projeto, mas dá para digitar aqui mesmo (ex.: R$ 15,00 a
+     mamografia). O total é recalculado na hora e, marcando a caixa,
+     o valor fica gravado no projeto — no mês seguinte já vem pronto. */
+  function desenharTarifas(L, cc) {
+    const c = cc && D.centro(cc);
+    const saida = U.el('pr-saida');
+    if (!saida) return;
+    const podeGravar = !!(c && S.acesso && S.acesso('cadastros').mover);
+    const cad = (c && c.tarifas_laudo) || {};
+    const mudou = PRIOR_LAUDO.some(function (p) {
+      return (L.tarifas_lote || {})[p.k] !== undefined && Math.abs(((L.tarifas_lote || {})[p.k] || 0) - (cad[p.k] || 0)) > 0.004;
+    });
+    if (L.gravar_tarifas === undefined) L.gravar_tarifas = true;
+    saida.insertAdjacentHTML('afterbegin',
+      '<div class="' + (L.tarifa_falta ? 'aviso' : 'aviso-linha') + '" style="margin:8px 0" id="pr-tarifa-laudo">' +
+      (!c ? 'Relatório do EPACS: escolha o projeto abaixo — o valor de cada laudo vem do cadastro do projeto.'
+        : '<b>Valor por laudo</b> <span class="sub">— o PDF do EPACS não traz valor' +
+            (L.tarifa_falta ? '; preencha o valor das prioridades que têm laudo' : '') + '</span>' +
+          '<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">' +
+          PRIOR_LAUDO.map(function (p) {
+            const qtd = L.linhas.filter(function (g) { return g.prioridade === p.k; })
+              .reduce(function (a, g) { return a + g.linhas_origem; }, 0);
+            return '<div style="width:150px"><label for="pr-tl-' + p.k + '">Laudo ' + p.curto +
+              ' <span class="sub">(' + qtd + ')</span></label><input id="pr-tl-' + p.k + '" data-pr-tl="' + p.k +
+              '" class="num" inputmode="decimal" value="' + U.num((L.tarifas_usadas || {})[p.k] || 0) + '"></div>';
+          }).join('') +
+          (podeGravar && mudou
+            ? '<label style="display:flex;gap:6px;align-items:center;font-weight:400;margin-bottom:6px">' +
+                '<input type="checkbox" id="pr-tl-gravar" style="width:auto"' + (L.gravar_tarifas ? ' checked' : '') + '>' +
+                ' guardar no cadastro do projeto ' + U.esc(c.curto || c.nome) + '</label>'
+            : (mudou ? '<span class="sub" style="margin-bottom:6px">vale só para este lançamento</span>' : '')) +
+          '</div>') +
+      '</div>');
+    saida.querySelectorAll('[data-pr-tl]').forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        L.tarifas_lote = L.tarifas_lote || {};
+        L.tarifas_lote[inp.dataset.prTl] = U.parseValor(inp.value) || 0;
+        render();
+        const prox = U.el(inp.id); if (prox) prox.focus();
+      });
+    });
+    const gr = U.el('pr-tl-gravar');
+    if (gr) gr.addEventListener('change', function () { L.gravar_tarifas = gr.checked; });
+  }
+  /* Na hora de lançar: grava no projeto o valor digitado na prévia,
+     se a caixa estiver marcada (e quem lança pode mexer em cadastro). */
+  function gravarTarifasNoProjeto(L, cc) {
+    if (!L || !L.tarifa_do_projeto || !L.tarifas_lote || !L.gravar_tarifas) return;
+    const c = cc && D.centro(cc);
+    if (!c || !(S.acesso && S.acesso('cadastros').mover)) return;
+    const novo = Object.assign({}, c.tarifas_laudo || {});
+    let mudou = false;
+    Object.keys(L.tarifas_lote).forEach(function (k) {
+      const v = L.tarifas_lote[k] || 0;
+      if (Math.abs(v - (novo[k] || 0)) > 0.004) { mudou = true; if (v > 0) novo[k] = v; else delete novo[k]; }
+    });
+    if (!mudou) return;
+    c.tarifas_laudo = novo;
+    S.logarCadastro('cadastro', c.id, 'valor por laudo na importação do EPACS: ' +
+      PRIOR_LAUDO.map(function (p) { return p.curto + ' ' + U.brl(novo[p.k] || 0); }).join(', '), c.nome || c.curto || '');
   }
 
   function renderPrevia() {
@@ -4513,6 +4567,7 @@ ERP.produtividade = (function () {
         const cc = U.val('pr-centro');
         if (id === 'pr-centro' && lote && lote.tarifa_do_projeto) {
           lote.centro_destino = cc;
+          delete lote.tarifas_lote;   // projeto novo: vale o cadastro dele
           if (alvoImport) alvoImport.centro = cc;
           if (U.val('pr-comp')) lote.competencia = U.val('pr-comp');
           render();
@@ -4741,6 +4796,7 @@ ERP.produtividade = (function () {
   }
 
   function gerar() {
+    if (lote && lote.tarifa_do_projeto) gravarTarifasNoProjeto(lote, U.val('pr-centro'));
     const L = lote;
     /* ── QUEM FECHA A PRODUTIVIDADE PODE GERAR O FECHAMENTO ──
 
