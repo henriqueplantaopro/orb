@@ -2204,6 +2204,8 @@ ERP.produtividade = (function () {
       return linhasDoPdf(buf);
     }).then(function (lido) {
       lote = lerEpacsPdf(lido, arq.name);
+      /* Só no EPACS: acha o projeto pela palavra da unidade. */
+      if (!centroSugerido(lote.projeto)) lote.centro_destino = centroPorPalavra(lote.projeto) || undefined;
       partesPendentes = [];
       if (alvoImport && !lote.competencia) lote.competencia = alvoImport.comp;
       complementar = null; zerosAceitos = null;
@@ -4119,6 +4121,23 @@ ERP.produtividade = (function () {
   }
 
   /* ── prévia ─────────────────────────────────────────────*/
+  /* v337: sem nome igual nem apelido, tenta a PALAVRA que identifica
+     a unidade ("POLICLINICA LUSMAR VERAS" → "SPDM - Lusmar"). Só vale
+     quando um projeto só tem a palavra; empate não sugere nada. */
+  const PALAVRA_GENERICA = ['POLICLINICA', 'HOSPITAL', 'MUNICIPAL', 'ESTADUAL', 'REGIONAL', 'CENTRO', 'CLINICA',
+    'UNIDADE', 'SANTA', 'SAUDE', 'MEDICO', 'MEDICA', 'MEDICOS', 'LAUDOS', 'GERAL', 'PRONTO', 'ATENDIMENTO', 'MATERNIDADE'];
+  function centroPorPalavra(projeto) {
+    const pal = semAcento(txt(projeto)).toUpperCase().split(/[^A-Z0-9]+/)
+      .filter(function (w) { return w.length >= 5 && PALAVRA_GENERICA.indexOf(w) < 0; });
+    if (!pal.length) return '';
+    const cand = D.centros.filter(function (c) {
+      if (c.tipo !== 'projeto' || c.ativo === false) return false;
+      if (S.projetoVisivelProdutividade && !S.projetoVisivelProdutividade(c.id)) return false;
+      const nome = semAcento(txt(c.curto) + ' ' + txt(c.nome)).toUpperCase().split(/[^A-Z0-9]+/);
+      return pal.some(function (w) { return nome.indexOf(w) > -1; });
+    });
+    return cand.length === 1 ? cand[0].id : '';
+  }
   function centroSugerido(projeto) {
     const p = txt(projeto).toUpperCase();
     const achou = D.centros.find(function (c) {
@@ -4159,9 +4178,12 @@ ERP.produtividade = (function () {
     if (L.gravar_tarifas === undefined) L.gravar_tarifas = true;
     saida.insertAdjacentHTML('afterbegin',
       '<div class="' + (L.tarifa_falta ? 'aviso' : 'aviso-linha') + '" style="margin:8px 0" id="pr-tarifa-laudo">' +
-      (!c ? 'Relatório do EPACS: escolha o projeto abaixo — o valor de cada laudo vem do cadastro do projeto.'
-        : '<b>Valor por laudo</b> <span class="sub">— o PDF do EPACS não traz valor' +
-            (L.tarifa_falta ? '; preencha o valor das prioridades que têm laudo' : '') + '</span>' +
+      /* v337: os campos aparecem SEMPRE — antes, sem projeto escolhido,
+         só havia o aviso "escolha o projeto", e o valor não tinha onde
+         ser digitado. */
+      ('<b>Valor por laudo</b> <span class="sub">— o PDF do EPACS não traz valor' +
+            (L.tarifa_falta ? '; digite o valor das prioridades que têm laudo e aperte Tab' : '') +
+            (!c ? '. Escolha também o centro de custo abaixo' : '') + '</span>' +
           '<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">' +
           PRIOR_LAUDO.map(function (p) {
             const qtd = L.linhas.filter(function (g) { return g.prioridade === p.k; })
@@ -4174,7 +4196,8 @@ ERP.produtividade = (function () {
             ? '<label style="display:flex;gap:6px;align-items:center;font-weight:400;margin-bottom:6px">' +
                 '<input type="checkbox" id="pr-tl-gravar" style="width:auto"' + (L.gravar_tarifas ? ' checked' : '') + '>' +
                 ' guardar no cadastro do projeto ' + U.esc(c.curto || c.nome) + '</label>'
-            : (mudou ? '<span class="sub" style="margin-bottom:6px">vale só para este lançamento</span>' : '')) +
+            : (mudou ? '<span class="sub" style="margin-bottom:6px">' + (c ? 'vale só para este lançamento'
+                : 'com o centro de custo escolhido, dá para guardar no cadastro do projeto') + '</span>' : '')) +
           '</div>') +
       '</div>');
     saida.querySelectorAll('[data-pr-tl]').forEach(function (inp) {
@@ -4566,8 +4589,7 @@ ERP.produtividade = (function () {
       U.el(id).addEventListener('change', function () {
         const cc = U.val('pr-centro');
         if (id === 'pr-centro' && lote && lote.tarifa_do_projeto) {
-          lote.centro_destino = cc;
-          delete lote.tarifas_lote;   // projeto novo: vale o cadastro dele
+          lote.centro_destino = cc;   // o valor digitado na prévia continua valendo
           if (alvoImport) alvoImport.centro = cc;
           if (U.val('pr-comp')) lote.competencia = U.val('pr-comp');
           render();
