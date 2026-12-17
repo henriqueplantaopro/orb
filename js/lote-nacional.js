@@ -27,13 +27,24 @@ ERP.loteNacional = (function () {
     return meses.length ? Number(cp[meses[meses.length - 1]]) || 0 : 0;
   }
 
+  /* v330: entra toda empresa com certificado guardado, emita ela pelo
+     Emissor Nacional ou não (a matriz emite por Barueri, mas teve notas
+     no padrão nacional quando esteve em Petrópolis). */
+  let comCertificado = null;   // ids, vindo do servidor
   const empresasNacionais = () => (D.empresas || []).filter(function (e) {
-    return e.ativo !== false && ((e.nfse || {}).modo === 'nacional');
+    if (e.ativo === false) return false;
+    return comCertificado ? comCertificado.indexOf(e.id) >= 0 : (e.nfse || {}).modo === 'nacional';
   });
 
-  function render(alvoId) {
+  async function render(alvoId) {
     const el = U.el(alvoId || 'fa-lote-nacional');
     if (!el) return;
+    if (comCertificado === null && ERP.persistencia && ERP.persistencia.chamarNfse) {
+      try {
+        const r = await ERP.persistencia.chamarNfse({ acao: 'status' });
+        if (r && r.ok) comCertificado = (r.certificados || []).map(function (c) { return c.empresa; });
+      } catch (_e) { /* fica com as do Emissor Nacional */ }
+    }
     if (!empresasNacionais().length) { el.innerHTML = ''; return; }
     el.innerHTML =
       '<div style="margin-top:14px;padding:10px 12px;border:1px solid var(--borda,#ddd);border-radius:8px">' +
@@ -79,7 +90,9 @@ ERP.loteNacional = (function () {
     if (!querEmit && !querReceb) return ERP.app.aviso('Marque emitidas, recebidas ou as duas.', 'erro');
     const emp = D.empresaPor(empId);
     if (!emp) return;
-    const ambiente = (emp.nfse || {}).ambiente === 'restrita' ? 'restrita' : 'producao';
+    /* nota antiga de outro município é de produção; só a empresa que
+       está testando a emissão fica na produção restrita */
+    const ambiente = (emp.nfse || {}).modo === 'nacional' && (emp.nfse || {}).ambiente === 'restrita' ? 'restrita' : 'producao';
     const prog = function (t) { const e = U.el('ln-prog'); if (e) e.textContent = t; };
     const btn = document.querySelector('.modal .btn-aprovar');
     rodando = true; if (btn) btn.disabled = true;
@@ -225,5 +238,6 @@ ERP.loteNacional = (function () {
     return XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   }
 
-  return { render: render, abrir: abrir, _separar: separar, _inicioPelaMarca: inicioPelaMarca };
+  function esquecerCertificados() { comCertificado = null; }
+  return { render: render, esquecerCertificados: esquecerCertificados, abrir: abrir, _separar: separar, _inicioPelaMarca: inicioPelaMarca };
 })();

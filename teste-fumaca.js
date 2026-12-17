@@ -13175,4 +13175,13 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v329 — script incluído no sistema', /js\/lote-nacional\.js/.test(fs.readFileSync(__dirname + '/index.html', 'utf8')));
 })();
 
+// ── v330: certificado para qualquer empresa (baixar notas antigas) ──
+(function () {
+  const fs = require('fs');
+  const cad = fs.readFileSync(__dirname + '/js/ui-cadastros.js', 'utf8');
+  verificar('v330 — certificado aparece em empresa que não emite pelo Emissor Nacional', /if \(e\) atualizarCert\(e\);/.test(cad) && /mesmo que hoje ela emita por outro meio/.test(cad));
+  const ln = fs.readFileSync(__dirname + '/js/lote-nacional.js', 'utf8');
+  verificar('v330 — lote lista as empresas com certificado guardado', /comCertificado\.indexOf\(e\.id\)/.test(ln));
+})();
+
 concluir();

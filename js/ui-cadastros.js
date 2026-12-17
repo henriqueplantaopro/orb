@@ -261,7 +261,15 @@ ERP.cadastros = (function () {
           '<input type="file" id="em-pf-xml" accept=".xml" multiple style="display:none"></label>' +
         '<button class="btn-sm" id="em-pf-novo" type="button">+ Perfil em branco</button></div>' +
       '<div id="em-pf-lista">' + htmlPerfis() + '</div>' +
-      (e ? '<div class="so-nac"' + (modo === 'nacional' ? '' : ' style="display:none"') + '><h3 style="font-size:12px;margin:12px 0 4px">Certificado digital (A1)</h3>' +
+      '</div>' +
+      /* v330: O CERTIFICADO VALE PARA QUALQUER EMPRESA, não só para quem
+         emite pelo Emissor Nacional: com ele o sistema baixa do Ambiente
+         Nacional as notas que a empresa emitiu ou recebeu — inclusive as
+         de um período em que ela estava em outro município (a matriz, em
+         Petrópolis, de jan. a abr./2026). */
+      (e ? '<div><h3 style="font-size:12px;margin:12px 0 4px">Certificado digital (A1)</h3>' +
+        '<div class="ajuda" style="margin:0 0 4px">Serve para emitir pelo Emissor Nacional e para baixar em lote, em ' +
+          'Faturamento › Notas do portal, as NFS-e do padrão nacional desta empresa — mesmo que hoje ela emita por outro meio.</div>' +
         '<div id="em-cert-status" class="ajuda">Consultando o servidor…</div>' +
         '<div class="row3"><div><label for="em-cert-arq">Arquivo .pfx</label><input type="file" id="em-cert-arq" accept=".pfx,.p12" style="border:none;padding:0"></div>' +
         '<div><label for="em-cert-senha">Senha do certificado</label><input type="password" id="em-cert-senha" autocomplete="new-password"></div>' +
@@ -269,11 +277,10 @@ ERP.cadastros = (function () {
           '<button class="btn-sm btn-aprovar" id="em-cert-enviar" type="button">Guardar certificado</button>' +
           '<button class="btn-sm" id="em-cert-testar" type="button">Testar conexão</button>' +
           '<button class="btn-sm btn-cancelar" id="em-cert-tirar" type="button">Remover</button>' +
-          '<button class="btn-sm" id="em-nota-teste" type="button" title="só em produção restrita">Emitir nota de teste</button></div></div>' +
+          '<button class="btn-sm so-nac" id="em-nota-teste" type="button" title="só em produção restrita"' + (modo === 'nacional' ? '' : ' style="display:none"') + '>Emitir nota de teste</button></div></div>' +
         '<div class="ajuda">O arquivo e a senha vão direto para a função do servidor, que confere se o certificado é ' +
           'desta empresa e o guarda cifrado. Ninguém — nem o administrador — consegue baixá-lo de volta pelo sistema.</div>' +
-        '</div>' : '') +
-      '</div>';
+        '</div>' : '');
   }
 
   function lerPerfisDaTela() {
@@ -340,7 +347,7 @@ ERP.cadastros = (function () {
       this.value = '';
     });
     if (e) ligarCert(e);
-    if (e && (e.nfse || {}).modo === 'nacional') atualizarCert(e);
+    if (e) atualizarCert(e);
   }
 
   const chamarNfse = (corpo) => ERP.persistencia.chamarNfse(corpo);
@@ -451,6 +458,7 @@ ERP.cadastros = (function () {
           U.el('em-cert-senha').value = ''; U.el('em-cert-arq').value = '';
           if (r.erro) return ERP.app.aviso('Certificado não guardado: ' + r.erro, 'erro');
           ERP.app.aviso('Certificado guardado — ' + (r.titular || '') + ', vale até ' + U.fData(String(r.valido_ate).slice(0, 10)) + '.', 'ok');
+          if (ERP.loteNacional) ERP.loteNacional.esquecerCertificados();
           atualizarCert(e);
         });
       };
