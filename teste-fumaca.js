@@ -13228,4 +13228,13 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('cadastro do projeto tem valor por laudo', cad.indexOf('tarifas_laudo') > -1 && cad.indexOf("'pj-tl-'") > -1, '');
   verificar('apelido do projeto acha o centro na importação', /c\.aliases \|\| \[\]\)\.some/.test(pr), '');
 }
+
+/* v336: valor por laudo digitado na prévia do EPACS */
+{
+  const pr = require('fs').readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  verificar('prévia do EPACS tem campo de valor por laudo', pr.indexOf('data-pr-tl=') > -1 && pr.indexOf('function desenharTarifas') > -1, '');
+  verificar('valor digitado vale por cima do cadastro', pr.indexOf('Object.assign({}, c.tarifas_laudo || {}, L.tarifas_lote || {})') > -1, '');
+  verificar('gravar no projeto só com a caixa marcada e acesso a cadastros', /function gravarTarifasNoProjeto[\s\S]{0,300}gravar_tarifas[\s\S]{0,300}acesso\('cadastros'\)\.mover/.test(pr), '');
+  verificar('gerar grava o valor antes de lançar', /function gerar\(\) \{\s*if \(lote && lote\.tarifa_do_projeto\) gravarTarifasNoProjeto/.test(pr), '');
+}
 concluir();
