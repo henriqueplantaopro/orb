@@ -145,7 +145,7 @@ ERP.aprovacoes = (function () {
                   '<span class="quem"><button class="btn-abrir" type="button" data-apgrupo="' +
                     g.chave + '">' + (apAbertos.has(g.chave) ? '▾' : '▸') + '</button> <b>' +
                     U.esc(S.nomeDoGrupo(g)) + '</b></span>' +
-                  '<span class="oque">' + g.medicos + ' médicos · produtividade' +
+                  '<span class="oque">' + g.medicos + (g.dp ? ' títulos · departamento pessoal' : ' médicos · produtividade') +
                     (marcadosG ? ' · ' + marcadosG + ' marcado(s)' : '') + '</span>' +
                 '</span>' +
                 '<span class="mono venc"></span>' +

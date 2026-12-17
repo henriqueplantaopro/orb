@@ -519,14 +519,14 @@ ERP.contas = (function () {
           : '') + '</td>' +
         '<td class="desc" title="' + U.esc(S.nomeDoGrupo(g)) + '"><div class="corta corta-forn"><button class="btn-abrir" data-grupo="' + g.chave + '">' +
           (aberto ? '▾' : '▸') + '</button> <b>' + U.esc(S.nomeDoGrupo(g)) + '</b></div>' +
-          '<div class="sub" style="white-space:normal;max-width:190px">' + g.medicos + ' médicos' +
+          '<div class="sub" style="white-space:normal;max-width:190px">' + g.medicos + (g.dp ? ' títulos' : ' médicos') +
             (marcados ? ' · ' + marcados + ' selecionado(s)' : '') +
             (g.em_curso ? ' · ' + g.em_curso + ' aguardando aprovação' : '') +
             (g.bloqueados ? ' · <span class="erro">' + g.bloqueados + ' bloqueado(s) pela produtividade</span>' : '') +
             (g.aguardando_confirmacao ? ' · <b>fechamento ainda não confirmado pela produtividade</b>' : '') +
             (g.sem_fechamento ? ' · <span class="erro">fechamento de produtividade não encontrado</span>' : '') +
             (g.pagas ? ' · ' + g.pagas + ' pago(s)' : '') + '</div></td>' +
-        '<td class="sub" title="' + U.esc((g.projeto || {}).curto || '') + '"><div class="corta" style="max-width:104px">' + U.esc((g.projeto || {}).curto || '') + '</div></td>' +
+        '<td class="sub" title="' + U.esc((g.projeto || {}).curto || '') + '"><div class="corta" style="max-width:104px">' + U.esc(g.projeto ? (g.projeto.curto || '') : (g.varios_centros ? 'vários centros' : '')) + '</div></td>' +
         '<td class="num">' + U.brl(g.valor) + '</td>' +
         '<td class="num">' + U.brl(g.saldo) + '</td>' +
         '<td class="mono">' + U.fData(g.venc) + '</td>' +
@@ -536,10 +536,10 @@ ERP.contas = (function () {
         '<td class="col-baixa"' + (abaContas === 'pagas' ? '' : ' style="display:none"') + '></td>' +
         '<td class="col-banco"' + (abaContas === 'pagas' ? '' : ' style="display:none"') + '></td>' +
         '<td class="mono sub" title="' + U.esc(g.doc) + '">' + U.esc(refCurta(g.doc)) + '</td>' +
-        '<td class="desc sub" style="white-space:normal;max-width:200px">Fechamento de produtividade — pagamento individual por médico</td>' +
+        '<td class="desc sub" style="white-space:normal;max-width:200px">' + (g.dp ? 'Departamento pessoal — um título por funcionário, mais as guias' : 'Fechamento de produtividade — pagamento individual por médico') + '</td>' +
         '<td class="col-situacao"><span class="badge b-aberto">' + g.medicos + ' títulos</span></td>' +
         '<td class="col-acoes"><div class="acoes">' +
-          '<button class="btn-sm" data-grupo="' + g.chave + '">' + (aberto ? 'Fechar' : 'Ver médicos') + '</button>' +
+          '<button class="btn-sm" data-grupo="' + g.chave + '">' + (aberto ? 'Fechar' : (g.dp ? 'Ver títulos' : 'Ver médicos')) + '</button>' +
         '</div></td></tr>';
     };
 

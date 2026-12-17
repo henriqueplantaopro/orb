@@ -1064,8 +1064,10 @@ ERP.cadastros = (function () {
     if (cl && !cl.centro_padrao) cl.centro_padrao = projetoId;   // compatibilidade com telas antigas
   }
 
+  const TARIFAS_LAUDO = [['normal', 'Laudo normal'], ['emergencia', 'Laudo de emergência'], ['urgencia', 'Laudo urgente']];
   const CAMPOS_PROJETO = ['pj-nome', 'pj-empresa', 'pj-uni', 'pj-curto', 'pj-cod', 'pj-prazo', 'pj-codhosp', 'pj-tiposerv',
-    'pj-cliente', 'pj-ret', 'pj-alias', 'pj-prevfat', 'pj-prevrep'].concat(IMP.map(function (i) { return 'pj-' + i[0]; }));
+    'pj-cliente', 'pj-ret', 'pj-alias', 'pj-prevfat', 'pj-prevrep'].concat(IMP.map(function (i) { return 'pj-' + i[0]; }))
+    .concat(TARIFAS_LAUDO.map(function (t) { return 'pj-tl-' + t[0]; }));
   /* Itens de locação também entram no rascunho: usar "+ cadastrar
      cliente" no meio de um projeto de locação apagava a lista inteira. */
   function lerRascunhoProjeto() {
@@ -1311,6 +1313,15 @@ ERP.cadastros = (function () {
           '<div id="pj-ret-obs" class="sub"></div></div>' +
         '<div><label>Apelidos de busca</label><input id="pj-alias" value="' +
           U.esc(c ? (c.aliases || []).join(', ') : '') + '"></div></div>' +
+        /* v335: VALOR POR LAUDO. O relatório do EPACS (PDF) traz só a
+           quantidade de laudos por prioridade — o valor que o médico
+           recebe por laudo fica aqui, no projeto. */
+        '<div id="pj-laudo-bloco" style="display:' + (!c || c.tipo_servico === 'medico' || !c.tipo_servico ? 'block' : 'none') + '">' +
+          '<h2 style="font-size:12px;margin:14px 0 6px">Valor por laudo pago ao médico <span class="sub">— só para projeto de laudos (relatório do EPACS)</span></h2>' +
+          '<div class="row3">' + TARIFAS_LAUDO.map(function (t) {
+            return '<div><label>' + t[1] + '</label><input id="pj-tl-' + t[0] + '" class="num" inputmode="decimal" value="' +
+              U.num(((c && c.tarifas_laudo) || {})[t[0]] || 0) + '"></div>';
+          }).join('') + '</div></div>' +
         '<div id="pj-loc-bloco" style="display:' + (c && c.tipo_servico === 'locacao' ? 'block' : 'none') + '">' +
           '<h2 style="font-size:12px;margin:14px 0 6px">Itens de locação deste projeto</h2>' +
           '<div class="ajuda">É a lista que aparece na hora de emitir a fatura, com a quantidade total de cada item.</div>' +
@@ -1430,6 +1441,11 @@ ERP.cadastros = (function () {
           impostos: {}, aliases: U.val('pj-alias').split(',').map(function (s) { return s.trim(); })
             .filter(function (s) { return s.length; }),
           itens_locacao: ts === 'locacao' ? lerItensLocacao() : [],
+          tarifas_laudo: ts === 'medico' ? TARIFAS_LAUDO.reduce(function (o, t) {
+            const v = U.parseValor(U.val('pj-tl-' + t[0]));
+            if (v > 0) o[t[0]] = v;
+            return o;
+          }, {}) : {},
           sem_produtividade: U.el('pj-sem-prod').checked,
           sem_faturamento: U.el('pj-sem-fat').checked,
           compoe_faturamento_de: U.el('pj-sem-fat').checked ? (U.val('pj-compoe') || null) : null,
@@ -1478,6 +1494,7 @@ ERP.cadastros = (function () {
     montarItensLocacao((rascunho && rascunho.__itens_locacao) || (c && c.itens_locacao) || []);
     U.el('pj-tiposerv').addEventListener('change', function () {
       U.el('pj-loc-bloco').style.display = this.value === 'locacao' ? 'block' : 'none';
+      U.el('pj-laudo-bloco').style.display = this.value === 'medico' ? 'block' : 'none';
     });
     U.el('pj-sem-fat').addEventListener('change', function () {
       U.el('pj-compoe-bloco').style.display = this.checked ? '' : 'none';

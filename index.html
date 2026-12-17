@@ -153,13 +153,14 @@
         <h2>Importar fechamento de produtividade<span class="sub">PegaPlantão ou relatório de procedimentos</span></h2>
         <div id="pr-alvo"></div>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <input type="file" id="pr-arquivo" accept=".xlsx,.xls" style="border:none;padding:0;width:auto;flex:1 1 280px">
+          <input type="file" id="pr-arquivo" accept=".xlsx,.xls,.pdf" style="border:none;padding:0;width:auto;flex:1 1 280px">
           <button class="btn-sm" id="pr-fechar" style="display:none" title="Descarta a leitura sem lançar nada e limpa a tela">Fechar arquivo</button>
         </div>
         <div class="ajuda">Lê a aba PRODUTIVIDADE e a aba FINANCEIRO (CPF/CNPJ, chave PIX, regime). No arquivo do
           PegaPlantão, agrupa os plantões por médico, setor e tipo; no relatório de procedimentos (ex.: Dr Consulta),
           conta quantos procedimentos de cada tipo cada médico fez; nos honorários de radiologia, lê só a aba FINANCEIRO
-          e conta os laudos por prioridade, com a coordenação à parte. Nome de paciente não é lido.</div>
+          e conta os laudos por prioridade, com a coordenação à parte; no PDF do EPACS (relatório analítico de exames por médico),
+          conta os laudos normais, de emergência e urgentes de cada médico, com o valor por laudo do cadastro do projeto. Nome de paciente não é lido.</div>
         <div id="pr-saida"></div>
         <div id="pr-historico"></div>
       </div>

@@ -3155,7 +3155,7 @@ function liberarParaFaturar(centro, competencia) {
   verificar('fechamento de produtividade vira um grupo', ag.grupos.length >= 1, ag.grupos.length);
   /* O grupo usado daqui para baixo é um que PODE ir para pagamento —
      o do passo QA91 é órfão de propósito e fica travado. */
-  const g = ag.grupos.find(function (gr) { return gr.selecionaveis.length >= 2; });
+  const g = ag.grupos.find(function (gr) { return !gr.dp && gr.selecionaveis.length >= 2; });
   verificar('há fechamento pagável para o teste do envio parcial', !!g,
     JSON.stringify(ag.grupos.map(function (gr) { return [gr.chave, gr.selecionaveis.length]; })));
   verificar('o grupo soma os médicos e os valores',
@@ -13202,4 +13202,30 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v333 — coluna de ações com largura própria e botões lado a lado', /#tbody-contas td\.col-acoes\{white-space:normal;width:188px/.test(css) && /#tbody-contas td\.col-acoes \.acoes\{display:flex;flex-wrap:wrap/.test(css));
 })();
 
+// ── v334: folha, 13º, férias e rescisão agrupados no contas a pagar ──
+(function () {
+  const ag = S.agruparRepasses(S.listar({ status: 'apagar' }).concat(S.listar({ status: 'pagas' }) || []));
+  const dp = ag.grupos.filter(g => g.dp);
+  verificar('v334 — há grupo do DP no demo (folha/13º/férias/rescisão)', dp.length >= 1, ag.grupos.map(g => g.chave).join(' | '));
+  const nomes = dp.map(g => S.nomeDoGrupo(g));
+  verificar('v334 — o grupo do DP tem nome próprio', nomes.every(n => /^(Folha|13º|Férias|Rescisão)/.test(n)), nomes.join(' | '));
+  verificar('v334 — nenhum título do DP fica fora do grupo quando há mais de um no fechamento',
+    ag.soltas.every(p => { const k = S.chaveDoGrupo(p); return !k || k.indexOf('dp:') !== 0 || ag.soltas.filter(x => S.chaveDoGrupo(x) === k).length < 2; }));
+})();
+
+
+/* v335: relatório analítico do EPACS (PDF) na produtividade */
+{
+  const fs = require('fs');
+  const pr = fs.readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  const cad = fs.readFileSync(__dirname + '/js/ui-cadastros.js', 'utf8');
+  const ix = fs.readFileSync(__dirname + '/index.html', 'utf8');
+  verificar('produtividade aceita PDF', /id="pr-arquivo" accept="[^"]*\.pdf/.test(ix), '');
+  verificar('PDF do EPACS lê só o quadro-resumo (LDO NOR/URG/EMER)', /LDO\\s\+NOR/.test(pr) && pr.indexOf('function lerEpacsPdf') > -1, '');
+  verificar('PDF deitado: linhas pela matriz da página', pr.indexOf('lib.Util.transform(vp.transform') > -1, '');
+  verificar('valor por laudo vem do projeto e troca com o projeto', pr.indexOf('function aplicarTarifas') > -1 && pr.indexOf('lote.tarifa_do_projeto') > -1, '');
+  verificar('três prioridades sempre na composição (normal, emergência, urgente)', /Laudos normais[\s\S]{0,200}Laudos de emergência[\s\S]{0,200}Laudos urgentes/.test(pr), '');
+  verificar('cadastro do projeto tem valor por laudo', cad.indexOf('tarifas_laudo') > -1 && cad.indexOf("'pj-tl-'") > -1, '');
+  verificar('apelido do projeto acha o centro na importação', /c\.aliases \|\| \[\]\)\.some/.test(pr), '');
+}
 concluir();
