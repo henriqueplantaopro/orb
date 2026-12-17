@@ -11889,8 +11889,48 @@ ERP.store = (function () {
      pagamento por médico, e é assim que o banco recebe. */
   const tituloDaParcela = id => st.titulos.find(function (t) { return t.id === id; }) || {};
 
+  /* v334: FOLHA, 13º, FÉRIAS E RESCISÃO TAMBÉM AGRUPAM. O fechamento da
+     folha vira um título por funcionário mais as guias (FGTS, INSS,
+     IRRF, pensão); o 13º, o mesmo, por parcela. A lista mostra uma linha
+     por fechamento, que abre — igual à produtividade. */
+  function grupoDoDp(p, t) {
+    const o = t.origem || p.origem || '';
+    const ref = String(t.origem_ref || '');
+    if (o === 'folha') {
+      const m = ref.match(/(\d{4}-\d{2})/);
+      const comp = m ? m[1] : (p.comp || '');
+      return { chave: 'dp:folha:' + comp, rotulo: 'Folha ' + U.fComp(comp) };
+    }
+    if (o === 'dp') {
+      /* guias avulsas do DP (FGTS, DCTFWeb) entram na folha do mês */
+      return p.comp ? { chave: 'dp:folha:' + p.comp, rotulo: 'Folha ' + U.fComp(p.comp) } : null;
+    }
+    if (o === 'decimo') {
+      const ano = (ref.match(/(\d{4})/) || [])[1] || String(p.comp || '').slice(0, 4);
+      const m = ref.match(/^decimo-([12])-/);
+      /* as guias do 13º (FGTS, INSS, IRRF) saem com a 2ª parcela; a
+         pensão vai com a parcela do mês em que vence */
+      const parc = m ? m[1] : (String(p.venc || '').slice(5, 7) === '11' ? '1' : '2');
+      return { chave: 'dp:13:' + ano + ':' + parc, rotulo: '13º ' + ano + ' · ' + parc + 'ª parcela' };
+    }
+    if (o === 'ferias') {
+      const m = ref.match(/-([^-]+)-(\d{4}-\d{2}-\d{2})$/);
+      if (!m) return null;
+      return { chave: 'dp:ferias:' + m[1] + ':' + m[2], rotulo: 'Férias de ' + U.fData(m[2]) + ' — ' + nomeCredorVisivel(p, (D.credor(p.credor) || {}).nome || '') };
+    }
+    if (o === 'rescisao') {
+      const m = ref.match(/^rescisao-(?:guia-|fgts-)?(.+)$/);
+      if (!m) return null;
+      return { chave: 'dp:resc:' + m[1], rotulo: 'Rescisão — ' + nomeCredorVisivel(p, (D.credor(p.credor) || {}).nome || '') };
+    }
+    return null;
+  }
+
   function chaveDoGrupo(p) {
-    if (p.origem !== 'produtividade') return null;
+    if (p.origem !== 'produtividade') {
+      const g = grupoDoDp(p, tituloDaParcela(p.titulo_id));
+      return g ? g.chave : null;
+    }
     const t = tituloDaParcela(p.titulo_id);
     /* O documento do fechamento é a chave natural; sem ele, cai para
        projeto + competência, que é o mesmo recorte. */
@@ -11906,11 +11946,14 @@ ERP.store = (function () {
     (parcelas || []).forEach(function (p) {
       const k = chaveDoGrupo(p);
       if (!k) return soltas.push(p);
+      const dp = k.indexOf('dp:') === 0 ? grupoDoDp(p, tituloDaParcela(p.titulo_id)) : null;
       const g = grupos[k] = grupos[k] || {
         chave: k, parcelas: [], centro: p.centro, comp: p.comp,
-        doc: tituloDaParcela(p.titulo_id).doc || '',
-        descricao: p.descricao || '', valor: 0, saldo: 0, venc: p.venc
+        doc: dp ? '' : (tituloDaParcela(p.titulo_id).doc || ''),
+        descricao: p.descricao || '', valor: 0, saldo: 0, venc: p.venc,
+        dp: !!dp, rotulo: dp ? dp.rotulo : ''
       };
+      if (g.centro !== p.centro) g.varios_centros = true;
       g.parcelas.push(p);
       g.valor = Math.round((g.valor + (p.valor || 0)) * 100) / 100;
       g.saldo = Math.round((g.saldo + saldoDe(p)) * 100) / 100;
@@ -11923,7 +11966,7 @@ ERP.store = (function () {
       const g = grupos[k];
       if (g.parcelas.length < 2) return soltas.push(g.parcelas[0]);
       g.medicos = g.parcelas.length;
-      g.projeto = D.centro(g.centro) || null;
+      g.projeto = g.varios_centros ? null : (D.centro(g.centro) || null);
       /* O grupo só pode ir inteiro para pagamento se todas as parcelas
          puderem; as que não podem ficam visíveis dentro dele. */
       g.selecionaveis = g.parcelas.filter(function (p) {
@@ -11958,10 +12001,11 @@ ERP.store = (function () {
       const p = parcela(pg.parcela_id);
       const k = p ? chaveDoGrupo(p) : null;
       if (!k) return soltos.push(pg);
+      const dp = k.indexOf('dp:') === 0 ? grupoDoDp(p, tituloDaParcela(p.titulo_id)) : null;
       const g = grupos[k] = grupos[k] || {
         chave: k, pagamentos: [], centro: p.centro, comp: p.comp,
-        doc: tituloDaParcela(p.titulo_id).doc || '',
-        descricao: p.descricao || '', valor: 0
+        doc: dp ? '' : (tituloDaParcela(p.titulo_id).doc || ''),
+        descricao: p.descricao || '', valor: 0, dp: !!dp, rotulo: dp ? dp.rotulo : ''
       };
       g.pagamentos.push(pg);
       g.valor = Math.round((g.valor + (pg.valor || 0) + (pg.juros || 0) + (pg.multa || 0)) * 100) / 100;
@@ -11977,7 +12021,7 @@ ERP.store = (function () {
     return { grupos: lista, soltos: soltos };
   }
 
-  const nomeDoGrupo = g => (g.projeto ? (g.projeto.curto || g.projeto.nome) + ' · ' : '') +
+  const nomeDoGrupo = g => g.rotulo ? g.rotulo : (g.projeto ? (g.projeto.curto || g.projeto.nome) + ' · ' : '') +
     (g.comp ? U.fComp(g.comp) : '') + (g.doc ? ' · ' + g.doc : '');
 
   // parcelas que Ana pode mandar para aprovação de pagamento

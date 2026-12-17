@@ -2112,6 +2112,7 @@ ERP.produtividade = (function () {
   function abrir(e) {
     const arq = e.target.files && e.target.files[0];
     if (!arq) return;
+    if (/\.pdf$/i.test(arq.name)) return abrirPdf(arq);
     const leitor = new FileReader();
     leitor.onload = function () {
       try {
@@ -2146,6 +2147,68 @@ ERP.produtividade = (function () {
       }
     };
     leitor.readAsArrayBuffer(arq);
+  }
+
+  /* Linhas do PDF COMO APARECEM NA TELA. O relatório do EPACS é uma
+     página deitada (/Rotate 90): pelas coordenadas cruas do pdf.js, as
+     "linhas" saem como colunas. Passando cada fragmento pela matriz da
+     página (viewport), a linha volta a ser linha. */
+  function linhasDoPdf(buffer) {
+    const lib = window.pdfjsLib;
+    if (!lib) return Promise.reject(new Error('o leitor de PDF não carregou — recarregue a página (Ctrl+F5).'));
+    const worker = window.pdfjsWorker ? Promise.resolve() : new Promise(function (ok) {
+      const sc = document.createElement('script');
+      sc.src = 'js/vendor/pdf.worker.js'; sc.onload = ok; sc.onerror = ok;
+      document.head.appendChild(sc);
+    });
+    return worker.then(function () {
+      return lib.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false }).promise;
+    }).then(function (doc) {
+      const fila = [];
+      for (let i = 1; i <= doc.numPages; i++) {
+        fila.push(doc.getPage(i).then(function (pg) {
+          const vp = pg.getViewport({ scale: 1 });
+          return pg.getTextContent().then(function (tc) {
+            const fr = tc.items.filter(function (it) { return it.str && it.str.trim() && it.transform; })
+              .map(function (it) {
+                const m = lib.Util.transform(vp.transform, it.transform);
+                return { txt: it.str.trim(), x: m[4], y: m[5] };
+              }).sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+            const ls = [];
+            fr.forEach(function (f) {
+              const u = ls[ls.length - 1];
+              if (u && Math.abs(u.y - f.y) <= 2) u.frag.push(f); else ls.push({ y: f.y, frag: [f] });
+            });
+            return ls.map(function (l) {
+              l.frag.sort(function (a, b) { return a.x - b.x; });
+              return { pagina: pg.pageNumber, txt: l.frag.map(function (f) { return f.txt; }).join(' ') };
+            });
+          });
+        }));
+      }
+      return Promise.all(fila).then(function (pgs) { return { linhas: [].concat.apply([], pgs) }; });
+    });
+  }
+
+  /* v335: PDF — por enquanto, só o relatório analítico do EPACS. */
+  function abrirPdf(arq) {
+    const saida = U.el('pr-saida');
+    if (saida) saida.innerHTML = '<div class="ajuda" style="margin:10px 0">Lendo o PDF…</div>';
+    const recusar = function (err) {
+      lote = null; complementar = null;
+      if (saida) saida.innerHTML = '<div class="aviso" style="margin:10px 0"><b>Não consegui ler este arquivo.</b><br>' +
+        U.esc(err.message) + '</div>';
+      ERP.app.aviso('Não consegui ler este arquivo: ' + err.message, 'erro');
+    };
+    arq.arrayBuffer().then(function (buf) {
+      return linhasDoPdf(buf);
+    }).then(function (lido) {
+      lote = lerEpacsPdf(lido, arq.name);
+      partesPendentes = [];
+      if (alvoImport && !lote.competencia) lote.competencia = alvoImport.comp;
+      complementar = null; zerosAceitos = null;
+      render();
+    }).catch(recusar);
   }
 
   const txt = v => (v === null || v === undefined ? '' : String(v).trim());
@@ -3127,6 +3190,157 @@ ERP.produtividade = (function () {
     };
   }
 
+  /* ══ RELATÓRIO ANALÍTICO DO EPACS (PDF) — v335 ═════════════════
+
+     "Relatório analítico de exames por médico" do sistema EPACS. O
+     valor vem zerado (R$ 0,00): o arquivo serve para CONTAR os laudos
+     de cada médico por prioridade. O valor de cada laudo é o do
+     cadastro do projeto (Valor por laudo pago ao médico) e é aplicado
+     na prévia, conforme o projeto escolhido.
+
+     SÓ O QUADRO-RESUMO É LIDO — a linha por médico e modalidade com
+     LDO NOR | LDO URG | LDO EMER — e as linhas "Total de Exames <médico>",
+     que trazem o nome inteiro (no quadro ele vem cortado). As páginas
+     exame a exame têm o NOME DO PACIENTE e não entram em nada. */
+  const PRIOR_LAUDO = [
+    { k: 'normal', rotulo: 'Laudos normais', curto: 'normal', col: 0 },
+    { k: 'emergencia', rotulo: 'Laudos de emergência', curto: 'emergência', col: 2 },
+    { k: 'urgencia', rotulo: 'Laudos urgentes', curto: 'urgente', col: 1 }
+  ];
+  function ehEpacs(texto) {
+    const t = semAcento(texto || '').toUpperCase();
+    return t.indexOf('EPACS') > -1 && t.indexOf('RELATORIO ANALITICO DE EXAMES POR MEDICO') > -1;
+  }
+  function lerEpacsPdf(lido, arquivo) {
+    const linhas = (lido.linhas || []).map(function (l) { return l.txt.replace(/\s+/g, ' ').trim(); });
+    const todo = linhas.join('\n');
+    if (!ehEpacs(todo)) {
+      throw new Error('este PDF não é o "Relatório analítico de exames por médico" do EPACS. ' +
+        'Em PDF, só esse relatório é lido; os outros fechamentos são em Excel.');
+    }
+    /* Período e unidade, do cabeçalho */
+    let competencia = '', periodo = '';
+    const mp = todo.match(/Per[ií]odo:\s*(\d{2})\/(\d{2})\/(\d{4})[^\n|]*?at[ée]\s*(\d{2})\/(\d{2})\/(\d{4})/i);
+    if (mp) { competencia = mp[3] + '-' + mp[2]; periodo = mp[1] + '/' + mp[2] + '/' + mp[3] + ' a ' + mp[4] + '/' + mp[5] + '/' + mp[6]; }
+    const mu = todo.match(/Unidade:\s*([^\n\[|]+)/i);
+    const projeto = mu ? mu[1].replace(/\s+/g, ' ').trim() : 'Laudos';
+    /* Nomes inteiros: "Total de Exames MANUELA SABOIA MOURA DE ALENCAR: 75" */
+    const nomes = [];
+    linhas.forEach(function (l) {
+      const m = l.match(/^Total de Exames\s+(.+?):\s*\d+/i);
+      if (!m) return;
+      const n = m[1].trim();
+      if (/^[A-Z]{1,4}$/.test(n)) return;                       // modalidade (MG, TC…)
+      if (semAc(n).indexOf(semAc(projeto)) === 0) return;        // a unidade
+      if (nomes.indexOf(n) < 0) nomes.push(n);
+    });
+    const nomeInteiro = function (cortado) {
+      const alvo = semAc(cortado);
+      let melhor = '', tam = 0;
+      nomes.forEach(function (n) {
+        const p = semAc(n).split(' ');
+        for (let k = p.length; k >= 2; k--) {
+          const pref = p.slice(0, k).join(' ');
+          if ((alvo === pref || alvo.slice(-pref.length - 1) === ' ' + pref || alvo.indexOf(' ' + pref + ' ') > -1 || alvo.indexOf(pref) === 0) && pref.length > tam) {
+            melhor = n; tam = pref.length; break;
+          }
+        }
+      });
+      return melhor;
+    };
+    /* Quadro-resumo: depois do cabeçalho com "LDO NOR", até "Total Geral". */
+    const iCab = linhas.findIndex(function (l) { return /LDO\s+NOR/i.test(l) && /LDO\s+URG/i.test(l); });
+    if (iCab < 0) throw new Error('não achei no PDF o quadro-resumo por médico (colunas LDO NOR, LDO URG, LDO EMER).');
+    const grupos = {}, medicos = {}, pagto = {};
+    let qtdLida = 0, qtdImpressa = 0;
+    const modalidades = [];
+    const brutos = [];
+    for (let i = iCab + 1; i < linhas.length; i++) {
+      const l = linhas[i];
+      /* "1 POLICLINICA LUSMAR MANUELA SABOIA MOURA DE MG 75 0 0 75 0 0 160 0 0" */
+      const m = l.match(/^(?:\d+\s+)?(.*?)\s+([A-Z]{1,4})\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/);
+      if (/^Total Geral/i.test(l)) {
+        const t = l.match(/(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/);
+        if (t) qtdImpressa = (+t[4]) + (+t[5]) + (+t[6]);
+        break;
+      }
+      if (!m) continue;
+      brutos.push({ meio: m[1], mod: m[2], ldo: [+m[6], +m[7], +m[8]] });
+      if (modalidades.indexOf(m[2]) < 0) modalidades.push(m[2]);
+    }
+    if (!brutos.length) throw new Error('o quadro-resumo do PDF não tem nenhum médico.');
+    const variasMod = modalidades.length > 1;
+    brutos.forEach(function (b) {
+      let medico = nomeInteiro(b.meio);
+      if (!medico) {
+        /* Sem a linha de total com o nome inteiro: tira a instituição
+           (a parte do nome da unidade que o quadro imprime) e fica com
+           o que sobra, cortado como veio. */
+        const pu = semAc(projeto).split(' ');
+        const pm = b.meio.split(' ');
+        let k = 0;
+        while (k < pm.length && pu.indexOf(semAc(pm[k])) > -1) k++;
+        medico = pm.slice(k).join(' ').trim() || b.meio;
+      }
+      const md = medicos[chaveNome(medico)] = medicos[chaveNome(medico)] || { nome: medico, crm: '', total: 0, plantoes: 0 };
+      PRIOR_LAUDO.forEach(function (p) {
+        const q = b.ldo[p.col];
+        const tipo = p.rotulo + (variasMod ? ' · ' + b.mod : '');
+        const k = medico + '||' + tipo;
+        const g = grupos[k] = grupos[k] || { medico: medico, crm: '', setor: projeto, tipo: tipo, prioridade: p.k,
+          linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: false, coordenacao_sugerida: false };
+        g.linhas_origem += q;
+        qtdLida += q;
+      });
+      if (!pagto[chaveNome(medico)]) {
+        pagto[chaveNome(medico)] = { observacao: '', regime: S.regimeDeTexto(''), razao_social: '', crm: '',
+          documento: '', tipo_chave: '', pix: '', valor: 0 };
+      }
+    });
+    aplicarClasse(grupos, medicos);
+    const ordem = { normal: 0, emergencia: 1, urgencia: 2 };
+    const lista = Object.keys(grupos).map(function (k) { return grupos[k]; }).sort(function (a, b) {
+      return a.medico.localeCompare(b.medico) || a.tipo.replace(/^.*·\s*/, '').localeCompare(b.tipo.replace(/^.*·\s*/, '')) * (variasMod ? 1 : 0) ||
+        ordem[a.prioridade] - ordem[b.prioridade];
+    });
+    const conferencias = [];
+    if (qtdImpressa) conferencias.push({ rotulo: 'Total de laudos impresso', valor: qtdImpressa, dinheiro: false,
+      diverge: qtdImpressa !== qtdLida });
+    return {
+      formato: 'laudos', origem_pdf: 'epacs', tarifa_do_projeto: true, sem_financeiro: true,
+      arquivo: arquivo, projeto: projeto, especialidade: '', ref_projeto: projeto,
+      unidade: projeto, periodo: periodo, competencia: competencia,
+      linhas: lista, medicos: medicos, pagto: pagto, abasPlantoes: ['PDF EPACS'],
+      periodo_ausente: !competencia,
+      soma: 0, somaFin: 0, totalArquivo: 0,
+      conferencias: conferencias, qtd_procedimentos: qtdLida, fora_do_mes: 0,
+      notas: ['Relatório do EPACS: o arquivo não traz valor — vale o valor por laudo do cadastro do projeto.']
+    };
+  }
+  /* Valor = quantidade × valor por laudo do projeto escolhido. Roda a
+     cada desenho da prévia: trocar o projeto troca o valor. */
+  function aplicarTarifas(L, centroId) {
+    const c = (centroId && D.centro(centroId)) || {};
+    const t = c.tarifas_laudo || {};
+    let falta = false;
+    L.linhas.forEach(function (g) {
+      const v = t[g.prioridade] || 0;
+      if (g.linhas_origem > 0 && !(v > 0)) falta = true;
+      g.valor = Math.round(g.linhas_origem * v * 100) / 100;
+    });
+    Object.keys(L.medicos).forEach(function (k) { L.medicos[k].total = 0; });
+    Object.keys(L.pagto).forEach(function (k) { L.pagto[k].valor = 0; });
+    L.linhas.forEach(function (g) {
+      const k = chaveNome(g.medico);
+      if (L.medicos[k]) L.medicos[k].total = Math.round((L.medicos[k].total + g.valor) * 100) / 100;
+      if (L.pagto[k]) L.pagto[k].valor = Math.round((L.pagto[k].valor + g.valor) * 100) / 100;
+    });
+    L.soma = Math.round(L.linhas.reduce(function (s, g) { return s + g.valor; }, 0) * 100) / 100;
+    L.somaFin = L.soma;
+    L.tarifa_falta = falta;
+    L.tarifa_centro = c.id || '';
+  }
+
   function ler(wb, arquivo) {
     if (ehEquipe(wb)) return lerEquipe(wb, arquivo);
     if (ehRepasse(wb)) return lerRepasse(wb, arquivo);
@@ -3907,12 +4121,38 @@ ERP.produtividade = (function () {
     const p = txt(projeto).toUpperCase();
     const achou = D.centros.find(function (c) {
       return p && (!S.projetoVisivelProdutividade || S.projetoVisivelProdutividade(c.id)) && (txt(c.curto).toUpperCase() === p || txt(c.codigo) === p ||
-                   txt(c.nome).toUpperCase().indexOf(p) === 0);
+                   txt(c.nome).toUpperCase().indexOf(p) === 0 ||
+                   /* v335: apelido de busca do projeto ("POLICLINICA LUSMAR VERAS") */
+                   (c.aliases || []).some(function (a) { return txt(a).toUpperCase() === p; }));
     });
     return achou ? achou.id : '';
   }
 
+  /* v335: no relatório do EPACS o valor sai do cadastro do projeto —
+     aplica antes de desenhar e avisa quando o projeto não tem valor. */
   function render() {
+    const L = lote;
+    if (!L) return;
+    const cc = (alvoImport && alvoImport.centro) || L.centro_destino || centroSugerido(L.projeto);
+    if (L.tarifa_do_projeto) aplicarTarifas(L, cc);
+    renderPrevia();
+    if (L.tarifa_do_projeto) {
+      const c = cc && D.centro(cc);
+      const saida = U.el('pr-saida');
+      if (saida) saida.insertAdjacentHTML('afterbegin', '<div class="' + (L.tarifa_falta ? 'aviso' : 'aviso-linha') +
+        '" style="margin:8px 0" id="pr-tarifa-laudo">' +
+        (!c ? 'Relatório do EPACS: escolha o projeto abaixo — o valor de cada laudo vem do cadastro do projeto.'
+          : L.tarifa_falta
+            ? '<b>O projeto ' + U.esc(c.curto || c.nome) + ' não tem valor por laudo cadastrado</b> para todas as prioridades deste arquivo. ' +
+              'Cadastre em Cadastros › Projetos › ' + U.esc(c.curto || c.nome) + ' › "Valor por laudo pago ao médico" e suba o PDF de novo.'
+            : 'Valor por laudo do projeto ' + U.esc(c.curto || c.nome) + ': ' +
+              PRIOR_LAUDO.map(function (p) { return p.curto + ' ' + U.brl((c.tarifas_laudo || {})[p.k] || 0); }).join(' · ') +
+              ' <span class="sub">(Cadastros › Projetos)</span>') +
+        '</div>');
+    }
+  }
+
+  function renderPrevia() {
     const L = lote;
     /* SEM ARQUIVO LIDO NÃO HÁ O QUE DESENHAR. A limpeza feita quando
        um arquivo é recusado zera o `lote`; sem esta saída, qualquer
@@ -4270,8 +4510,15 @@ ERP.produtividade = (function () {
     setTimeout(desenharAchadosVista, 0);
     ['pr-centro', 'pr-comp'].forEach(function (id) {
       U.el(id).addEventListener('change', function () {
-        desenharAchadosVista();
         const cc = U.val('pr-centro');
+        if (id === 'pr-centro' && lote && lote.tarifa_do_projeto) {
+          lote.centro_destino = cc;
+          if (alvoImport) alvoImport.centro = cc;
+          if (U.val('pr-comp')) lote.competencia = U.val('pr-comp');
+          render();
+          return;
+        }
+        desenharAchadosVista();
         U.setVal('pr-venc', venctoSugerido(U.val('pr-comp'), cc));
         U.el('pr-venc-nota').textContent = textoVencto(cc);
       });
