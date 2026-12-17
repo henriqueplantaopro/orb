@@ -177,6 +177,7 @@ ERP.faturamento = (function () {
         U.el('fa-aba-previsoes').style.display = b.dataset.faaba === 'previsoes' ? '' : 'none';
         U.el('fa-aba-status').style.display = b.dataset.faaba === 'status' ? '' : 'none';
         U.el('fa-aba-resultado').style.display = b.dataset.faaba === 'resultado' ? '' : 'none';
+        if (b.dataset.faaba === 'notas' && ERP.loteNacional) ERP.loteNacional.render();
         if (b.dataset.faaba === 'status') renderStatus();
         if (b.dataset.faaba === 'resultado') renderResultado();
         if (b.dataset.faaba === 'fatura') renderFatura();

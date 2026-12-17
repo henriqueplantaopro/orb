@@ -13164,4 +13164,15 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v328 — pago: vencimento não muda', !!d.erro, d.erro);
 })();
 
+// ── v329: download em lote do Emissor Nacional ──
+(function () {
+  const fs = require('fs');
+  const api = fs.readFileSync(__dirname + '/api/nfse-nacional.js', 'utf8');
+  verificar('v329 — API: ação distribuicao consulta o ADN por NSU com o CNPJ da empresa',
+    /acao === 'distribuicao'/.test(api) && /\/contribuintes\/DFe\/' \+ nsu \+ '\?cnpjConsulta=' \+ so\(emp\.cnpj\) \+ '&lote=true'/.test(api));
+  const ln = fs.readFileSync(__dirname + '/js/lote-nacional.js', 'utf8');
+  verificar('v329 — tela: separa emitidas/recebidas e marca cancelada pelo evento', /e101101/.test(ln) && /'recebida'/.test(ln) && /Resumo\.xlsx/.test(ln));
+  verificar('v329 — script incluído no sistema', /js\/lote-nacional\.js/.test(fs.readFileSync(__dirname + '/index.html', 'utf8')));
+})();
+
 concluir();

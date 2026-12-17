@@ -17,7 +17,7 @@
      SUPABASE_SERVICE_ROLE_KEY  a service_role (SÓ aqui)
 
    Ações (POST JSON, campo "acao"): status, certificado, remover,
-   testar, reservar, emitir, consultar, cancelar. */
+   testar, reservar, emitir, consultar, cancelar, danfse, distribuicao. */
 'use strict';
 const https = require('https');
 const N = require('./_nfse-nucleo.js');
@@ -330,6 +330,47 @@ async function tratar(corpo, token, env, deps) {
       erro: r.status === 404 ? 'o portal nacional ainda não tem o DANFSe desta nota (tente de novo em alguns minutos)'
         : 'o portal nacional não devolveu o PDF (HTTP ' + r.status + ') — ele costuma ficar fora do ar; tente mais tarde',
       resposta: String(r.corpo ? r.corpo.slice(0, 400).toString('utf8') : '') }];
+  }
+
+  /* v329: DOWNLOAD EM LOTE. A distribuição do ADN entrega, por NSU, até
+     50 documentos de cada vez (NFS-e emitidas, recebidas e os eventos de
+     cancelamento/substituição), com o certificado da empresa. O portal
+     web não tem lote e pede captcha nota a nota; isto é o caminho
+     oficial para baixar tudo. Só lê — não emite nem altera nada. */
+  if (acao === 'distribuicao') {
+    if (!(await nivel('faturamento')).includes('V')) return [403, { erro: 'seu perfil não vê a emissão de notas' }];
+    const nsu = Math.max(0, Math.floor(Number(corpo.nsu) || 0));
+    const adn = (deps && deps.chamarAdn) || chamarAdn;
+    const url = N.URLS_ADN[ambiente] + '/contribuintes/DFe/' + nsu + '?cnpjConsulta=' + so(emp.cnpj) + '&lote=true';
+    const r = await adn(url, cert);
+    const texto = r.corpo ? r.corpo.toString('utf8') : '';
+    let json = null;
+    try { json = texto ? JSON.parse(texto) : {}; } catch (_e) { json = null; }
+    /* As chaves vêm com inicial maiúscula na documentação e minúscula
+       em alguns retornos: lê das duas formas. */
+    const campo = (o, k) => o == null ? undefined : (o[k] !== undefined ? o[k] : o[k.charAt(0).toLowerCase() + k.slice(1)]);
+    if (r.status === 404 || (json && /NENHUM/i.test(String(campo(json, 'StatusProcessamento') || '')))) {
+      return [200, { ok: true, documentos: [], fim: true, status: r.status }];
+    }
+    if (r.status !== 200 || !json) {
+      return [200, { ok: false, status: r.status,
+        erro: 'o Ambiente Nacional não respondeu à consulta (HTTP ' + r.status + ')' +
+          (r.status === 429 ? ' — muitas consultas seguidas; espere um minuto e tente de novo' : ''),
+        resposta: texto.slice(0, 600) }];
+    }
+    const erros = campo(json, 'Erros') || [];
+    if (erros.length && !(campo(json, 'LoteDFe') || []).length) {
+      return [200, { ok: false, status: r.status, erro: erros.map(function (e) {
+        return (campo(e, 'Codigo') || '') + ' ' + (campo(e, 'Descricao') || ''); }).join('; ') }];
+    }
+    const docs = (campo(json, 'LoteDFe') || []).map(function (d) {
+      let xml = '';
+      try { xml = N.deGzipB64(campo(d, 'ArquivoXml') || ''); } catch (_e) { xml = ''; }
+      return { nsu: Number(campo(d, 'NSU')) || 0, chave: String(campo(d, 'ChaveAcesso') || ''),
+        tipo: String(campo(d, 'TipoDocumento') || ''), tipo_evento: campo(d, 'TipoEvento') || null,
+        data: String(campo(d, 'DataHoraGeracao') || ''), xml: xml };
+    });
+    return [200, { ok: true, documentos: docs, fim: docs.length < 50 }];
   }
 
   if (acao === 'consultar') {
