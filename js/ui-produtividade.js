@@ -1033,6 +1033,20 @@ ERP.produtividade = (function () {
     if (S.pagoDe(p.id) > 0.004) return { k: 'parcial', txt: 'Pago parcialmente' };
     return { k: 'sem', txt: 'Sem pagamento' };
   }
+  /* v344: os dados bancários de cada médico saem SEMPRE no relatório
+     do projeto — PIX (tipo e chave) ou banco, agência e conta. */
+  function bancarioDe(cred) {
+    cred = cred || {};
+    const pix = !!String(cred.pix || '').trim();
+    const ted = !!(cred.banco || cred.agencia || cred.conta_bancaria);
+    return {
+      forma: cred.forma_pagamento === 'pix' || (pix && !ted) ? 'PIX'
+        : cred.forma_pagamento === 'ted' || ted ? 'Transferência' : 'não cadastrado',
+      tipo_chave: pix ? (cred.tipo_chave || '') : '',
+      chave: pix ? String(cred.pix).trim() : '',
+      banco: cred.banco || '', agencia: cred.agencia || '', conta_bancaria: cred.conta_bancaria || ''
+    };
+  }
   function linhasDoLote(l, sits) {
     return S.todasParcelas().filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1; })
       .map(function (p) {
@@ -1043,7 +1057,7 @@ ERP.produtividade = (function () {
         const emCurso = Math.round(S.emCursoDe(p.id).reduce(function (a, x) { return a + (x.valor || 0); }, 0) * 100) / 100;
         const bl = bloqueioDa(p, l);
         const pago = sm.k === 'cancelado' ? 0 : Math.round(S.pagoDe(p.id) * 100) / 100;
-        return {
+        return Object.assign(bancarioDe(cred), {
           medico: cred.nome || ERP.lancamento.nomeCredor(p.credor) || '', documento: cred.documento || '',
           sit: sm.k, situacao: sm.txt, valor: p.valor, pago: pago, em_curso: emCurso,
           saldo: sm.k === 'cancelado' ? 0 : S.saldoDe(p), ultimo: ult ? U.fData(ult) : '',
@@ -1052,13 +1066,13 @@ ERP.produtividade = (function () {
               (p.sem_pagamento && p.sem_pagamento.motivo ? ': ' + p.sem_pagamento.motivo : '') : '',
             emCurso > 0 ? 'pagamento em andamento (solicitado, ainda não pago)' : '']
             .filter(Boolean).join(' · ')
-        };
+        });
       })
       /* v268: quem recebeu tudo à vista também é produtividade do mês */
       .concat(S.quitadosAVistaDoLote(l).map(function (q) {
         const cred = (q.credor && D.credor(q.credor)) || {};
-        return { medico: q.medico, documento: cred.documento || '', sit: 'pago', situacao: 'Pago antecipado',
-          valor: q.valor, pago: q.pago, em_curso: 0, saldo: 0, ultimo: '', obs: 'recebeu à vista — sem título no fechamento' };
+        return Object.assign(bancarioDe(cred), { medico: q.medico, documento: cred.documento || '', sit: 'pago', situacao: 'Pago antecipado',
+          valor: q.valor, pago: q.pago, em_curso: 0, saldo: 0, ultimo: '', obs: 'recebeu à vista — sem título no fechamento' });
       }))
       .filter(function (x) { return !sits.length || sits.indexOf(x.sit) > -1; })
       .sort(function (a, b) { return a.medico.localeCompare(b.medico, 'pt-BR', { sensitivity: 'base' }); });
@@ -1191,6 +1205,12 @@ ERP.produtividade = (function () {
       { titulo: 'Em pagamento', largura: W, tipo: 'numero', valor: x => x.em_curso },
       { titulo: 'Saldo a pagar', largura: W, tipo: 'numero', valor: x => x.saldo },
       { titulo: 'Último pagamento', largura: 14, tipo: 'data', valor: x => x.ultimo },
+      { titulo: 'Forma de pagamento', largura: 14, valor: x => x.forma },
+      { titulo: 'Tipo de chave PIX', largura: 14, valor: x => x.tipo_chave },
+      { titulo: 'Chave PIX', largura: 30, valor: x => x.chave },
+      { titulo: 'Banco', largura: 14, valor: x => x.banco },
+      { titulo: 'Agência', largura: 10, valor: x => x.agencia },
+      { titulo: 'Conta', largura: 16, valor: x => x.conta_bancaria },
       { titulo: 'Observação', largura: 40, valor: x => x.obs }
     ];
     const soma = (ls, k) => Math.round(ls.reduce(function (a, x) { return a + (x[k] || 0); }, 0) * 100) / 100;
