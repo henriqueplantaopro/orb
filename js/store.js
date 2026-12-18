@@ -10984,6 +10984,29 @@ ERP.store = (function () {
       }
       projetoNovo = d.centro;
     }
+    /* v340: TROCAR A COMPETÊNCIA do fechamento. Lançado no mês errado,
+       a saída era cancelar e reimportar — e cancelar desfaz
+       confirmação, bloqueio e valor a faturar. A competência é
+       classificação: muda o lote e todas as parcelas (pagas inclusive,
+       como na reclassificação do título pago); pagamento, vencimento e
+       conciliação ficam onde estão. O valor a faturar confirmado por
+       este fechamento vai junto (a tela faz isso), a menos que o
+       faturamento do mês já tenha sido autorizado ou liberado. */
+    let compNova = null;
+    if (d.competencia && d.competencia !== l.competencia) {
+      if (!/^\d{4}-\d{2}$/.test(String(d.competencia))) return { erro: 'Competência inválida (use mês/ano).' };
+      if (projetoNovo) return { erro: 'Troque o projeto e a competência em duas vezes — uma de cada vez.' };
+      const ateC = st.parametros.travar_competencia_ate;
+      if (ateC && (l.competencia <= ateC || d.competencia <= ateC)) {
+        return { erro: 'Competência fechada até ' + U.fComp(ateC) + '. Reabra o período na Administração para mover este fechamento.' };
+      }
+      const pvC = previsaoDe(l.centro, l.competencia);
+      if (pvC && pvC.lote_produtividade === l.id && (pvC.autorizado_em || pvC.liberado_em)) {
+        return { erro: 'O faturamento de ' + U.fComp(l.competencia) + ' deste projeto já foi ' +
+          (pvC.liberado_em ? 'liberado' : 'autorizado') + ' com este fechamento. Desfaça na Esteira do faturamento antes de mudar a competência.' };
+      }
+      compNova = d.competencia;
+    }
     const ids = l.titulo_ids || [];
     const ps = st.parcelas.filter(function (p) {
       return ids.indexOf(p.titulo_id) > -1 && ['cancelado', 'substituido'].indexOf(p.status) < 0;
@@ -10997,7 +11020,10 @@ ERP.store = (function () {
       });
       if (r.venc_alterados) r.mudou.push('repasse para ' + U.fData(d.vencimento) + ' (' + r.venc_alterados + ')');
     }
-    if (d.conta) {
+    /* v340: só conta como mudança quando alguma parcela tinha outra
+       natureza — o título sem `conta` gravada fazia todo salvar dizer
+       "natureza alterada". */
+    if (d.conta && ps.some(function (p) { return p.conta !== d.conta; })) {
       st.titulos.forEach(function (t) {
         if (ids.indexOf(t.id) < 0 || t.status === 'cancelado' || t.conta === d.conta) return;
         t.conta = d.conta; r.conta_alterados++;
@@ -11045,6 +11071,26 @@ ERP.store = (function () {
       r.parcelas_movidas = nParc;
       r.mudou.push('projeto ' + ((D.centro(antigo) || {}).curto || antigo) + ' → ' +
         ((D.centro(projetoNovo) || {}).curto || projetoNovo) + ' (' + nParc + ' parcela(s), pagas inclusive)');
+    }
+    if (compNova) {
+      const compAnt = l.competencia;
+      const txtAnt = U.fComp(compAnt), txtNovo = U.fComp(compNova);
+      let nComp = 0;
+      st.parcelas.forEach(function (p) {
+        if (ids.indexOf(p.titulo_id) < 0) return;
+        if (p.comp !== compNova) { p.comp = compNova; nComp++; }
+        if (p.descricao && p.descricao.indexOf(txtAnt) > -1) p.descricao = p.descricao.split(txtAnt).join(txtNovo);
+      });
+      st.titulos.forEach(function (t) {
+        if (ids.indexOf(t.id) < 0) return;
+        if (t.descricao && t.descricao.indexOf(txtAnt) > -1) t.descricao = t.descricao.split(txtAnt).join(txtNovo);
+      });
+      const pvAntC = previsaoDe(l.centro, compAnt);
+      if (pvAntC && pvAntC.lote_produtividade === l.id) { pvAntC.lote_produtividade = null; pvAntC.produtividade = 0; }
+      l.competencia_anterior = compAnt;
+      l.competencia = compNova;
+      r.competencia_anterior = compAnt;
+      r.mudou.push('competência ' + txtAnt + ' → ' + txtNovo + ' (' + nComp + ' parcela(s), pagas inclusive)');
     }
     if (r.mudou.length) {
       l.editado_por = usuario().nome; l.editado_em = new Date();
@@ -24064,13 +24110,32 @@ ERP.store = (function () {
     numero: 'número da NF', cliente_nome: 'cliente', centro: 'projeto',
     competencia: 'competência', vencimento: 'vencimento'
   };
+  /* v340: quem só LANÇA faturamento edita o que ela mesma lançou. */
+  function podeEditarReceber(r) {
+    if (!r || ['cancelado', 'substituido'].indexOf(r.status) > -1) return false;
+    if (pode('faturar')) return true;
+    const u = usuario();
+    return !!(u && pode('lancar_faturamento') && r.criado_por_id && r.criado_por_id === u.id &&
+      projetoVisivelFaturamento(r.centro));
+  }
   function editarReceber(id, dados) {
-    if (!pode('faturar')) return { erro: 'Seu perfil não edita contas a receber.' };
     const r = st.receber.find(function (x) { return x.id === id; });
     if (!r) return { erro: 'Título não encontrado.' };
-    if (r.status === 'recebido') return { erro: 'Título já recebido não é editável — estorne o recebimento antes.' };
     if (r.status === 'cancelado' || r.status === 'substituido') {
       return { erro: 'Título ' + r.status + ' não é editável.' };
+    }
+    if (!podeEditarReceber(r)) return { erro: 'Seu perfil não edita este título do contas a receber.' };
+    /* v340: RECEBIDO SE RECLASSIFICA. A competência muda sem estornar —
+       é classificação; número, cliente, projeto e vencimento o
+       recebimento já fixou. */
+    if (r.status === 'recebido') {
+      const outro = Object.keys(CAMPOS_EDITAVEIS_RECEBER).filter(function (k) {
+        return k !== 'competencia' && dados[k] !== undefined && String(dados[k]) !== String(r[k] || '');
+      });
+      if (outro.length) {
+        return { erro: 'Título recebido: só a competência muda. ' +
+          outro.map(function (k) { return CAMPOS_EDITAVEIS_RECEBER[k]; }).join(', ') + ' só estornando o recebimento.' };
+      }
     }
     const ate = st.parametros.travar_competencia_ate;
     if (ate && dados.competencia !== undefined && String(dados.competencia) !== String(r.competencia || '')) {
@@ -27776,7 +27841,7 @@ ERP.store = (function () {
     criarRequisicao, mudarStatusCompra, enviarPedido, valorEstimadoCompra, compras, compra, pedidosAbertos,
     aprovarRequisicao, registrarCotacao, totalCotado, aprovarCompra, emailDoPedido,
     registrarLoteProdutividade, lotesProdutividade, cancelarLoteProdutividade,
-    anexarOrigemProdutividade, arquivoDoFechamento,
+    anexarOrigemProdutividade, arquivoDoFechamento, podeEditarReceber,
     confirmarLoteProdutividade, bloquearPagamentoMedico, liberarPagamentoMedico, situacaoLoteProdutividade,
     substituirFechamento, editarLoteProdutividade, confirmarMedicoProdutividade, desfazerConfirmacaoMedico,
     desconfirmarLoteProdutividade, voltarFaturamentoParaPrevisao, fechamentosVivosDe, fechamentosSemTitulos, compararFechamento,
