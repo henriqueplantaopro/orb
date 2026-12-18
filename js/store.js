@@ -23207,6 +23207,90 @@ ERP.store = (function () {
     return { ok: true, previsao: pv, anexos: pv.anexos };
   }
 
+  /* ── MUDAR A COMPETÊNCIA DE UM FATURAMENTO (v343) ───────
+
+     O faturamento lançado em novembro que era de outubro: valor,
+     documentos, texto da nota, autorização e a nota/fatura já lançada
+     no contas a receber vão juntos para o outro mês, no mesmo projeto
+     e cliente. No grupo de nota única, vão todos os setores juntos.
+
+     Se o mês de destino já tem faturamento (valor confirmado,
+     documento, nota), recusa — juntar dois meses é decisão, não
+     conserto. Previsão VAZIA no destino (só a estimativa automática)
+     troca de lugar com a que vem: fica no mês de origem.
+
+     O fechamento de produtividade não vai junto: ele se corrige na
+     própria produtividade (Editar › Competência). */
+  function moverCompetenciaFaturamento(d) {
+    d = d || {};
+    const de = d.de, para = d.para;
+    if (!(pode('autorizar_faturamento') || pode('admin') || pode('cancelar') || podeMover('faturamento'))) {
+      return { erro: 'Seu perfil não altera o faturamento.' };
+    }
+    if (!/^\d{4}-\d{2}$/.test(String(para || '')) || !/^\d{4}-\d{2}$/.test(String(de || ''))) return { erro: 'Competência inválida.' };
+    if (de === para) return { erro: 'Escolha uma competência diferente da atual.' };
+    if (!projetoVisivelFaturamento(d.centro)) return { erro: 'Este projeto não está entre os seus.' };
+    const ate = st.parametros.travar_competencia_ate;
+    if (ate && (de <= ate || para <= ate)) return { erro: 'Competência fechada até ' + U.fComp(ate) + '. Reabra o período na Administração.' };
+    const c = D.centro(d.centro) || {};
+    const centros = c.grupo_faturamento ? projetosDoGrupo(c.grupo_faturamento) : [d.centro];
+    const vivo = r => ['cancelado'].indexOf(r.status) < 0;
+    const temConteudo = function (pv) {
+      return !!pv && (pv.status && pv.status !== 'estimada' || (pv.anexos || []).length || pv.autorizado_em ||
+        pv.liberado_em || String(pv.discriminacao || '').trim());
+    };
+    for (let i = 0; i < centros.length; i++) {
+      const cid = centros[i];
+      const destino = previsaoDe(cid, para);
+      const notaNoDestino = st.receber.some(function (r) {
+        return r.centro === cid && r.competencia === para && vivo(r) && r.status !== 'substituido' && r.origem !== 'previsao';
+      });
+      if (temConteudo(destino) || notaNoDestino) {
+        return { erro: (D.centro(cid) || {}).curto + ' já tem faturamento em ' + U.fComp(para) +
+          (notaNoDestino ? ' (nota lançada)' : ' (valor confirmado ou documentos)') +
+          '. Resolva o de ' + U.fComp(para) + ' antes de trazer o de ' + U.fComp(de) + '.' };
+      }
+    }
+    const r = { ok: true, previsoes: 0, receber: 0, de: de, para: para };
+    const idx = x => Number(x.slice(0, 4)) * 12 + Number(x.slice(5, 7)) - 1;
+    const delta = idx(para) - idx(de);
+    const moverData = function (dt) {
+      if (!/^\d{4}-\d{2}-\d{2}/.test(String(dt || ''))) return dt;
+      const k = Number(dt.slice(0, 4)) * 12 + Number(dt.slice(5, 7)) - 1 + delta;
+      const a = Math.floor(k / 12), m = k % 12 + 1;
+      const ult = new Date(Date.UTC(a, m, 0)).getUTCDate();
+      const dia = Math.min(Number(dt.slice(8, 10)), ult);
+      return a + '-' + String(m).padStart(2, '0') + '-' + String(dia).padStart(2, '0');
+    };
+    const yyyymm = x => x.replace('-', '');
+    centros.forEach(function (cid) {
+      const origem = previsaoDe(cid, de);
+      const destino = previsaoDe(cid, para);
+      if (origem) {
+        if (destino) { destino.competencia = de; if (destino.data) destino.data = moverData(destino.data); }
+        origem.competencia = para;
+        if (origem.data) origem.data = moverData(origem.data);
+        if (origem.discriminacao) origem.discriminacao = trocarCompetenciaNoTexto(origem.discriminacao, de, para);
+        origem.competencia_anterior = de;
+        r.previsoes++;
+      }
+      st.receber.forEach(function (rc) {
+        if (rc.centro !== cid || rc.competencia !== de || !vivo(rc)) return;
+        rc.competencia = para;
+        rc.competencia_anterior = de;
+        if (rc.origem === 'previsao') {
+          if (rc.vencimento) rc.vencimento = moverData(rc.vencimento);
+          if (rc.numero && rc.numero.indexOf(yyyymm(de)) > -1) rc.numero = rc.numero.split(yyyymm(de)).join(yyyymm(para));
+        }
+        r.receber++;
+      });
+    });
+    logar('faturamento', d.centro, 'mudou a competência do faturamento',
+      (c.grupo_faturamento || c.curto || '') + ' · ' + U.fComp(de) + ' → ' + U.fComp(para) +
+      ' · ' + r.previsoes + ' previsão(ões), ' + r.receber + ' título(s) do a receber' + (d.motivo ? ' · ' + d.motivo : ''));
+    return r;
+  }
+
   function removerAnexoDoFaturamento(centro, competencia, anexoId) {
     if (!podeMover('faturamento')) {
       return { erro: 'Seu perfil vê o faturamento, mas não movimenta — remover documento é movimentar.' };
@@ -27928,7 +28012,7 @@ ERP.store = (function () {
     criarRequisicao, mudarStatusCompra, enviarPedido, valorEstimadoCompra, compras, compra, pedidosAbertos,
     aprovarRequisicao, registrarCotacao, totalCotado, aprovarCompra, emailDoPedido,
     registrarLoteProdutividade, lotesProdutividade, cancelarLoteProdutividade,
-    anexarOrigemProdutividade, arquivoDoFechamento, podeEditarReceber, notasHerdaveis, herdarNotasDoFechamentoAnterior,
+    anexarOrigemProdutividade, arquivoDoFechamento, podeEditarReceber, moverCompetenciaFaturamento, notasHerdaveis, herdarNotasDoFechamentoAnterior,
     confirmarLoteProdutividade, bloquearPagamentoMedico, liberarPagamentoMedico, situacaoLoteProdutividade,
     substituirFechamento, editarLoteProdutividade, confirmarMedicoProdutividade, desfazerConfirmacaoMedico,
     desconfirmarLoteProdutividade, voltarFaturamentoParaPrevisao, fechamentosVivosDe, fechamentosSemTitulos, compararFechamento,
