@@ -2314,7 +2314,8 @@ ERP.conciliacao = (function () {
         render();
         ERP.app.atualizarContadores();
         ERP.app.aviso(r.n + ' vínculo(s) autorizado(s)' +
-          (r.erros.length ? ', ' + r.erros.length + ' com problema' : '') + '.', r.n ? 'ok' : 'erro');
+          (r.erros.length ? ', ' + r.erros.length + ' com problema: ' + r.erros.slice(0, 3).join(' · ') +
+            (r.erros.length > 3 ? ' (e mais ' + (r.erros.length - 3) + ')' : '') : '') + '.', r.n ? 'ok' : 'erro');
       });
     }
     if (U.el('cn-lote-poss')) {
@@ -2328,7 +2329,8 @@ ERP.conciliacao = (function () {
         render();
         ERP.app.atualizarContadores();
         ERP.app.aviso(r.n + ' vínculo(s) feito(s)' +
-          (r.erros.length ? ', ' + r.erros.length + ' com problema' : '') + '.', r.n ? 'ok' : 'erro');
+          (r.erros.length ? ', ' + r.erros.length + ' com problema: ' + r.erros.slice(0, 3).join(' · ') +
+            (r.erros.length > 3 ? ' (e mais ' + (r.erros.length - 3) + ')' : '') : '') + '.', r.n ? 'ok' : 'erro');
       });
     }
     if (U.el('cn-ign-lote')) {
