@@ -673,6 +673,7 @@ ERP.compras = (function () {
         if (bNf) {
           bNf.addEventListener('click', function () {
             ERP.app.modal({
+              empilhar: true,   // v351: cancelar volta à cotação
               titulo: 'Cadastrar fornecedor',
               fecharTxt: 'Cancelar',
               corpo:

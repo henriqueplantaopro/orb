@@ -944,6 +944,7 @@ ERP.contratos = (function () {
       bNf.dataset.ligado = '1';
       bNf.addEventListener('click', function () {
         ERP.app.modal({
+          empilhar: true,   // v351: cancelar volta ao contrato
           titulo: 'Cadastrar fornecedor',
           fecharTxt: 'Cancelar',
           corpo:

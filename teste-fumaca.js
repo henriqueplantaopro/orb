@@ -13480,4 +13480,16 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v350: fechar a revisão com alteração grava sozinho', /aoFechar: edita \? function/.test(fat) && /id="rv-valor"/.test(fat));
 })();
 
+// ── v351: janela de cadastro aberta por cima volta para a de baixo ──
+(function () {
+  const fs = require('fs');
+  const app = fs.readFileSync(__dirname + '/js/app.js', 'utf8');
+  verificar('v351: o modal guarda a janela de baixo quando `empilhar`', /cfg\.empilhar && atual/.test(app) && /pilha\.pop\(\)/.test(app));
+  const lan = fs.readFileSync(__dirname + '/js/ui-lancamento.js', 'utf8'), cad = fs.readFileSync(__dirname + '/js/ui-cadastros.js', 'utf8');
+  verificar('v351: cadastro rápido de credor, cliente, fornecedor e projeto empilham',
+    /empilhar: true,   \/\/ v351: cancelar volta/.test(lan) && (cad.match(/empilhar: /g) || []).length >= 3);
+  const nat = fs.readFileSync(__dirname + '/js/ui-naturezas.js', 'utf8');
+  verificar('v351: Esc na natureza rápida não fecha a janela do lançamento', /e\.stopPropagation\(\); fecharRapido\(\)/.test(nat));
+})();
+
 concluir();

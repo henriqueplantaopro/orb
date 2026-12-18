@@ -1239,6 +1239,8 @@ ERP.cadastros = (function () {
     const c = id ? D.centro(id) : null;
     const imp = (c && c.impostos) || {};
     ERP.app.modal({
+      /* reaberto com rascunho = volta do "+ cadastrar cliente": substitui */
+      empilhar: !rascunho,
       titulo: c ? 'Projeto · ' + (c.curto || c.nome) : 'Novo projeto',
       corpo:
         '<div class="row2"><div><label>Nome do projeto</label><input id="pj-nome" value="' + U.esc(c ? c.nome : '') + '"></div>' +
@@ -1942,6 +1944,7 @@ ERP.cadastros = (function () {
     const travaPagamento = !!(c && c.tipo === 'medico');
     const trava = travaPagamento ? ' disabled' : '';
     ERP.app.modal({
+      empilhar: true,
       titulo: c ? (ehMedico ? 'Médico · ' : 'Fornecedor · ') + c.nome : (ehMedico ? 'Novo médico' : 'Novo fornecedor'),
       corpo:
         '<label>Nome</label><input id="cd-nome" value="' + U.esc(c ? c.nome : '') + '">' +
@@ -2135,6 +2138,7 @@ ERP.cadastros = (function () {
     const atuais = {};
     ((c && c.retencoes) || []).forEach(function (r) { atuais[r.tributo] = r.aliquota; });
     ERP.app.modal({
+      empilhar: true,   // v351: aberto de dentro de outra janela, volta para ela
       titulo: c ? 'Cliente · ' + c.nome : 'Novo cliente',
       corpo:
         '<div class="row2">' +
