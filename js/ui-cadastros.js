@@ -2204,6 +2204,11 @@ ERP.cadastros = (function () {
             'gerencial, só entre os projetos dos clientes marcados com ela. A matriz continua rateada ' +
             'entre todos.</div>' +
         '</div>' +
+        /* v342: órgão que só aceita NF com a competência do mês da emissão. */
+        '<label style="display:flex;gap:6px;align-items:flex-start;margin-top:8px;font-weight:400">' +
+          '<input type="checkbox" id="cl-nfcomp" style="width:auto;margin-top:3px"' + (c && c.nf_comp_emissao ? ' checked' : '') + '> ' +
+          '<span>Este cliente só aceita NF com a <b>competência do mês da emissão</b>. Na emissão pelo Emissor Nacional, ' +
+          'a nota sai com a competência do mês em que é emitida; no ORB o faturamento continua na competência certa.</span></label>' +
         /* OS PROJETOS DESTE CLIENTE: mostrados, não escolhidos.
 
            O vínculo nasce no PROJETO, onde o cliente é obrigatório
@@ -2290,7 +2295,8 @@ ERP.cadastros = (function () {
              gravar o vazio, não ignorá-lo, senão desfazer a escolha
              seria impossível. */
           empresa: U.val('cl-empresa') || null,
-          filial_despesas: U.val('cl-filial') || ''
+          filial_despesas: U.val('cl-filial') || '',
+          nf_comp_emissao: !!(U.el('cl-nfcomp') && U.el('cl-nfcomp').checked)
         });
         if (ERP.app.erroDoRetorno(r)) return;
         /* O estado de ativo vai pelo store também, e DEPOIS do

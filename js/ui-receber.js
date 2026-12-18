@@ -511,7 +511,9 @@ ERP.receber = (function () {
               U.esc(r.grupo_faturamento) + '<div class="sub">' + r.rateio_centros.length + ' setores</div></td>'
             : '<td class="rc-proj" title="' + U.esc(c.curto || c.nome || '') + '">' + U.esc(c.curto || '—') + '</td>') +
           '<td class="mono">' + U.fComp(r.competencia) +
-            (r.competencia_presumida ? '<div class="sub">presumida</div>' : '') + '</td>' +
+            (r.competencia_presumida ? '<div class="sub">presumida</div>' : '') +
+            (r.competencia_nf && r.competencia_nf !== r.competencia
+              ? '<div class="sub" title="A NF saiu com outra competência, a pedido do cliente">NF: ' + U.fComp(r.competencia_nf) + '</div>' : '') + '</td>' +
           '<td class="num">' + U.brl(r.valor_bruto) + '</td>' +
           '<td class="num">' + U.brl(r.valor_retido) +
             '<div class="sub">' + ({ cadastro: 'do cadastro', projeto: 'do projeto' }[r.retencao_origem] || 'da nota') + '</div>' +

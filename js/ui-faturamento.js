@@ -1080,13 +1080,63 @@ ERP.faturamento = (function () {
                   '<span>Incluir no fim o texto fixo do perfil <b>' + U.esc((S.perfilNfseDoItem(i) || {}).nome || '') + '</b>:' +
                   '<span class="nn-desc" style="display:block;margin-top:3px">' + U.esc(textoFixoDe(i)) + '</span></span></label>'
                 : '') +
+              /* v342: COMPETÊNCIA DA NOTA diferente da do sistema. */
+              (function () {
+                const cli = D.clienteDoCentro(i.centro) || {};
+                const marcado = !!(i.competencia_nf || cli.nf_comp_emissao);
+                const mes = i.competencia_nf || U.hoje().slice(0, 7);
+                return '<label class="nn-tf" style="margin-top:6px"><input type="checkbox" data-nn-cnf="' + k + '" style="width:auto;margin-top:3px"' +
+                    (marcado ? ' checked' : '') + '> <span>Competência da NF diferente do sistema' +
+                    (cli.nf_comp_emissao ? ' <span class="sub">(o cadastro do cliente exige o mês da emissão)</span>' : '') +
+                    '</span></label>' +
+                  '<div data-nn-cnfbox="' + k + '" style="display:' + (marcado ? 'flex' : 'none') + ';gap:10px;align-items:flex-end;flex-wrap:wrap;margin:4px 0 0 22px">' +
+                    '<div style="width:170px"><label>Competência na NF</label><input type="month" data-nn-cnfm="' + k + '" value="' + U.esc(mes) + '"></div>' +
+                    '<div class="sub" data-nn-cnftx="' + k + '" style="margin-bottom:8px"></div>' +
+                    (cli.id && !cli.nf_comp_emissao ? '<label style="display:flex;gap:6px;align-items:center;font-weight:400;margin-bottom:6px">' +
+                      '<input type="checkbox" data-nn-cnfcli="' + k + '" style="width:auto"> sempre assim para ' + U.esc(cli.apelido || cli.nome || 'este cliente') + '</label>' : '') +
+                  '</div>';
+              })() +
             '</td></tr>';
         }).join('') + '</tbody><tfoot><tr><td colspan="3">Total</td><td class="num">' + U.brl(total) + '</td></tr></tfoot></table>' +
         (producao ? '<label style="display:flex;gap:6px;align-items:flex-start;margin-top:10px;font-weight:400">' +
           '<input type="checkbox" id="nn-confirma" style="width:auto;margin-top:3px"> Conferi tomador, valor e perfil — ' +
           'pode emitir com valor fiscal.</label>' : '') +
         '<div id="nn-progresso" class="ajuda"></div>',
+      aoAbrir: function () {
+        const texto = function (k) {
+          const i = itens[k], m = document.querySelector('[data-nn-cnfm="' + k + '"]'), tx = document.querySelector('[data-nn-cnftx="' + k + '"]');
+          if (!m || !tx) return;
+          const dNf = ERP.dpsNacional.dataCompetencia(m.value, U.hoje());
+          tx.innerHTML = 'Na NF: <b>' + U.fData(dNf) + '</b> · no ORB continua <b>' + U.fComp(i.competencia) + '</b>';
+        };
+        itens.forEach(function (i, k) {
+          const cb = document.querySelector('[data-nn-cnf="' + k + '"]'), box = document.querySelector('[data-nn-cnfbox="' + k + '"]');
+          const m = document.querySelector('[data-nn-cnfm="' + k + '"]');
+          if (cb && box) cb.addEventListener('change', function () { box.style.display = cb.checked ? 'flex' : 'none'; });
+          if (m) m.addEventListener('change', function () { texto(k); });
+          texto(k);
+        });
+      },
       acoes: [{ txt: 'Emitir', cls: 'btn-aprovar', fn: function () {
+        /* v342: competência da NF — validada antes de qualquer envio. */
+        for (let k = 0; k < itens.length; k++) {
+          const cb = document.querySelector('[data-nn-cnf="' + k + '"]');
+          const m = document.querySelector('[data-nn-cnfm="' + k + '"]');
+          if (cb && cb.checked) {
+            if (!m || !/^\d{4}-\d{2}$/.test(m.value)) return ERP.app.aviso('Informe a competência da NF (mês/ano) de ' + U.esc(itens[k].tomador_nome) + '.', 'erro');
+            if (m.value > U.hoje().slice(0, 7)) return ERP.app.aviso('A competência da NF não pode ser depois do mês da emissão.', 'erro');
+          }
+        }
+        itens.forEach(function (i, k) {
+          const cb = document.querySelector('[data-nn-cnf="' + k + '"]');
+          const m = document.querySelector('[data-nn-cnfm="' + k + '"]');
+          i.competencia_nf = cb && cb.checked && m && m.value !== i.competencia ? m.value : null;
+          const sempre = document.querySelector('[data-nn-cnfcli="' + k + '"]');
+          if (sempre && sempre.checked && cb && cb.checked) {
+            const cli = D.clienteDoCentro(i.centro);
+            if (cli && !cli.nf_comp_emissao) S.salvarCliente(cli.id, { nome: cli.nome, documento: cli.documento, nf_comp_emissao: true });
+          }
+        });
         if (producao && !(U.el('nn-confirma') && U.el('nn-confirma').checked)) {
           return ERP.app.aviso('Marque a conferência antes de emitir em produção.', 'erro');
         }
