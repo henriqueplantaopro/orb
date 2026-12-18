@@ -1734,8 +1734,42 @@ ERP.conciliacao = (function () {
     });
 
     const linhasReceber = linhas;
+    /* v349: títulos do HISTÓRICO IMPORTADO que estão pagos só no papel.
+       Montados uma vez, e só quando alguém pede — a conciliação não
+       fica mais lenta por isso. */
+    let cacheHist = null;
+    const linhasHistorico = function () {
+      if (!cacheHist) {
+        cacheHist = S.parcelasHistoricoPagas().map(function (h) {
+          const x = h.parcela;
+          const ct = centroTxt(x);
+          return { id: x.id, tipo: 'historico', nome: ERP.lancamento.nomeCredor(x.credor), doc: 'pago no histórico',
+            valor: x.valor, data: x.venc, competencia: x.comp, centro: ct.centro, codigo: ct.codigo,
+            arquivo: h.arquivo, outroMes: false };
+        });
+      }
+      const arq = U.val('bs-hist-arq');
+      return cacheHist.filter(function (o) { return !arq || o.arquivo === arq; }).map(function (o) {
+        o.dif = Math.round((Math.abs(l.valor) - o.valor) * 100) / 100;
+        return o;
+      }).sort(function (a, b) { return Math.abs(a.dif) - Math.abs(b.dif) || (b.competencia || '').localeCompare(a.competencia || ''); });
+    };
     const desenha = (busca) => {
       const f = (busca || '').toUpperCase();
+      const hist = !entrada && modo === 'historico';
+      if (U.el('bs-hist-filtro')) U.el('bs-hist-filtro').style.display = hist ? '' : 'none';
+      if (!entrada) {
+        const segS = U.el('bs-modo-s');
+        if (segS) segS.querySelectorAll('button').forEach(function (b) {
+          b.className = 'btn-sm' + (b.dataset.modo === modo ? ' btn-aprovar' : '');
+        });
+        if (hist && f.trim().length < 3) {
+          U.el('bs-lista').innerHTML = '<div class="ajuda" style="padding:10px">Digite ao menos <b>3 letras do nome do médico</b> ' +
+            '(ou o projeto) para procurar entre os títulos do histórico importado marcados como pagos.</div>';
+          return;
+        }
+        linhas = hist ? linhasHistorico() : linhasReceber;
+      }
       if (entrada) {
         linhas = modo === 'receber' ? linhasReceber : linhasDevolucao(modo);
         const seg = U.el('bs-modo');
@@ -1765,7 +1799,7 @@ ERP.conciliacao = (function () {
                 '<td class="acoes"><button class="btn-sm btn-aprovar" data-grupo="' + gi + '">Vincular os ' + g.ids.length + '</button></td></tr>';
             }).join('') + '</tbody></table>'
           : '') +
-        (!entrada
+        (!entrada && !hist
           ? '<div class="dif ' + (Math.abs(somaMulti - alvoLinha) < 0.01 && Object.keys(multi).length > 1 ? 'ok' : '') +
               '" style="margin:8px 0">Marcados: ' + Object.keys(multi).length + ' título(s), ' + U.brl(somaMulti) +
               ' de ' + U.brl(alvoLinha) +
@@ -1793,10 +1827,10 @@ ERP.conciliacao = (function () {
         '</th><th>Doc</th><th>Projeto</th><th>Comp.</th><th class="num">Valor</th><th class="num">Diferença</th>' +
         '<th>Vencimento</th><th></th></tr></thead><tbody>' +
         (vis.length ? vis.map(function (x) {
-          return '<tr>' + (entrada ? '' : '<td><input type="checkbox" style="width:auto" data-multi="' + x.id + '" data-v="' + x.valor + '"' +
+          return '<tr>' + (entrada ? '' : x.tipo === 'historico' ? '<td></td>' : '<td><input type="checkbox" style="width:auto" data-multi="' + x.id + '" data-v="' + x.valor + '"' +
               (multi[x.id] !== undefined ? ' checked' : '') + '></td>') +
             '<td class="desc" title="' + U.esc(x.nome || '') + '">' + U.esc((x.nome || '—').slice(0, 26)) + '</td>' +
-            '<td class="mono sub">' + U.esc(x.doc) + '</td>' +
+            '<td class="mono sub"' + (x.arquivo ? ' title="' + U.esc(x.arquivo) + '"' : '') + '>' + U.esc(x.doc) + '</td>' +
             '<td class="sub">' + U.esc(x.centro) + (x.codigo ? ' · ' + U.esc(x.codigo) : '') + '</td>' +
             '<td class="mono"><b>' + (x.competencia ? U.fComp(x.competencia) : '—') + '</b></td>' +
             '<td class="num">' + U.brl(x.valor) +
@@ -1807,7 +1841,8 @@ ERP.conciliacao = (function () {
               (x.outroMes ? '<div class="sub erro">outra competência</div>' : '') + '</td>' +
             '<td class="acoes"><button class="btn-sm ' + (x.outroMes ? 'btn-cancelar' : 'btn-pagar') +
               '" data-bs="' + x.id + '" data-tipo="' + x.tipo + '"' +
-              (x.outroMes ? ' data-aviso="1"' : '') + '>Vincular</button></td></tr>';
+              (x.outroMes ? ' data-aviso="1"' : '') + (x.tipo === 'historico' ? ' data-hist="1"' : '') + '>' +
+              (x.tipo === 'historico' ? 'Reabrir e vincular' : 'Vincular') + '</button></td></tr>';
         }).join('')
           : '<tr><td colspan="9" class="vazio"><strong>Nada com esse texto.</strong></td></tr>') +
         '</tbody></table>';
@@ -1882,6 +1917,9 @@ ERP.conciliacao = (function () {
           if (this.dataset.aviso &&
               !confirm('Esta parcela vence em outra competência. Vincular aqui dá baixa ' +
                        'no mês errado. Confirmar mesmo assim?')) return;
+          if (this.dataset.hist &&
+              !confirm('Este título veio do histórico importado e está marcado como pago só no papel. ' +
+                       'Vincular desfaz essa baixa de papel e registra o pagamento real com esta linha do extrato. Confirmar?')) return;
           const tipo = this.dataset.tipo, alvo = this.dataset.bs;
           if (tipo === 'devolucao_titulo') {
             return ERP.app.modal({
@@ -1921,6 +1959,9 @@ ERP.conciliacao = (function () {
     };
 
     ERP.app.modal({
+      /* v349: largo — a tabela tem 9 colunas e o botão Vincular ficava
+         para fora, obrigando a arrastar para o lado. */
+      largo: true,
       titulo: 'Buscar título · ' + U.brl(Math.abs(l.valor)) + ' em ' + U.fData(l.data),
       corpo:
         '<div class="resumo-linha"><span>Histórico</span><span class="v">' + U.esc(l.memo) + '</span></div>' +
@@ -1929,7 +1970,15 @@ ERP.conciliacao = (function () {
               '<button class="btn-sm btn-aprovar" data-modo="receber">Contas a receber</button>' +
               '<button class="btn-sm" data-modo="pam">Buscar devolução (pago a mais)</button>' +
               '<button class="btn-sm" data-modo="pago">Buscar título pago (devolução)</button></div>'
-          : '') +
+          : '<div id="bs-modo-s" class="ap-acoes" style="margin:6px 0">' +
+              '<button class="btn-sm btn-aprovar" data-modo="receber">Títulos em aberto</button>' +
+              '<button class="btn-sm" data-modo="historico">Pagos no histórico importado</button></div>' +
+            '<div id="bs-hist-filtro" style="display:none"><label>Importação</label><select id="bs-hist-arq">' +
+              '<option value="">todas as importações de histórico</option>' +
+              S.arquivosHistorico().map(function (a) {
+                return '<option value="' + U.esc(a.arquivo) + '">' + U.esc(a.arquivo.replace(/^Histórico · /, '')) +
+                  ' (' + a.titulos + ' títulos)</option>';
+              }).join('') + '</select></div>') +
         '<label>Filtrar</label><input id="bs-busca" placeholder="nome, documento ou projeto">' +
         '<div id="bs-lista" style="max-height:340px;overflow:auto;margin-top:8px"></div>' +
         '<div class="ajuda">A lista vem ordenada pela proximidade do valor. Não achou? ' +
@@ -1945,9 +1994,12 @@ ERP.conciliacao = (function () {
         U.el('bs-busca').addEventListener('input', function () { desenha(this.value); });
         U.el('bs-mutuo').addEventListener('click', function () { ERP.app.fecharModal(); mutuo(id); });
         U.el('bs-socio').addEventListener('click', function () { ERP.app.fecharModal(); socio(id); });
-        if (U.el('bs-modo')) U.el('bs-modo').querySelectorAll('button').forEach(function (b) {
-          b.addEventListener('click', function () { modo = this.dataset.modo; desenha(U.val('bs-busca')); });
+        ['bs-modo', 'bs-modo-s'].forEach(function (seg) {
+          if (U.el(seg)) U.el(seg).querySelectorAll('button').forEach(function (b) {
+            b.addEventListener('click', function () { modo = this.dataset.modo; desenha(U.val('bs-busca')); U.el('bs-busca').focus(); });
+          });
         });
+        if (U.el('bs-hist-arq')) U.el('bs-hist-arq').addEventListener('change', function () { desenha(U.val('bs-busca')); });
       }
     });
   }
