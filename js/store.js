@@ -4854,7 +4854,7 @@ ERP.store = (function () {
       tomador_documento: cli.documento || '', tomador_nome: cli.nome || '',
       tomador_endereco: cli.endereco || '', tomador_numero: cli.numero || '',
       tomador_complemento: cli.complemento || '', tomador_bairro: cli.bairro || '',
-      tomador_cidade: cli.cidade || '', tomador_uf: cli.uf || '',
+      tomador_cidade: cli.cidade || '', tomador_uf: ufDoTomador(cli),
       tomador_cep: cli.cep || '', tomador_ibge: cli.codigo_ibge || '',
       tomador_email: cli.email || '',
       /* O TEXTO QUE A PESSOA ESCREVEU, quando ela escreveu um.
@@ -20175,6 +20175,22 @@ ERP.store = (function () {
      senão 30 dias. O dia fixo só vale quando não há prazo
      cadastrado — é assim que a produtividade decide, e mudar isso
      aqui mudaria número de medição fechada. */
+  /* v346: UF DO TOMADOR, LIMPA. O cadastro do GHC-HFB tinha a UF
+     gravada como dois espaços: passava na conferência ("tem UF") e o
+     RPS de Barueri saía com o campo em branco — a prefeitura recusou
+     o arquivo inteiro (erro 244). Espaço não é UF; sem UF digitada,
+     ela sai dos dois primeiros dígitos do código IBGE da cidade. */
+  const UF_IBGE = { 11: 'RO', 12: 'AC', 13: 'AM', 14: 'RR', 15: 'PA', 16: 'AP', 17: 'TO',
+    21: 'MA', 22: 'PI', 23: 'CE', 24: 'RN', 25: 'PB', 26: 'PE', 27: 'AL', 28: 'SE', 29: 'BA',
+    31: 'MG', 32: 'ES', 33: 'RJ', 35: 'SP', 41: 'PR', 42: 'SC', 43: 'RS',
+    50: 'MS', 51: 'MT', 52: 'GO', 53: 'DF' };
+  function ufDoTomador(cli) {
+    cli = cli || {};
+    const uf = String(cli.uf || '').trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(uf)) return uf;
+    return UF_IBGE[String(cli.codigo_ibge || '').replace(/\D/g, '').slice(0, 2)] || '';
+  }
+
   function vencimentoPrevistoDe(comp, centroId) {
     if (!comp) return '';
     const c = D.centro(centroId) || {};
@@ -21875,7 +21891,10 @@ ERP.store = (function () {
        setor a setor.) */
     const r = confirmarFaturamentoProdutividade(d);
     if (r.erro) return r;
-    if (!d.autorizar) return Object.assign(r, { sem_produtividade: semProdutividade });
+    if (!d.autorizar) {
+      gravarProtocoloFaturamento(d.centro, d.competencia, d.protocolo);
+      return Object.assign(r, { sem_produtividade: semProdutividade });
+    }
     const a = autorizarFaturamento(d.centro, d.competencia,
       { protocolo: d.protocolo, observacao: d.observacao, sem_produtividade: true });
     if (a.erro) return { erro: 'Valor confirmado, mas a autorização falhou: ' + a.erro, previsao: r.previsao };
@@ -22678,6 +22697,27 @@ ERP.store = (function () {
     if (!g) return centro;
     const ids = projetosDoGrupo(g).slice().sort();
     return ids[0] || centro;
+  }
+
+  /* v347: O PROTOCOLO DIGITADO AO CONFIRMAR (sem autorizar) ERA
+     DESCARTADO — só a autorização o gravava. Agora fica na previsão
+     do faturamento (a âncora, no grupo), que é de onde a revisão e a
+     próxima confirmação o leem. Vazio não apaga o que já havia. */
+  function gravarProtocoloFaturamento(centro, competencia, protocolo) {
+    const p = String(protocolo || '').trim();
+    if (!p) return { ok: true, mudou: false };
+    if (!pode('lancar_faturamento') && !pode('autorizar_faturamento') && !pode('admin')) {
+      return { erro: 'Seu perfil não registra o protocolo do faturamento.' };
+    }
+    const pv = previsaoAncora(centro, competencia);
+    if (!pv) return { ok: true, mudou: false };
+    if (pv.autorizacao_protocolo === p) return { ok: true, mudou: false };
+    pv.autorizacao_protocolo = p;
+    pv.atualizado_em = new Date();
+    pv.atualizado_por = usuario().nome;
+    logar('previsao', pv.id, 'gravou o protocolo do faturamento',
+      ((D.centro(centro) || {}).curto || '') + ' · ' + U.fComp(competencia) + ' · ' + p);
+    return { ok: true, mudou: true };
   }
 
   function previsaoAncora(centro, competencia) {
@@ -27994,7 +28034,7 @@ ERP.store = (function () {
     rotuloRegime,
     criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
-    vencimentoPrevistoDe, origemDoPrazo,
+    vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,
     receberAberto, receberVencido, diasDeAtraso, cancelarReceber, removerNotaRepetida, notasDoFaturamento, alterarPrevisaoRecebimento, saldoReceberDe, vinculosPendentes, vinculosPendentesQtd, confirmarSubstituicao, recusarVinculo,
     previsoesParaVincular, vincularNotaAPrevisao,

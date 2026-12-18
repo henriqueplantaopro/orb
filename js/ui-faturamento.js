@@ -1794,6 +1794,12 @@ ERP.faturamento = (function () {
     const discInicial = S.discriminacaoDaNota(par[0], par[1], grupo, '');
     const discPadrao = S.discriminacaoPadrao(par[0], par[1], grupo, '');
     const anxConf = listaAnexos('es-conf');
+    /* v347: O PROTOCOLO JÁ GRAVADO VEM NO CAMPO. Ele era gravado (na
+       revisão ou numa confirmação anterior) mas este campo abria
+       sempre vazio — a diretoria redigitava o mesmo protocolo em
+       todo lançamento, achando que tinha se perdido. */
+    const dosProt = S.dossieFaturamento(par[0], par[1]) || {};
+    const protAtual = dosProt.erro ? '' : (dosProt.protocolo || '');
     ERP.app.modal({
       titulo: (soLanca ? 'Lançar faturamento · ' : 'Confirmar valor e autorizar · ') + U.esc(nomeGrupo || (l.projeto || {}).curto || ''),
       fecharTxt: 'Cancelar',
@@ -1833,7 +1839,7 @@ ERP.faturamento = (function () {
               '<div><label>Valor global do grupo (R$) *</label>' +
                 '<input class="num" id="es-valor-global" inputmode="decimal" value="' + U.num(totalEspecialidades) + '"></div>' +
               '<div><label>Protocolo / referência do órgão</label>' +
-                '<input id="es-conf-prot" placeholder="ex.: Ofício 55/2026 — medição agosto"></div></div>' +
+                '<input id="es-conf-prot" value="' + U.esc(protAtual) + '" placeholder="ex.: Ofício 55/2026 — medição agosto"></div></div>' +
             '<div class="ajuda">Um valor só para o grupo. Na nota, ele se reparte entre os projetos na ' +
               'proporção da produtividade de cada um.</div>'
         : grupo
@@ -1854,13 +1860,13 @@ ERP.faturamento = (function () {
             '</div>' +
             '<div class="row2" style="margin-top:8px"><div></div>' +
               '<div><label>Protocolo / referência do órgão</label>' +
-                '<input id="es-conf-prot" placeholder="ex.: Ofício 55/2026 — medição agosto"></div></div>'
+                '<input id="es-conf-prot" value="' + U.esc(protAtual) + '" placeholder="ex.: Ofício 55/2026 — medição agosto"></div></div>'
           : '<div class="row2">' +
               '<div><label>Valor confirmado a faturar (R$) *</label>' +
                 '<input class="num" id="es-valor" inputmode="decimal" value="' +
                 U.num(l.valor || (l.previsao || {}).faturamento || 0) + '"></div>' +
               '<div><label>Protocolo / referência do órgão</label>' +
-                '<input id="es-conf-prot" placeholder="ex.: Ofício 55/2026 — medição agosto"></div>' +
+                '<input id="es-conf-prot" value="' + U.esc(protAtual) + '" placeholder="ex.: Ofício 55/2026 — medição agosto"></div>' +
             '</div>') +
         /* A DISCRIMINAÇÃO JÁ VEM PREENCHIDA com o que vai sair se
            ninguém escrever nada. Em branco, a pessoa não tinha como
@@ -1970,6 +1976,7 @@ ERP.faturamento = (function () {
           ? S.valorGlobalDoGrupo(grupo, par[1], U.parseValor(U.val('es-valor-global')), { confirmar: true })
           : S.confirmarFaturamentoEspecialidades(grupo, par[1], lerEspecialidades(), {});
         if (ERP.app.erroDoRetorno(r)) return;
+        S.gravarProtocoloFaturamento(par[0], par[1], U.val('es-conf-prot'));   // v347: sempre na âncora do grupo
         if (autorizar) {
           /* Autoriza por uma especialidade COM VALOR: a etapa do
              grupo é a menor entre elas, e autorizar uma que ficou
@@ -2467,6 +2474,18 @@ ERP.faturamento = (function () {
      para todos. Agora cada arquivo entra numa linha própria, com a sua
      classificação e um ✕ para tirar; o campo de escolher fica sempre
      embaixo, vazio, pronto para o próximo — de qualquer pasta. */
+  /* Sugestão de classificação pelo nome do arquivo — só sugere; a
+     pessoa troca na linha se não for. Sem pista, fica "Sem classificação". */
+  function tipoPeloNome(nome) {
+    const n = String(nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (/boleto/.test(n)) return 'boleto';
+    if (/escala/.test(n)) return 'escala';
+    if (/medic|relatorio/.test(n)) return 'medicao';
+    if (/oficio|e-?mail|autoriza/.test(n)) return 'oficio';
+    if (/(^|[^a-z])af([^a-z]|$)|fornecimento/.test(n)) return 'af';
+    return 'outro';
+  }
+
   function listaAnexos(pref) {
     const itens = [];
     const opcoes = function (sel) {
@@ -2493,27 +2512,65 @@ ERP.faturamento = (function () {
         b2.addEventListener('click', function () { itens.splice(+this.getAttribute('data-anx-tirar'), 1); desenhar(); });
       });
       const rot = U.el(pref + '-rot');
-      if (rot) rot.textContent = itens.length ? '+ Anexar outro documento' : 'Escolher arquivo';
+      if (rot) rot.textContent = itens.length ? '+ Anexar mais (' + itens.length + ' na lista)' : 'Escolher arquivos';
     }
     return {
-      html: '<div id="' + pref + '-lista" class="anx-lista"></div>' +
-        '<label class="btn-sm anx-escolher" style="display:inline-block;cursor:pointer;margin-top:4px">' +
-          '<span id="' + pref + '-rot">Escolher arquivo</span>' +
-          '<input type="file" id="' + pref + '-arq" style="display:none"></label>',
+      /* v346: VÁRIOS DE UMA VEZ E ARRASTANDO. O faturamento do HGB
+         tem 16 arquivos; um por vez era burocracia. Agora: marcar
+         vários na janela de escolher (Ctrl/Shift) OU arrastar da pasta
+         para a área tracejada. Cada um continua numa linha própria,
+         com a sua classificação — e escolher de novo SOMA à lista. */
+      html: '<div id="' + pref + '-zona" class="anx-zona">' +
+          '<div id="' + pref + '-lista" class="anx-lista"></div>' +
+          '<label class="btn-sm anx-escolher" style="display:inline-block;cursor:pointer;margin-top:4px">' +
+            '<span id="' + pref + '-rot">Escolher arquivos</span>' +
+            '<input type="file" multiple id="' + pref + '-arq" style="display:none"></label>' +
+          '<span class="ajuda" style="margin-left:8px">ou arraste os arquivos para cá (vários de uma vez)</span>' +
+        '</div>',
       ligar: function () {
         const inp = U.el(pref + '-arq');
         if (!inp) return;
-        inp.addEventListener('change', function () {
-          const f = this.files && this.files[0];
-          if (f) {
+        const juntar = function (files) {
+          const rep = [];
+          Array.prototype.slice.call(files || []).forEach(function (f) {
             /* o mesmo arquivo duas vezes é engano, não intenção */
-            const rep = itens.some(function (it) { return it.file.name === f.name && it.file.size === f.size; });
-            if (rep) ERP.app.aviso(f.name + ' já está na lista.', 'erro');
-            else itens.push({ file: f, tipo: 'outro' });
-          }
-          this.value = '';
+            if (itens.some(function (it) { return it.file.name === f.name && it.file.size === f.size; })) rep.push(f.name);
+            else itens.push({ file: f, tipo: tipoPeloNome(f.name) });
+          });
+          if (rep.length) ERP.app.aviso(rep.join(', ') + ' já ' + (rep.length > 1 ? 'estavam' : 'estava') + ' na lista.', 'erro');
           desenhar();
-        });
+        };
+        inp.addEventListener('change', function () { juntar(this.files); this.value = ''; });
+        const zona = U.el(pref + '-zona');
+        if (zona) {
+          ['dragenter', 'dragover'].forEach(function (ev) {
+            zona.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); zona.classList.add('anx-sobre'); });
+          });
+          zona.addEventListener('dragleave', function (e) {
+            if (!zona.contains(e.relatedTarget)) zona.classList.remove('anx-sobre');
+          });
+          zona.addEventListener('drop', function (e) {
+            e.preventDefault(); e.stopPropagation();
+            zona.classList.remove('anx-sobre');
+            juntar(e.dataTransfer && e.dataTransfer.files);
+          });
+          zona.__juntar = juntar;
+        }
+        /* Soltou fora da área tracejada? O navegador abriria o PDF por
+           cima do ORB e o que estava na tela se perdia. Com uma área de
+           anexos aberta, o arquivo vai para ela; sem área, só não abre. */
+        if (!window.__anxSoltarGlobal) {
+          window.__anxSoltarGlobal = true;
+          const temArquivo = function (e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') > -1; };
+          window.addEventListener('dragover', function (e) { if (temArquivo(e)) e.preventDefault(); });
+          window.addEventListener('drop', function (e) {
+            if (!temArquivo(e)) return;
+            e.preventDefault();
+            const zonas = document.querySelectorAll('.anx-zona');
+            const z = zonas[zonas.length - 1];
+            if (z && z.__juntar) z.__juntar(e.dataTransfer.files);
+          });
+        }
       },
       itens: function () { return itens.slice(); }
     };
@@ -2951,8 +3008,9 @@ ERP.faturamento = (function () {
       fecharTxt: 'Cancelar',
       corpo:
         '<label>Documentos *</label>' + anx.html +
-        '<div class="ajuda">Um documento por vez, cada um com a sua classificação. Para mais de um, ' +
-          'clique em <b>+ Anexar outro documento</b> — pode ser de outra pasta.</div>' +
+        '<div class="ajuda">Escolha <b>vários de uma vez</b> (Ctrl ou Shift na janela de arquivos) ou ' +
+          '<b>arraste</b> da pasta. Cada um ganha uma linha com a sua classificação; dá para somar arquivos ' +
+          'de outras pastas escolhendo de novo.</div>' +
         /* v157: o cliente que exige boleto é lembrado AQUI, que é
            onde a nota está sendo anexada — e não depois, quando o
            financeiro liga perguntando por ele. */
