@@ -932,6 +932,18 @@ ERP.app = (function () {
     return (String(p || '').split('?')[0].split('.').pop() || '').toLowerCase();
   };
 
+  /* v339: abre o arquivo do fechamento de produtividade (documento do
+     título guardado no balde das notas a pagar). */
+  function verArquivoFechamento(doc) {
+    if (!doc) return aviso('Este fechamento não tem arquivo guardado.', 'erro');
+    if (doc.path) return verDocumento({ bucket: ERP.notasPagar.BALDE, path: doc.path, nome: doc.nome,
+      titulo: 'Arquivo do fechamento · ' + (doc.nome || '') });
+    ERP.notasPagar.conteudo(doc).then(function (r) {
+      if (r.erro) return aviso(r.erro, 'erro');
+      window.open(URL.createObjectURL(r.blob), '_blank');
+    });
+  }
+
   async function verDocumento(cfg) {
     const nome = cfg.nome || (cfg.path || '').split('/').pop() || 'documento';
     modal({
@@ -987,7 +999,7 @@ ERP.app = (function () {
     }
   }
 
-  return { init: init, redesenharModulo: redesenharModulo, iniciar: init, aviso: aviso, redesenhar: redesenhar, erroCampo: erroCampo, erroDoRetorno: erroDoRetorno, modal: modal, fecharModal: fecharModal,
+  return { verArquivoFechamento: verArquivoFechamento, init: init, redesenharModulo: redesenharModulo, iniciar: init, aviso: aviso, redesenhar: redesenhar, erroCampo: erroCampo, erroDoRetorno: erroDoRetorno, modal: modal, fecharModal: fecharModal,
            verDocumento: verDocumento,
            abrirModulo: abrirModulo, abrirAba: abrirAba, abrirArea: abrirArea, renderHome: renderHome,
            atualizar: atualizar, atualizarContadores: atualizarContadores };

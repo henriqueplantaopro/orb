@@ -156,6 +156,8 @@ ERP.aprovacoes = (function () {
                   (aprovador
                     ? '<button class="btn-sm btn-pagar" type="button" data-autgrupo="' + g.chave + '">Aprovar todos</button>'
                     : '') +
+                  (S.arquivoDoFechamento({ parcelas: g.pagamentos.map(function (x) { return x.parcela_id; }) })
+                    ? '<button class="btn-sm" type="button" data-aparq="' + g.chave + '" title="Abrir o arquivo que gerou esta produtividade">Ver arquivo</button>' : '') +
                   '<button class="btn-sm" type="button" data-apgrupo="' + g.chave + '">' +
                     (apAbertos.has(g.chave) ? 'Fechar' : 'Ver médicos') + '</button>' +
                 '</span></label>';
@@ -262,7 +264,10 @@ ERP.aprovacoes = (function () {
               '<span class="num quanto">' + U.brl(p.valor) + '</span>' +
               '<span class="meio">' + U.esc(meioDe(p)) + '</span>' +
               '<span>' + crachaSituacao(p.status) + '</span>' +
-              '<button class="btn-sm" data-ver="' + p.id + '" type="button">Ver</button>' +
+              '<span style="white-space:nowrap;display:flex;gap:3px">' +
+                (p.origem === 'produtividade' && S.arquivoDoFechamento({ parcelas: [p.id] })
+                  ? '<button class="btn-sm" data-aparqp="' + p.id + '" type="button" title="Abrir o arquivo que gerou esta produtividade">Arquivo</button>' : '') +
+                '<button class="btn-sm" data-ver="' + p.id + '" type="button">Ver</button></span>' +
             '</label>';
           }).join('') +
         '</div>';
@@ -275,6 +280,13 @@ ERP.aprovacoes = (function () {
   function ligarGrupos(pagtos, aprovador) {
     const box = U.el('ap-saida');
     const ag = S.agruparPagamentos(pagtos);
+    box.querySelectorAll('[data-aparq]').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        const g = S.agruparPagamentos(pagtos).grupos.find(function (x) { return x.chave === b.dataset.aparq; });
+        ERP.app.verArquivoFechamento(g && S.arquivoDoFechamento({ parcelas: g.pagamentos.map(function (x) { return x.parcela_id; }) }));
+      });
+    });
     box.querySelectorAll('[data-apgrupo]').forEach(function (b) {
       b.addEventListener('click', function (ev) {
         ev.preventDefault();
@@ -414,6 +426,12 @@ ERP.aprovacoes = (function () {
       b.addEventListener('click', function (e) {
         e.preventDefault();
         ERP.contas.verDetalhe(this.dataset.ver);
+      });
+    });
+    box.querySelectorAll('[data-aparqp]').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        ERP.app.verArquivoFechamento(S.arquivoDoFechamento({ parcelas: [b.dataset.aparqp] }));
       });
     });
     if (U.el('ap-todos')) {
