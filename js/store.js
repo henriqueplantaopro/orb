@@ -21978,6 +21978,41 @@ ERP.store = (function () {
   /* Estimativa editada direto na esteira: quem opera produtividade e
      faturamento, a diretoria e a administração. Para o grupo, o valor
      é o global — nunca por especialidade. */
+  /* v350: VALOR A FATURAR CORRIGIDO NA REVISÃO ("Ver / editar").
+     Estimativa continua estimativa; valor já confirmado continua
+     confirmado (reconfirmado por quem corrige, como no "Confirmar
+     valor"); se já estava autorizado, a autorização passa a valer
+     para o valor novo. Nota emitida trava, como o resto da revisão. */
+  function alterarValorFaturamento(centro, competencia, valor) {
+    if (!pode('autorizar_faturamento') && !pode('admin')) {
+      return { erro: 'Só quem responde pelo faturamento corrige o valor a faturar.' };
+    }
+    valor = Math.round((Number(valor) || 0) * 100) / 100;
+    if (!(valor >= 0)) return { erro: 'Valor inválido.' };
+    const emitida = st.receber.some(function (r) {
+      return r.centro === centro && r.competencia === competencia &&
+        ['nota', 'fatura'].indexOf(r.origem) > -1 && ['cancelado', 'substituido'].indexOf(r.status) < 0;
+    });
+    if (emitida) return { erro: 'Esta competência já tem nota emitida — o valor não muda mais por aqui.' };
+    const pv = previsaoDe(centro, competencia);
+    const antes = pv ? pv.faturamento || 0 : 0;
+    if (pv && Math.abs(antes - valor) < 0.005) return { ok: true, mudou: false };
+    let r;
+    if (pv && pv.status === 'confirmada_prod') {
+      if (!(valor > 0)) return { erro: 'Valor confirmado não pode ir a zero por aqui — use "Não tem faturamento" na esteira.' };
+      r = confirmarFaturamentoProdutividade({ centro: centro, competencia: competencia, faturamento: valor,
+        produtividade: pv.produtividade, forcar: true, lote: pv.lote_produtividade || null });
+      if (r.erro) return r;
+      if (r.previsao.autorizado_em) r.previsao.autorizado_valor = valor;
+    } else {
+      r = editarEstimativaEsteira({ centro: centro, competencia: competencia, faturamento: valor });
+      if (r.erro) return r;
+    }
+    logar('previsao', r.previsao.id, 'corrigiu o valor a faturar na revisão',
+      ((D.centro(centro) || {}).curto || '') + ' · ' + U.fComp(competencia) + ' · ' + U.brl(antes) + ' → ' + U.brl(valor));
+    return { ok: true, mudou: true, previsao: r.previsao };
+  }
+
   function editarEstimativaEsteira(d) {
     if (!pode('autorizar_faturamento') && !pode('admin') && !pode('cancelar')) {
       return { erro: 'Só quem responde pelo faturamento, a diretoria ou a administração altera a estimativa.' };
@@ -28107,7 +28142,7 @@ ERP.store = (function () {
     rotuloRegime,
     criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
-    vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento, parcelasHistoricoPagas, arquivosHistorico,
+    vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento, parcelasHistoricoPagas, arquivosHistorico, alterarValorFaturamento,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,
     receberAberto, receberVencido, diasDeAtraso, cancelarReceber, removerNotaRepetida, notasDoFaturamento, alterarPrevisaoRecebimento, saldoReceberDe, vinculosPendentes, vinculosPendentesQtd, confirmarSubstituicao, recusarVinculo,
     previsoesParaVincular, vincularNotaAPrevisao,
