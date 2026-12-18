@@ -13345,4 +13345,28 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('competência da NF não passa do mês da emissão', uf.indexOf('não pode ser depois do mês da emissão') > -1, '');
   verificar('cadastro do cliente tem "só aceita competência do mês da emissão"', uc.indexOf('id="cl-nfcomp"') > -1 && uc.indexOf('nf_comp_emissao:') > -1, '');
 }
+
+/* v343: mudar a competência de um faturamento */
+{
+  const fs = require('fs');
+  const uf = fs.readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
+  verificar('dossiê do faturamento tem "Mudar competência"', uf.indexOf("txt: 'Mudar competência'") > -1, '');
+  verificar('janelas de faturamento mostram o cliente que exige competência da emissão', uf.indexOf('blocoClienteFaturado(clienteDaRef(par[0]), par[1])') > -1 && uf.indexOf('blocoClienteFaturado(d.cliente, d.competencia)') > -1, '');
+  S.setUsuario('u5');
+  const cid = (D.centros.find(function (c) { return c.tipo === 'projeto' && !c.grupo_faturamento; }) || {}).id;
+  if (cid) {
+    S.st.previsoes.push({ id: 'pvT1', centro: cid, competencia: '2031-11', faturamento: 100, status: 'confirmada_prod', anexos: [{ id: 'a', nome: 'x.pdf', path: 'p/x.pdf' }], data: '2031-12-31' });
+    S.st.previsoes.push({ id: 'pvT0', centro: cid, competencia: '2031-10', faturamento: 90, status: 'estimada', data: '2031-11-30' });
+    S.st.receber.push({ id: 'rcT1', centro: cid, competencia: '2031-11', origem: 'nota', status: 'faturado', numero: '9', valor_bruto: 100, vencimento: '2032-01-05' });
+    const r = S.moverCompetenciaFaturamento({ centro: cid, de: '2031-11', para: '2031-10' });
+    const pv = S.st.previsoes.find(function (x) { return x.id === 'pvT1'; }), pv0 = S.st.previsoes.find(function (x) { return x.id === 'pvT0'; });
+    const rc = S.st.receber.find(function (x) { return x.id === 'rcT1'; });
+    verificar('faturamento vai para outubro com documento e nota', !r.erro && pv.competencia === '2031-10' && rc.competencia === '2031-10' && pv0.competencia === '2031-11' && pv.data === '2031-11-30' && rc.vencimento === '2032-01-05', JSON.stringify(r));
+    S.st.previsoes.push({ id: 'pvT2', centro: cid, competencia: '2031-09', faturamento: 50, status: 'confirmada_prod' });
+    const r2 = S.moverCompetenciaFaturamento({ centro: cid, de: '2031-10', para: '2031-09' });
+    verificar('destino com faturamento é recusado', !!r2.erro, JSON.stringify(r2));
+    S.st.previsoes = S.st.previsoes.filter(function (x) { return ['pvT0', 'pvT1', 'pvT2'].indexOf(x.id) < 0; });
+    S.st.receber = S.st.receber.filter(function (x) { return x.id !== 'rcT1'; });
+  }
+}
 concluir();

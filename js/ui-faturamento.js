@@ -1723,9 +1723,16 @@ ERP.faturamento = (function () {
     return '<td class="col-cnpj mono"' + (l.cliente_nome ? ' title="' + U.esc(l.cliente_nome) + '"' : '') + '>' +
       (l.cliente_documento ? U.esc(U.cnpj(l.cliente_documento)) : '<span class="erro">sem CNPJ</span>') + '</td>';
   }
-  function blocoClienteFaturado(cli) {
+  function blocoClienteFaturado(cli, competencia) {
     cli = cli || {};
-    return '<div class="cliente-faturado' + (!cli.nome || !cli.documento ? ' erro' : '') + '">' +
+    /* v343: o cliente que só aceita NF com a competência do mês da
+       emissão aparece AQUI, em toda janela de faturamento. */
+    const avisoComp = cli.nf_comp_emissao
+      ? '<div class="aviso" style="margin:6px 0 0;padding:6px 8px">Este cliente <b>só aceita NF com a competência do mês da emissão</b>. ' +
+          'Na emissão pelo Emissor Nacional a nota sai com a data do dia' +
+          (competencia ? '; no ORB o faturamento continua em <b>' + U.fComp(competencia) + '</b>' : '') + '.</div>'
+      : '';
+    return '<div class="cliente-faturado' + (!cli.nome || !cli.documento ? ' erro' : '') + '">' + avisoComp +
       '<div class="sub">Cliente que vai ser faturado</div>' +
       (cli.nome
         ? '<div class="nome">' + U.esc(cli.nome) + '</div>' +
@@ -1791,7 +1798,7 @@ ERP.faturamento = (function () {
       titulo: (soLanca ? 'Lançar faturamento · ' : 'Confirmar valor e autorizar · ') + U.esc(nomeGrupo || (l.projeto || {}).curto || ''),
       fecharTxt: 'Cancelar',
       corpo:
-        blocoClienteFaturado(clienteDaRef(par[0])) +
+        blocoClienteFaturado(clienteDaRef(par[0]), par[1]) +
         '<div class="resumo-linha"><span>Competência</span><span class="v">' + U.fComp(par[1]) + '</span></div>' +
         (grupo ? '<div class="resumo-linha"><span>Faturamento</span><span class="v">nota única · ' +
           U.esc(nomeGrupo) + (nomeGrupo !== grupo ? ' <span class="sub">(' + U.esc(grupo) + ')</span>' : '') +
@@ -2538,6 +2545,31 @@ ERP.faturamento = (function () {
     });
   }
 
+  /* v343: leva o faturamento inteiro para outra competência. */
+  function mudarCompetenciaFaturamento(centro, competencia, d) {
+    const nome = (d && (d.grupo || (d.projeto || {}).curto)) || (D.centro(centro) || {}).curto || '';
+    ERP.app.modal({
+      titulo: 'Mudar a competência · ' + U.esc(nome),
+      fecharTxt: 'Cancelar',
+      corpo: '<div class="ajuda">Vai tudo junto para o mês escolhido, no mesmo projeto e cliente: valor, documentos, ' +
+          'texto da nota, autorização e a nota/fatura já lançada no contas a receber' + (d && d.grupo ? ', de todos os setores do grupo' : '') + '. ' +
+          'O fechamento da produtividade não vai junto — ele muda em Produtividade › Lançamentos › Editar.</div>' +
+        '<div class="row2"><div><label>De</label><input value="' + U.fComp(competencia) + '" disabled></div>' +
+        '<div><label for="mc-para">Para</label><input type="month" id="mc-para"></div></div>' +
+        '<label for="mc-motivo">Motivo</label><input id="mc-motivo" placeholder="ex.: lançado no mês errado">',
+      acoes: [{ txt: 'Mudar competência', cls: 'btn-aprovar', fn: function () {
+        const para = U.val('mc-para');
+        if (!para) return ERP.app.aviso('Escolha a competência de destino.', 'erro');
+        const r = S.moverCompetenciaFaturamento({ centro: centro, de: competencia, para: para, motivo: U.val('mc-motivo') });
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal(); ERP.app.fecharModal();
+        ERP.app.aviso('Faturamento movido de ' + U.fComp(competencia) + ' para ' + U.fComp(para) + ' (' +
+          r.previsoes + ' previsão(ões), ' + r.receber + ' título(s) do a receber).', 'ok');
+        if (typeof renderEsteira === 'function') renderEsteira(); else ERP.app.redesenharModulo && ERP.app.redesenharModulo();
+      } }]
+    });
+  }
+
   function revisarFaturamento(ref, rascunho) {
     const par = String(ref).split('|');
     const d = S.dossieFaturamento(par[0], par[1]);
@@ -2584,7 +2616,7 @@ ERP.faturamento = (function () {
         ' · ' + U.fComp(d.competencia),
       fecharTxt: 'Fechar',
       corpo:
-        blocoClienteFaturado(d.cliente) +
+        blocoClienteFaturado(d.cliente, d.competencia) +
         (naoEdita ? '<div class="ajuda">' + naoEdita + '</div>' : '') +
         linha('Emite esta nota', '<b>' + U.esc(d.empresa_apelido) + '</b> <span class="sub">(' +
           U.esc(d.empresa_origem) + ')</span>') +
@@ -2770,7 +2802,9 @@ ERP.faturamento = (function () {
                   (e.detalhe ? ' · ' + U.esc(String(e.detalhe).slice(0, 110)) : '') + '</span></li>';
               }).join('') + '</ul></div>'
           : ''),
-      acoes: edita
+      acoes: (S.podeMover('faturamento') || S.pode('autorizar_faturamento') ? [{ txt: 'Mudar competência', cls: 'btn-sm', fn: function () {
+          mudarCompetenciaFaturamento(par[0], par[1], d);
+        } }] : []).concat(edita
         ? [{ txt: 'Gravar alterações', cls: 'btn-aprovar', fn: function () {
             /* O VALOR POR SETOR PRIMEIRO, e tudo-ou-nada: se ele for
                recusado (nota emitida, setor fora do grupo), nada mais
@@ -2813,7 +2847,7 @@ ERP.faturamento = (function () {
             ERP.app.aviso((r.mudou.length ? 'Gravado: ' + r.mudou.join(', ') + '.' : 'Nada mudou.') +
               (d.grupo && !dpois.erro ? ' Total do ' + d.grupo + ': ' + U.brl(dpois.valor) + '.' : ''), 'ok');
           } }]
-        : [],
+        : []),
       aoAbrir: function () { ligarRevisao(par, d); aplicarRascunho(rascunho); }
     });
   }
@@ -5625,5 +5659,5 @@ ERP.faturamento = (function () {
        exatamente aqui — no que a tela faz ao salvar, não no store,
        que estava certo. Prova que chama o store direto não vê esse
        defeito: foi o que deixou ele passar. */
-    abrirCliente: abrirCliente };
+    abrirCliente: abrirCliente, revisarFaturamento: revisarFaturamento, confirmarEAutorizar: confirmarEAutorizar };
 })();
