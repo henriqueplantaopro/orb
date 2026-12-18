@@ -13322,4 +13322,27 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     S.editarReceber(rr.id, { competencia: c0 });
   }
 }
+
+/* v341: NF do médico sobrevive à substituição do fechamento */
+{
+  const fs = require('fs');
+  const pr = fs.readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  verificar('gerar herda as NFs do fechamento substituído', /herdarNotasDoFechamentoAnterior\(centro, comp, tituloIds\)/.test(pr), '');
+  verificar('lista de fechamentos tem "Trazer NFs do anterior"', pr.indexOf('data-lp-herdar') > -1, '');
+  verificar('número do fechamento (FECH-) não conta como NF', /docDeNota = d => !!d && !\/\^FECH-\/i/.test(fs.readFileSync(__dirname + '/js/store.js', 'utf8')), '');
+}
+
+/* v342: competência da NF diferente da do sistema */
+{
+  const fs = require('fs');
+  const dps = fs.readFileSync(__dirname + '/js/dps-nacional.js', 'utf8');
+  const uf = fs.readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
+  const uc = fs.readFileSync(__dirname + '/js/ui-cadastros.js', 'utf8');
+  verificar('dCompet usa a competência da NF quando informada', dps.indexOf("dataCompetencia(it.competencia_nf || it.competencia, dhEmi)") > -1, '');
+  verificar('competência da NF no mês da emissão sai com a data de hoje', require(__dirname + '/js/dps-nacional.js').dataCompetencia('2026-12', '2026-12-18') === '2026-12-18', '');
+  verificar('sem a opção, a NF de novembro sai 30/11', require(__dirname + '/js/dps-nacional.js').dataCompetencia('2026-11', '2026-12-18') === '2026-11-30', '');
+  verificar('modal de emissão tem a opção por nota', uf.indexOf('data-nn-cnf=') > -1 && uf.indexOf('data-nn-cnfm=') > -1, '');
+  verificar('competência da NF não passa do mês da emissão', uf.indexOf('não pode ser depois do mês da emissão') > -1, '');
+  verificar('cadastro do cliente tem "só aceita competência do mês da emissão"', uc.indexOf('id="cl-nfcomp"') > -1 && uc.indexOf('nf_comp_emissao:') > -1, '');
+}
 concluir();

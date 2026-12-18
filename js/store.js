@@ -4969,6 +4969,7 @@ ERP.store = (function () {
     const emp = empresaEmissora(item.centro, item.competencia);
     const registro = { ambiente: opcoes.ambiente || 'producao', chave: nota.chave, numero: nota.numero,
       emissao: nota.emissao, referencia: item.referencia, competencia: item.competencia, valor: item.valor,
+      competencia_nf: item.competencia_nf || null,
       empresa: emp, em: new Date(), por: (usuario() || {}).nome };
     st.nfseNacional = st.nfseNacional || [];
     st.nfseNacional.push(registro);
@@ -4976,7 +4977,7 @@ ERP.store = (function () {
       logar('conta_receber', item.referencia, 'emitiu NFS-e de TESTE (produção restrita)', 'nº ' + nota.numero + ' · ' + U.brl(item.valor));
       return { ok: true, teste: true };
     }
-    const extra = { nf_chave: nota.chave, empresa: emp, nf_padrao: 'nacional',
+    const extra = { nf_chave: nota.chave, empresa: emp, nf_padrao: 'nacional', competencia_nf: item.competencia_nf || null,
       retencoes: item.retencoes || [], valor_retido: Math.round((item.retencoes || []).reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100 };
     const ref = String(item.referencia || '');
     const res = item.grupo || ref.indexOf('grupo:') === 0
@@ -11333,6 +11334,89 @@ ERP.store = (function () {
     logar('produtividade', centro, 'substituiu fechamento de produtividade',
       U.fComp(competencia) + ' · ' + resultado.cancelados + ' fechamento(s) anterior(es) cancelado(s) · ' + motivo);
     return Object.assign({ ok: true }, resultado);
+  }
+
+  /* ── A NF DO MÉDICO SOBREVIVE À SUBSTITUIÇÃO (v341) ─────
+
+     Substituir o fechamento cancela os títulos antigos e cria novos.
+     A NF que já tinha sido anexada ao médico (número, chave, arquivo,
+     outros documentos) ficava no título cancelado — e o novo nascia
+     "sem NF", obrigando a anexar tudo de novo.
+
+     Aqui o título novo herda a nota do título cancelado do MESMO
+     médico, no MESMO projeto e competência. Só preenche quem ainda
+     não tem nota; nada é tirado do antigo (o histórico fica). Quando
+     o valor do médico mudou, a nota vem do mesmo jeito e o médico é
+     listado para conferência — a nota pode não bater mais. */
+  /* NF de verdade: o número do FECHAMENTO ("FECH-HPM-2026-09") ia no
+     campo da nota nas versões antigas — não é nota do médico. */
+  const docDeNota = d => !!d && !/^FECH-/i.test(String(d));
+  const temNfReal = p => docDeNota(p.doc) || !!p.chave || (function () { const a = anexoDaParcela(p); return !!(a && !a.so_nome); })();
+  function notasHerdaveis(centro, competencia, tituloIds) {
+    const vivos = {};
+    (tituloIds || []).forEach(function (id) { vivos[id] = true; });
+    const antigos = (st.lotesProdutividade || []).filter(function (l) {
+      return l.cancelado && l.centro === centro && l.competencia === competencia;
+    }).sort(function (a, b) { return String(b.cancelado_em || '').localeCompare(String(a.cancelado_em || '')); });
+    if (!antigos.length) return [];
+    const porCredor = {};
+    antigos.forEach(function (l) {
+      (l.titulo_ids || []).forEach(function (tid) {
+        if (vivos[tid]) return;
+        const t = tituloPorId(tid);
+        if (!t || !t.credor || porCredor[t.credor]) return;
+        const ps = parcelasDoTituloIdx(tid);
+        const p0 = ps.find(temNfReal);
+        const docs = (t.documentos || []).filter(function (d) { return d.tipo !== 'fechamento'; });
+        if (!p0 && !docs.length) return;
+        porCredor[t.credor] = { titulo: t, parcela: p0 || null, docs: docs,
+          valor: ps.reduce(function (a, p) { return a + (p.valor || 0); }, 0) };
+      });
+    });
+    const out = [];
+    (tituloIds || []).forEach(function (tid) {
+      const t = tituloPorId(tid);
+      if (!t || !porCredor[t.credor]) return;
+      const ps = parcelasDoTituloIdx(tid).filter(function (p) { return p.status !== 'cancelado'; });
+      if (!ps.length) return;
+      const jaTem = ps.some(temNfReal);
+      const docsNovos = porCredor[t.credor].docs.filter(function (d) {
+        return !(t.documentos || []).some(function (x) { return (x.path && x.path === d.path) || (x.nome === d.nome && x.tipo === d.tipo); });
+      });
+      if (jaTem && !docsNovos.length) return;
+      out.push({ titulo: t, parcelas: ps, de: porCredor[t.credor], nota: !jaTem, docs: docsNovos,
+        valor: ps.reduce(function (a, p) { return a + (p.valor || 0); }, 0) });
+    });
+    return out;
+  }
+  function herdarNotasDoFechamentoAnterior(centro, competencia, tituloIds) {
+    if (!podeMover('produtividade') && !pode('lancar')) return { erro: 'Seu perfil não altera dados de nota fiscal.' };
+    if (!projetoVisivelProdutividade(centro)) return { erro: 'Este projeto não está entre os seus.' };
+    const lista = notasHerdaveis(centro, competencia, tituloIds);
+    const r = { ok: true, n: 0, valor_mudou: [] };
+    lista.forEach(function (h) {
+      const nome = (D.credor(h.titulo.credor) || {}).nome || '';
+      if (h.nota && h.de.parcela) {
+        const a = h.de.parcela;
+        h.parcelas.forEach(function (p) {
+          p.doc = docDeNota(a.doc) ? a.doc : (p.doc || null); p.chave = a.chave || p.chave || null;
+          if (a.arquivo) p.arquivo = a.arquivo;
+          if (a.arquivo_dados) p.arquivo_dados = a.arquivo_dados;
+          if (temNfReal(p)) p.sem_nf = false;
+        });
+      }
+      if (h.docs.length) {
+        h.titulo.documentos = (h.titulo.documentos || []).concat(h.docs.map(function (d) {
+          return Object.assign({}, d, { id: novoId('dt'), herdado_de: h.de.titulo.id });
+        }));
+      }
+      r.n++;
+      if (Math.abs(h.valor - h.de.valor) > 0.004) r.valor_mudou.push(nome + ' (' + U.brl(h.de.valor) + ' → ' + U.brl(h.valor) + ')');
+      logar('parcela', h.parcelas[0].id, 'manteve a NF do fechamento substituído',
+        nome + ' · ' + (h.de.parcela && docDeNota(h.de.parcela.doc) ? 'NF ' + h.de.parcela.doc : 'documentos') +
+        ' · do título ' + h.de.titulo.id);
+    });
+    return r;
   }
 
   /* Confirmação da produtividade pela gestora: enquanto o fechamento
@@ -22332,6 +22416,7 @@ ERP.store = (function () {
       /* vindos da importação do portal (v237): a nota já tem número,
          chave, tomador e retenção */
       cliente_doc: d.cliente_doc || undefined, nf_chave: d.nf_chave || undefined,
+      competencia_nf: d.competencia_nf || undefined,
       valor_retido: d.valor_retido || 0, retencoes: d.retencoes || undefined,
       retencao_origem: d.retencao_origem || undefined,
       competencia_presumida: d.competencia_presumida || undefined,
@@ -23809,6 +23894,8 @@ ERP.store = (function () {
       /* v248: empresa que EMITIU a nota (Novaped, filial…), quando a
          nota diz — o projeto pode ser de outra. */
       empresa: d.empresa || null, nf_padrao: d.nf_padrao || null,
+      /* v342: competência impressa na NF, quando difere da do sistema */
+      competencia_nf: d.competencia_nf || null,
       cliente_doc: d.cliente_doc, cliente_nome: d.cliente_nome,
       centro: d.centro || null, conta: d.conta || '1.01',
       competencia: d.competencia, competencia_presumida: !!d.competencia_presumida,
@@ -27841,7 +27928,7 @@ ERP.store = (function () {
     criarRequisicao, mudarStatusCompra, enviarPedido, valorEstimadoCompra, compras, compra, pedidosAbertos,
     aprovarRequisicao, registrarCotacao, totalCotado, aprovarCompra, emailDoPedido,
     registrarLoteProdutividade, lotesProdutividade, cancelarLoteProdutividade,
-    anexarOrigemProdutividade, arquivoDoFechamento, podeEditarReceber,
+    anexarOrigemProdutividade, arquivoDoFechamento, podeEditarReceber, notasHerdaveis, herdarNotasDoFechamentoAnterior,
     confirmarLoteProdutividade, bloquearPagamentoMedico, liberarPagamentoMedico, situacaoLoteProdutividade,
     substituirFechamento, editarLoteProdutividade, confirmarMedicoProdutividade, desfazerConfirmacaoMedico,
     desconfirmarLoteProdutividade, voltarFaturamentoParaPrevisao, fechamentosVivosDe, fechamentosSemTitulos, compararFechamento,

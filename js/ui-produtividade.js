@@ -970,6 +970,8 @@ ERP.produtividade = (function () {
             '<td class="acoes"><button class="btn-sm ' + (l.cancelado ? '' : conf.confirmado ? 'btn-conf' : 'btn-naoconf') +
               '" data-lp-ver="' + l.id + '">' +
               (loteAberto === l.id ? 'Fechar' : 'Ver detalhe') + '</button>' +
+              (!l.cancelado && S.notasHerdaveis && S.notasHerdaveis(l.centro, l.competencia, l.titulo_ids || []).length
+                ? '<button class="btn-sm" data-lp-herdar="' + l.id + '" title="Trazer as NFs que estavam anexadas no fechamento substituído">Trazer NFs do anterior</button>' : '') +
               (S.arquivoDoFechamento({ lote: l.id })
                 ? '<button class="btn-sm" data-lp-arq="' + l.id + '" title="Abrir o arquivo que gerou este fechamento">Ver arquivo</button>' : '') +
               (!l.cancelado && !conf.confirmado && S.pode('confirmar_produtividade')
@@ -1805,6 +1807,34 @@ ERP.produtividade = (function () {
     });
     document.querySelectorAll('[data-lp-medico]').forEach(function (b) {
       b.addEventListener('click', function () { detalheMedico(this.dataset.lpMedico); });
+    });
+    document.querySelectorAll('[data-lp-herdar]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const l = S.lotesProdutividade().find(function (x) { return x.id === b.dataset.lpHerdar; });
+        if (!l) return;
+        const lista = S.notasHerdaveis(l.centro, l.competencia, l.titulo_ids || []);
+        ERP.app.modal({
+          titulo: 'Trazer NFs do fechamento substituído',
+          fecharTxt: 'Cancelar',
+          corpo: '<div class="ajuda">Estes médicos tinham NF ou documento anexado no fechamento cancelado de ' +
+            U.fComp(l.competencia) + '. A NF passa para o título atual de cada um; o fechamento antigo fica como está.</div>' +
+            '<table><thead><tr><th>Médico</th><th>NF</th><th class="num">Antes</th><th class="num">Agora</th></tr></thead><tbody>' +
+            lista.map(function (h) {
+              const mudou = Math.abs(h.valor - h.de.valor) > 0.004;
+              return '<tr><td><span class="corta" style="--corta:220px">' + U.esc((D.credor(h.titulo.credor) || {}).nome || '') + '</span></td>' +
+                '<td class="mono">' + U.esc((h.de.parcela && h.de.parcela.doc) || (h.docs.length ? h.docs.length + ' doc.' : '—')) + '</td>' +
+                '<td class="num">' + U.brl(h.de.valor) + '</td><td class="num"' + (mudou ? ' style="color:var(--red,#962d22)"' : '') + '>' +
+                U.brl(h.valor) + '</td></tr>';
+            }).join('') + '</tbody></table>',
+          acoes: [{ txt: 'Trazer ' + lista.length + ' NF(s)', cls: 'btn-aprovar', fn: function () {
+            const r = S.herdarNotasDoFechamentoAnterior(l.centro, l.competencia, l.titulo_ids || []);
+            if (ERP.app.erroDoRetorno(r)) return;
+            ERP.app.fecharModal(); renderLotes();
+            ERP.app.aviso(r.n + ' médico(s) com a NF de volta' +
+              (r.valor_mudou.length ? ' — valor mudou em ' + r.valor_mudou.length + ', confira' : '') + '.', 'ok');
+          } }]
+        });
+      });
     });
     document.querySelectorAll('[data-lp-arq]').forEach(function (b) {
       b.addEventListener('click', function () { ERP.app.verArquivoFechamento(S.arquivoDoFechamento({ lote: this.dataset.lpArq })); });
@@ -4834,6 +4864,10 @@ ERP.produtividade = (function () {
                      'o arquivo de novo — os já lançados são reconhecidos e ficam de fora.'
                    : 'A prévia continua na tela para corrigir e lançar de novo.') + '</div>'
           : '') +
+        (r.herdadas ? '<div class="resumo-linha"><span>NF mantida do fechamento substituído</span><span class="v">' +
+          r.herdadas.n + ' médico(s)</span></div>' +
+          (r.herdadas.valor_mudou.length ? '<div class="aviso" style="margin-top:4px"><b>Valor mudou — confira se a NF ainda vale:</b> ' +
+            r.herdadas.valor_mudou.map(U.esc).join(' · ') + '</div>' : '') : '') +
         (r.complementares ? '<div class="ajuda">' + r.complementares + ' como complemento de fechamento já lançado.</div>' : '') +
         (r.repetidos ? '<div class="ajuda">' + r.repetidos + ' já existiam e foram ignorados.</div>' : '') +
         (r.novos || r.atualizados ? '<div class="ajuda">' +
@@ -5161,6 +5195,14 @@ ERP.produtividade = (function () {
       loteFeito = lotReg;
     }
 
+    /* v341: a NF que já estava anexada ao médico no fechamento
+       substituído passa para o título novo dele. */
+    let herdadas = null;
+    if (tituloIds.length && S.herdarNotasDoFechamentoAnterior) {
+      const rh = S.herdarNotasDoFechamentoAnterior(centro, comp, tituloIds);
+      if (!rh.erro && rh.n) herdadas = rh;
+    }
+
     /* v339: O PDF QUE GEROU O FECHAMENTO SOBE E FICA NOS TÍTULOS. Quem
        aprova abre o arquivo pelo título, pela aprovação ou pela lista
        de fechamentos. Se a subida falhar, os títulos ficam (já estão
@@ -5211,7 +5253,7 @@ ERP.produtividade = (function () {
       comp: comp, feitos: feitos, valor: valorLote, bloqueados: bloqueadosFeitos,
       complementares: complementares, repetidos: repetidos, novos: novos, atualizados: atualizados,
       zerados: zerados, erros: erros, fila: fila, seguir: seguir, loteFeito: !!loteFeito,
-      divergencias: divergencias.length };
+      divergencias: divergencias.length, herdadas: herdadas };
     if (feitos > 0) {
       lote = null;
       mostrarFechar();

@@ -203,7 +203,10 @@
       tag('tpAmb', d.ambiente === 'producao' ? '1' : '2') +
       tag('dhEmi', dhEmi) + tag('verAplic', VER_APLIC) +
       tag('serie', so(d.serie).replace(/^0+(?=\d)/, '')) + tag('nDPS', String(Number(d.numero))) +
-      tag('dCompet', d.dCompet || dataCompetencia(it.competencia, dhEmi)) +
+      /* v342: competência DA NOTA diferente da do sistema — órgão que
+         só aceita a NF com a competência do mês da emissão. No ORB o
+         faturamento continua na competência certa. */
+      tag('dCompet', d.dCompet || dataCompetencia(it.competencia_nf || it.competencia, dhEmi)) +
       tag('tpEmit', '1') + (nt009 ? tag('finNFSe', '0') : '') + tag('cLocEmi', cLocEmi) +
       '<prest>' + tag('CNPJ', so(emp.cnpj)) + tag('fone', so(emp.fone).slice(0, 20)) + tag('email', limpo(emp.email, 80)) +
         '<regTrib>' + tag('opSimpNac', String(emp.op_simp_nac || '1')) + tag('regEspTrib', String(emp.reg_esp_trib || '0')) + '</regTrib>' +
