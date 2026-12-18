@@ -13464,4 +13464,20 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     /let cacheHist = null/.test(conc) && /f\.trim\(\)\.length < 3/.test(conc));
 })();
 
+// ── v350: valor a faturar corrigido na revisão; fechar a revisão grava ──
+(function () {
+  S.setUsuario('u3');
+  S.confirmarFaturamentoProdutividade({ centro: 'pj01', competencia: '2084-02', faturamento: 5000, produtividade: 3000 });
+  const r = S.alterarValorFaturamento('pj01', '2084-02', 5432.1);
+  const pv = S.previsaoDe('pj01', '2084-02');
+  verificar('v350: corrigir o valor confirmado mantém confirmado', !r.erro && pv.faturamento === 5432.1 && pv.status === 'confirmada_prod', JSON.stringify(r.erro || pv.status));
+  const cr = S.contasReceber().filter(x => x.centro === 'pj01' && x.competencia === '2084-02' && x.origem === 'previsao');
+  verificar('v350: o a receber previsto acompanha o valor novo', cr.length && cr.every(x => Math.abs(x.valor_bruto - 5432.1) < 0.01), JSON.stringify(cr.map(x => x.valor_bruto)));
+  S.salvarPrevisao({ centro: 'pj02', competencia: '2084-02', faturamento: 100, produtividade: 0 });
+  const r2 = S.alterarValorFaturamento('pj02', '2084-02', 250);
+  verificar('v350: estimativa corrigida continua estimativa', !r2.erro && S.previsaoDe('pj02', '2084-02').faturamento === 250 && S.previsaoDe('pj02', '2084-02').status !== 'confirmada_prod');
+  const fat = require('fs').readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
+  verificar('v350: fechar a revisão com alteração grava sozinho', /aoFechar: edita \? function/.test(fat) && /id="rv-valor"/.test(fat));
+})();
+
 concluir();

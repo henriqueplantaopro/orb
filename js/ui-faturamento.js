@@ -2632,6 +2632,7 @@ ERP.faturamento = (function () {
     const d = S.dossieFaturamento(par[0], par[1]);
     if (d.erro) return ERP.app.aviso(d.erro, 'erro');
     const edita = d.pode_editar;
+    let gravado = false, sujo = !!rascunho, ultimo = null;
     /* Quem altera o VALOR tem guarda própria (é medição, não texto):
        a mesma do store, para a tela não oferecer o que ele recusa. */
     /* `pode('produtividade')` NÃO EXISTE COMO AÇÃO.
@@ -2678,7 +2679,12 @@ ERP.faturamento = (function () {
         linha('Emite esta nota', '<b>' + U.esc(d.empresa_apelido) + '</b> <span class="sub">(' +
           U.esc(d.empresa_origem) + ')</span>') +
         linha('Etapa', U.esc(ETAPAS_NOME[d.etapa] || d.etapa)) +
-        linha('Valor a faturar', '<b>' + U.brl(d.valor) + '</b>') +
+        /* v350: o VALOR A FATURAR se corrige aqui também (projeto fora
+           de grupo; o grupo tem a grade por setor logo abaixo). */
+        (edita && !d.grupo
+          ? '<div class="resumo-linha"><span>Valor a faturar</span><span class="v">' +
+              '<input class="num" id="rv-valor" inputmode="decimal" style="width:160px" value="' + U.num(d.valor || 0) + '"></span></div>'
+          : linha('Valor a faturar', '<b>' + U.brl(d.valor) + '</b>')) +
         linha('Produtividade lançada', d.lotes
           ? U.brl(d.produtividade) + ' <span class="sub">em ' + d.lotes + ' fechamento(s)</span>'
           : '<span class="erro">nenhuma</span>') +
@@ -2863,26 +2869,73 @@ ERP.faturamento = (function () {
           mudarCompetenciaFaturamento(par[0], par[1], d);
         } }] : []).concat(edita
         ? [{ txt: 'Gravar alterações', cls: 'btn-aprovar', fn: function () {
+            if (gravar(lerRevisao(), false)) { gravado = true; ERP.app.fecharModal(); }
+          } }]
+        : []),
+      /* v350: FECHAR NÃO PERDE O QUE FOI DIGITADO. A diretoria escrevia a
+         descrição e o protocolo, fechava no X ou em "Fechar" (sem clicar
+         em Gravar) e, ao abrir "Confirmar valor e autorizar", nada estava
+         lá. Agora, fechar com alteração grava sozinho. */
+      aoFechar: edita ? function () {
+        if (gravado || !sujo) return;
+        gravado = true;
+        if (gravar(ultimo, true)) ERP.app.aviso('Alterações do faturamento gravadas ao fechar.', 'ok');
+      } : null,
+      aoAbrir: function () {
+        ligarRevisao(par, d); aplicarRascunho(rascunho);
+        ultimo = lerRevisao();
+        const marcar = function () { sujo = true; ultimo = lerRevisao(); };
+        document.querySelectorAll('#rv-disc, #rv-prot, #rv-venc, #rv-valor, #rv-global, [data-rv-setor]').forEach(function (e) {
+          e.addEventListener('input', marcar); e.addEventListener('change', marcar);
+        });
+      }
+    });
+
+    function lerRevisao() {
+      return {
+        disc: U.el('rv-disc') ? U.val('rv-disc') : null,
+        prot: U.el('rv-prot') ? U.val('rv-prot') : null,
+        venc: U.el('rv-venc') ? U.val('rv-venc') : null,
+        valor: U.el('rv-valor') ? U.val('rv-valor') : null,
+        global: U.el('rv-global') ? U.val('rv-global') : null,
+        setores: Array.prototype.slice.call(document.querySelectorAll('[data-rv-setor]'))
+          .map(function (e) { return { centro: e.dataset.rvSetor, valor: U.parseValor(e.value) }; })
+      };
+    }
+    function gravar(v, silencioso) {
+      const erro = function (r) {
+        if (!r || !r.erro) return false;
+        ERP.app.aviso((silencioso ? 'Não gravou ao fechar: ' : '') + r.erro, 'erro');
+        return true;
+      };
+      /* v350: valor a faturar do projeto (fora de grupo) */
+      if (v.valor !== null && !d.grupo) {
+        const nv = U.parseValor(v.valor);
+        if (Math.abs(nv - (d.valor || 0)) > 0.004) {
+          const rv = S.alterarValorFaturamento(par[0], par[1], nv);
+          if (erro(rv)) return false;
+          v.valorMudou = true;
+        }
+      }
             /* O VALOR POR SETOR PRIMEIRO, e tudo-ou-nada: se ele for
                recusado (nota emitida, setor fora do grupo), nada mais
                é gravado — senão o texto da nota ficaria descrevendo
                uma composição que não passou. */
             if (editaSetor && global) {
-              const vg = U.parseValor(U.val('rv-global'));
-              if (Math.abs(vg - (d.valor || 0)) > 0.004) {
+              const vg = U.parseValor(v.global);
+              if (v.global !== null && Math.abs(vg - (d.valor || 0)) > 0.004) {
                 const rg = S.valorGlobalDoGrupo(d.grupo, par[1], vg);
-                if (ERP.app.erroDoRetorno(rg)) return;
+                if (erro(rg)) return false;
               }
             } else if (editaSetor) {
-              const setores = Array.prototype.slice.call(document.querySelectorAll('[data-rv-setor]'))
-                .map(function (e) { return { centro: e.dataset.rvSetor, valor: U.parseValor(e.value) }; });
+              const setores = v.setores;
               const mudou = setores.some(function (x) {
                 const p = (d.partes || []).find(function (y) { return y.centro === x.centro; });
                 return !p || Math.abs(x.valor - (p.valor || 0)) > 0.004;
               });
               if (mudou) {
                 const rs = S.valoresPorSetor(d.grupo, par[1], setores, {});
-                if (ERP.app.erroDoRetorno(rs)) return;
+                if (erro(rs)) return false;
               }
             }
             const r = S.editarFaturamento({
@@ -2891,22 +2944,22 @@ ERP.faturamento = (function () {
                  texto escrito: senão, a frase do sistema congelaria
                  na previsão e pararia de acompanhar o protocolo e a
                  composição quando eles mudassem. */
-              discriminacao: U.val('rv-disc').trim() === String(d.discriminacao_padrao).trim()
-                ? '' : U.val('rv-disc').trim(),
-              protocolo: U.val('rv-prot'),
-              vencimento: U.val('rv-venc')
+              discriminacao: v.disc === null ? undefined
+                : (String(v.disc).trim() === String(d.discriminacao_padrao).trim() ? '' : String(v.disc).trim()),
+              protocolo: v.prot === null ? undefined : v.prot,
+              vencimento: v.venc === null ? undefined : v.venc
             });
-            if (ERP.app.erroDoRetorno(r)) return;
-            ERP.app.fecharModal();
+            if (erro(r)) return false;
             renderEsteira();
             ERP.receber.render();
-            const dpois = S.dossieFaturamento(par[0], par[1]);
-            ERP.app.aviso((r.mudou.length ? 'Gravado: ' + r.mudou.join(', ') + '.' : 'Nada mudou.') +
-              (d.grupo && !dpois.erro ? ' Total do ' + d.grupo + ': ' + U.brl(dpois.valor) + '.' : ''), 'ok');
-          } }]
-        : []),
-      aoAbrir: function () { ligarRevisao(par, d); aplicarRascunho(rascunho); }
-    });
+            if (!silencioso) {
+              const dpois = S.dossieFaturamento(par[0], par[1]);
+              const itens = (v.valorMudou ? ['valor a faturar'] : []).concat(r.mudou || []);
+              ERP.app.aviso((itens.length ? 'Gravado: ' + itens.join(', ') + '.' : 'Nada mudou.') +
+                (d.grupo && !dpois.erro ? ' Total do ' + d.grupo + ': ' + U.brl(dpois.valor) + '.' : ''), 'ok');
+            }
+            return true;
+    }
   }
 
   function ligarRevisao(par, d) {
