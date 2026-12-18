@@ -11689,11 +11689,11 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     S.nomeTipoAnexoFat('outro') === 'Documento', S.nomeTipoAnexoFat('outro'));
   /* v325: vários documentos continuam entrando — mas um por linha, cada
      um com a sua classificação, e não mais por seleção múltipla. */
-  verificar('v325 — anexos: um arquivo por escolha, lista com "anexar outro" nas duas telas',
+  verificar('v325/v347 — anexos: lista por arquivo nas duas telas, vários de uma vez e arrastando',
     /listaAnexos\('ax'\)/.test(fat) && /listaAnexos\('es-conf'\)/.test(fat) &&
-    !/type="file"[^>]*multiple/.test(fat) && /\+ Anexar outro documento/.test(fat), '');
-  verificar('v144 — e nao obriga a classificar (cada linha começa em "Sem classificação")',
-    /tipo: 'outro'/.test(fat) && /\['outro', 'Sem classificação'\]/.test(fat), '');
+    /type="file" multiple/.test(fat) && /'drop'/.test(fat), '');
+  verificar('v144/v347 — e nao obriga a classificar (sem pista no nome, "Sem classificação")',
+    /return 'outro';/.test(fat) && /\['outro', 'Sem classificação'\]/.test(fat), '');
   S.setUsuario('u8');
 })();
 
@@ -13398,6 +13398,30 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   const fs = require('fs');
   const ex = fs.readFileSync(__dirname + '/js/exportar.js', 'utf8') + fs.readFileSync(__dirname + '/js/exportar-fluxo.js', 'utf8');
   verificar('v345: nenhum relatório exportado sai com linhas congeladas', !/frozen/.test(ex));
+})();
+
+// ── v346: UF do tomador em branco (erro 244 de Barueri) ──
+(function () {
+  verificar('v346: UF com espaços cai para a UF do código IBGE', S.ufDoTomador({ uf: '  ', codigo_ibge: '3304557' }) === 'RJ');
+  verificar('v346: UF digitada em minúscula sai em maiúscula', S.ufDoTomador({ uf: 'ce ' }) === 'CE');
+  const pend = sandbox.window.ERP.rpsBarueri.pendencias({ tomador_uf: '  ' }, {});
+  verificar('v346: RPS com UF em branco é barrado antes de gerar o arquivo', pend.indexOf('UF do tomador') > -1, JSON.stringify(pend));
+})();
+
+// ── v347: protocolo do órgão não se perde nem some do campo ──
+(function () {
+  S.setUsuario('u3');
+  const fat = require('fs').readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
+  verificar('v347: o campo de protocolo da confirmação abre com o protocolo gravado',
+    (fat.match(/id="es-conf-prot" value="' \+ U\.esc\(protAtual\)/g) || []).length === 3);
+  S.confirmarFaturamentoProdutividade({ centro: 'pj01', competencia: '2082-04', faturamento: 9000, produtividade: 5000 });
+  const r = S.confirmarEAutorizarFaturamento({ centro: 'pj01', competencia: '2082-04', faturamento: 9000,
+    autorizar: false, confirmar_sem_produtividade: true, protocolo: 'Ofício 9/2082' });
+  const d = S.dossieFaturamento('pj01', '2082-04');
+  verificar('v347: confirmar sem autorizar grava o protocolo digitado', !r.erro && d.protocolo === 'Ofício 9/2082', JSON.stringify(r.erro || d.protocolo));
+  S.confirmarEAutorizarFaturamento({ centro: 'pj01', competencia: '2082-04', faturamento: 9500,
+    autorizar: false, confirmar_sem_produtividade: true, protocolo: '' });
+  verificar('v347: reconfirmar com o campo vazio não apaga o protocolo', S.dossieFaturamento('pj01', '2082-04').protocolo === 'Ofício 9/2082');
 })();
 
 concluir();

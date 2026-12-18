@@ -2281,7 +2281,7 @@ ERP.cadastros = (function () {
         const r = S.salvarCliente(c ? c.id : null, {
           nome: U.val('cl-nome'), documento: U.val('cl-doc').replace(/\D/g, ''),
           endereco: U.val('cl-end'), numero: U.val('cl-num'), complemento: U.val('cl-compl'),
-          bairro: U.val('cl-bairro'), cidade: U.val('cl-cidade'), uf: U.val('cl-uf').toUpperCase(),
+          bairro: U.val('cl-bairro'), cidade: U.val('cl-cidade'), uf: (U.val('cl-uf') || '').trim().toUpperCase(),
           cep: U.val('cl-cep').replace(/\D/g, ''), codigo_ibge: U.val('cl-ibge').replace(/\D/g, ''),
           email: U.val('cl-email'),
           prazo_dias: parseInt(U.val('cl-prazo'), 10) || null, retencoes: retencoes,

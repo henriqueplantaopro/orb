@@ -150,7 +150,7 @@ ERP.rpsBarueri = (function () {
     if (!item.tomador_nome) p.push('razão social do tomador');
     if (!item.tomador_endereco) p.push('endereço do tomador');
     if (!item.tomador_cidade) p.push('cidade do tomador');
-    if (!item.tomador_uf) p.push('UF do tomador');
+    if (!/^[A-Za-z]{2}$/.test(String(item.tomador_uf || '').trim())) p.push('UF do tomador');
     if (!item.tomador_cep) p.push('CEP do tomador');
     if (!item.tomador_ibge) p.push('código IBGE da cidade do tomador');
     if (String(item.tomador_documento || '').replace(/\D/g, '').length === 14 && !item.tomador_email) {
