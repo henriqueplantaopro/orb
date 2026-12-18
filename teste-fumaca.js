@@ -13369,4 +13369,13 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     S.st.receber = S.st.receber.filter(function (x) { return x.id !== 'rcT1'; });
   }
 }
+
+/* v344: relatório de produtividade com dados bancários de todos os médicos */
+{
+  const pr = require('fs').readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  ['Forma de pagamento', 'Tipo de chave PIX', 'Chave PIX', 'Banco', 'Agência', 'Conta'].forEach(function (t) {
+    verificar('relatório de produtividade tem a coluna ' + t, pr.indexOf("{ titulo: '" + t + "'") > -1, '');
+  });
+  verificar('médico pago à vista também leva os dados bancários', /Object\.assign\(bancarioDe\(cred\), \{ medico: q\.medico/.test(pr), '');
+}
 concluir();
