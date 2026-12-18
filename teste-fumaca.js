@@ -13290,4 +13290,36 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     t0.documentos = (t0.documentos || []).filter(function (x) { return x.tipo !== 'fechamento'; });
   }
 }
+
+/* v340: competência do fechamento e do título recebido */
+{
+  const fs = require('fs');
+  const pr = fs.readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  const rc = fs.readFileSync(__dirname + '/js/ui-receber.js', 'utf8');
+  verificar('editar fechamento tem campo de competência', pr.indexOf('id="le-comp"') > -1, '');
+  verificar('valor a faturar acompanha a competência nova', /competencia: compNova,\s*faturamento: valorConf/.test(pr), '');
+  verificar('contas a receber: botão usa podeEditarReceber', rc.indexOf('S.podeEditarReceber(r)') > -1, '');
+  const l = (S.st.lotesProdutividade || []).find(function (x) { return !x.cancelado && x.titulo_ids && x.titulo_ids.length; });
+  if (l) {
+    S.setUsuario('u5');
+    const antes = l.competencia;
+    const alvo = antes === '2026-01' ? '2026-02' : '2026-01';
+    const ra = S.editarLoteProdutividade(l.id, { competencia: alvo, centro: l.centro === 'pj01' ? 'pj02' : 'pj01' });
+    verificar('projeto e competência juntos é recusado', !!ra.erro, JSON.stringify(ra).slice(0, 120));
+    const r = S.editarLoteProdutividade(l.id, { competencia: alvo });
+    const ps = S.st.parcelas.filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1; });
+    verificar('competência do fechamento muda lote e parcelas', !r.erro && l.competencia === alvo && ps.every(function (p) { return p.comp === alvo; }), JSON.stringify(r).slice(0, 160));
+    S.editarLoteProdutividade(l.id, { competencia: antes });
+  }
+  const rr = S.st.receber.find(function (x) { return x.status === 'recebido'; });
+  if (rr) {
+    S.setUsuario('u5');
+    const c0 = rr.competencia;
+    const e1 = S.editarReceber(rr.id, { numero: 'ZZ-' + (rr.numero || '') });
+    verificar('recebido não muda número', !!e1.erro, JSON.stringify(e1));
+    const e2 = S.editarReceber(rr.id, { competencia: c0 === '2026-03' ? '2026-04' : '2026-03' });
+    verificar('recebido muda competência', !e2.erro && rr.competencia !== c0, JSON.stringify(e2));
+    S.editarReceber(rr.id, { competencia: c0 });
+  }
+}
 concluir();

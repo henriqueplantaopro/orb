@@ -526,8 +526,8 @@ ERP.receber = (function () {
             (r.observacao ? '<div class="sub" title="' + U.esc(r.observacao) + '">' + U.esc(r.observacao) + '</div>' : '') + '</td>' +
           '<td class="acoes"><div class="rc-acoes">' + (r.status === 'faturado' && S.pode('pagar')
             ? '<button class="btn-sm btn-pagar" data-baixar="' + r.id + '">Baixar</button>' : '') +
-            (r.status !== 'recebido' && r.status !== 'cancelado' && r.status !== 'substituido' && S.pode('faturar')
-              ? '<button class="btn-sm" data-editar-rec="' + r.id + '">Editar</button>' : '') +
+            (S.podeEditarReceber(r)
+              ? '<button class="btn-sm" data-editar-rec="' + r.id + '">' + (r.status === 'recebido' ? 'Competência' : 'Editar') + '</button>' : '') +
             /* v264: ver a nota — o arquivo anexado ou, sem ele (nota
                importada do TXT/XML da prefeitura), o espelho. */
             (ERP.espelhoNfse && ERP.espelhoNfse.temNota(r)
@@ -615,15 +615,18 @@ ERP.receber = (function () {
       const u = c.unidade || 'Estruturais';
       (porUni[u] = porUni[u] || []).push(c);
     });
+    const rec = r.status === 'recebido';
+    const trava = rec ? ' disabled' : '';
     ERP.app.modal({
       titulo: 'Editar título · NF ' + r.numero,
       corpo:
-        '<div class="ajuda" style="margin-bottom:8px">Pra corrigir um erro de importação — competência, ' +
-        'vencimento, número ou projeto errado. Título já recebido não entra aqui: estorne o recebimento ' +
-        'primeiro se precisar mexer nele.</div>' +
-        '<div class="row2"><div><label>Cliente</label><input id="rce-cliente" value="' + U.esc(r.cliente_nome) + '"></div>' +
-        '<div><label>Nº da NF</label><input id="rce-numero" value="' + U.esc(r.numero) + '"></div></div>' +
-        '<label>Projeto</label><select id="rce-centro">' +
+        '<div class="ajuda" style="margin-bottom:8px">' + (rec
+          ? 'Título já recebido: dá para mudar só a <b>competência</b>. Número, cliente, projeto e vencimento ' +
+            'só estornando o recebimento.'
+          : 'Pra corrigir um erro de lançamento — competência, vencimento, número ou projeto errado.') + '</div>' +
+        '<div class="row2"><div><label>Cliente</label><input id="rce-cliente" value="' + U.esc(r.cliente_nome) + '"' + trava + '></div>' +
+        '<div><label>Nº da NF</label><input id="rce-numero" value="' + U.esc(r.numero) + '"' + trava + '></div></div>' +
+        '<label>Projeto</label><select id="rce-centro"' + trava + '>' +
           Object.keys(porUni).sort().map(function (u) {
             return '<optgroup label="' + U.esc(u) + '">' + porUni[u].map(function (c) {
               return '<option value="' + c.id + '"' + (r.centro === c.id ? ' selected' : '') + '>' +
@@ -632,9 +635,9 @@ ERP.receber = (function () {
           }).join('') + '</select>' +
         '<div class="row2"><div><label>Competência</label><input type="month" id="rce-comp" value="' +
           U.esc(r.competencia) + '"></div>' +
-        '<div><label>Vencimento</label><input type="date" id="rce-venc" value="' + U.esc(r.vencimento) + '"></div></div>',
+        '<div><label>Vencimento</label><input type="date" id="rce-venc" value="' + U.esc(r.vencimento) + '"' + trava + '></div></div>',
       acoes: [{ txt: 'Salvar alterações', cls: 'btn-aprovar', fn: function () {
-        const res = S.editarReceber(id, {
+        const res = S.editarReceber(id, rec ? { competencia: U.val('rce-comp') } : {
           cliente_nome: U.val('rce-cliente'), numero: U.val('rce-numero'),
           centro: U.val('rce-centro'), competencia: U.val('rce-comp'), vencimento: U.val('rce-venc')
         });

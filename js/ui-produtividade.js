@@ -1849,8 +1849,11 @@ ERP.produtividade = (function () {
       titulo: 'Editar lançamento · ' + (c.curto || c.nome || '') + ' · ' + U.fComp(l.competencia),
       fecharTxt: 'Cancelar',
       corpo:
-        '<div class="ajuda">' + l.medicos + ' médico(s) · ' + U.brl(l.valor) + ' de repasse. A competência ' +
-          'não muda aqui — para isso, importe o arquivo de novo e escolha <b>Substituir</b>.</div>' +
+        '<div class="ajuda">' + l.medicos + ' médico(s) · ' + U.brl(l.valor) + ' de repasse.</div>' +
+        /* v340: competência errada se corrige aqui, sem reimportar. */
+        '<label for="le-comp">Competência</label><input type="month" id="le-comp" value="' + U.esc(l.competencia) + '">' +
+        '<div class="ajuda" id="le-comp-aviso">Muda a competência de todos os títulos deste fechamento, pagos inclusive. ' +
+          'Pagamento, vencimento e conciliação ficam como estão.</div>' +
         /* v301: projeto errado com pagamento feito — troca aqui. */
         '<label for="le-proj">Projeto</label><select id="le-proj">' +
           D.centros.filter(function (x) {
@@ -1932,6 +1935,27 @@ ERP.produtividade = (function () {
       acoes: [{ txt: 'Salvar', cls: 'btn-aprovar', fn: function () {
         const projNovo = U.el('le-proj') ? U.val('le-proj') : l.centro;
         const trocaProj = projNovo && projNovo !== l.centro;
+        const compNova = U.val('le-comp');
+        if (compNova && compNova !== l.competencia) {
+          if (trocaProj) return ERP.app.aviso('Troque o projeto e a competência em duas vezes — uma de cada vez.', 'erro');
+          const compAnt = l.competencia;
+          const valorConf = confirmado && !andou ? pv.faturamento : null;
+          const r = S.editarLoteProdutividade(l.id, { competencia: compNova,
+            vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs') });
+          if (ERP.app.erroDoRetorno(r)) return;
+          /* O valor a faturar confirmado por este fechamento vai junto
+             para o mês certo. */
+          if (valorConf) {
+            const rv = S.voltarFaturamentoParaPrevisao(l.centro, compAnt);
+            if (rv.erro) r.mudou.push('o valor a faturar NÃO foi junto (' + rv.erro + ')');
+            else {
+              const rf = S.confirmarFaturamentoProdutividade({ centro: l.centro, competencia: compNova,
+                faturamento: valorConf, produtividade: l.valor, lote: l.id, forcar: true });
+              r.mudou.push(rf.erro ? 'o valor a faturar NÃO foi junto (' + rf.erro + ')' : 'valor a faturar ' + U.brl(valorConf) + ' foi junto');
+            }
+          }
+          return fimEditar(r);
+        }
         let destFat = null;
         if (trocaProj && confirmado && !andou) {
           const de = document.querySelector('[name="le-fat-dest"]:checked');
