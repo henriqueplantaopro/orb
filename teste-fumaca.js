@@ -13266,4 +13266,28 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('conciliadas sem baixa por índice', /function conciliadasSemBaixa[\s\S]{0,600}new Set\(\)/.test(st), '');
   verificar('lote de vínculos mostra o motivo do problema', (uc.match(/com problema: ' \+ r\.erros\.slice\(0, 3\)/g) || []).length === 2, '');
 }
+
+/* v339: arquivo do fechamento e produtividade rápida */
+{
+  const fs = require('fs');
+  const st = fs.readFileSync(__dirname + '/js/store.js', 'utf8');
+  const pr = fs.readFileSync(__dirname + '/js/ui-produtividade.js', 'utf8');
+  const ap = fs.readFileSync(__dirname + '/js/ui-aprovacoes.js', 'utf8');
+  verificar('PDF do fechamento sobe com prefixo produtividade e vai para os títulos', /guardar\(arqOrig, 'produtividade'\)[\s\S]{0,400}anexarOrigemProdutividade/.test(pr), '');
+  verificar('lista de fechamentos tem Ver arquivo', pr.indexOf('data-lp-arq') > -1, '');
+  verificar('aprovação de pagamentos tem Ver arquivo no grupo e na linha', ap.indexOf('data-aparq=') > -1 && ap.indexOf('data-aparqp') > -1, '');
+  verificar('parcelas do lote por índice', st.indexOf('function parcelasDoTituloIdx') > -1 && pr.indexOf('S.parcelasDoLoteVivas(l)') > -1, '');
+  verificar('trava da produtividade sem varrer lotes', st.indexOf('lotesDoTitulo(tit.id)') > -1, '');
+  const r = S.anexarOrigemProdutividade(null, [], { nome: 'x.pdf', path: 'produtividade/x.pdf' });
+  verificar('anexar origem sem títulos não quebra', r.ok === true && r.n === 0, JSON.stringify(r));
+  const t0 = S.st.titulos[0];
+  if (t0) {
+    const r2 = S.anexarOrigemProdutividade(null, [t0.id], { nome: 'f.pdf', path: 'produtividade/f.pdf' });
+    const d = S.arquivoDoFechamento({ titulos: [t0.id] });
+    verificar('arquivo do fechamento é achado pelo título', r2.n === 1 && d && d.path === 'produtividade/f.pdf', JSON.stringify(d));
+    const r3 = S.anexarOrigemProdutividade(null, [t0.id], { nome: 'f.pdf', path: 'produtividade/f.pdf' });
+    verificar('o mesmo arquivo não entra duas vezes', r3.n === 0, '');
+    t0.documentos = (t0.documentos || []).filter(function (x) { return x.tipo !== 'fechamento'; });
+  }
+}
 concluir();

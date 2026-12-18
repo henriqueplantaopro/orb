@@ -1086,7 +1086,7 @@ ERP.contas = (function () {
       return ds.length
         ? ds.map(function (d) {
             return '<div class="resumo-linha"><span>' + U.esc(({ boleto: 'Boleto', nf: 'Nota fiscal', recibo: 'Recibo',
-                contrato: 'Contrato / pedido', outro: 'Outro' })[d.tipo] || d.tipo || 'Documento') + ' · ' + U.esc(d.nome) + '</span>' +
+                contrato: 'Contrato / pedido', fechamento: 'Arquivo do fechamento', outro: 'Outro' })[d.tipo] || d.tipo || 'Documento') + ' · ' + U.esc(d.nome) + '</span>' +
               '<span class="v"><button class="btn-sm" data-doc-ver="' + U.esc(d.id) + '">Abrir</button></span></div>';
           }).join('')
         : '<div class="ajuda">Nenhum outro documento.</div>';

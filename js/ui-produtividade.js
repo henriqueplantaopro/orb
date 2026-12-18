@@ -649,7 +649,7 @@ ERP.produtividade = (function () {
   }
   function situacaoLote(l) {
     if (l.cancelado) return { cls: 'sit-cancelado', txt: 'cancelado' };
-    const ps = S.todasParcelas().filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1 && p.status !== 'cancelado'; });
+    const ps = S.parcelasDoLoteVivas(l);
     if (!ps.length) return { cls: 'sit-cancelado', txt: 'sem títulos' };
     /* v268: "algum pagamento" é dinheiro que SAIU pelo médico do
        fechamento — não abatimento de pago a mais nem quitação sem
@@ -970,6 +970,8 @@ ERP.produtividade = (function () {
             '<td class="acoes"><button class="btn-sm ' + (l.cancelado ? '' : conf.confirmado ? 'btn-conf' : 'btn-naoconf') +
               '" data-lp-ver="' + l.id + '">' +
               (loteAberto === l.id ? 'Fechar' : 'Ver detalhe') + '</button>' +
+              (S.arquivoDoFechamento({ lote: l.id })
+                ? '<button class="btn-sm" data-lp-arq="' + l.id + '" title="Abrir o arquivo que gerou este fechamento">Ver arquivo</button>' : '') +
               (!l.cancelado && !conf.confirmado && S.pode('confirmar_produtividade')
                 ? '<button class="btn-sm btn-aprovar" data-lp-confirmar="' + l.id + '">' +
                   'Confirmar fechamento</button>' : '') +
@@ -1804,6 +1806,9 @@ ERP.produtividade = (function () {
     document.querySelectorAll('[data-lp-medico]').forEach(function (b) {
       b.addEventListener('click', function () { detalheMedico(this.dataset.lpMedico); });
     });
+    document.querySelectorAll('[data-lp-arq]').forEach(function (b) {
+      b.addEventListener('click', function () { ERP.app.verArquivoFechamento(S.arquivoDoFechamento({ lote: this.dataset.lpArq })); });
+    });
     document.querySelectorAll('[data-lp-ver]').forEach(function (b) {
       b.addEventListener('click', function () {
         loteAberto = loteAberto === this.dataset.lpVer ? null : this.dataset.lpVer;
@@ -2204,6 +2209,7 @@ ERP.produtividade = (function () {
       return linhasDoPdf(buf);
     }).then(function (lido) {
       lote = lerEpacsPdf(lido, arq.name);
+      lote.arquivo_file = arq;   // v339: vai junto com os títulos
       /* Só no EPACS: acha o projeto pela palavra da unidade. */
       if (!centroSugerido(lote.projeto)) lote.centro_destino = centroPorPalavra(lote.projeto) || undefined;
       partesPendentes = [];
@@ -5129,6 +5135,25 @@ ERP.produtividade = (function () {
          pergunta entra na FILA de janelas, lá embaixo — antes ela abria
          por cima da janela de divergências e a escondia. */
       loteFeito = lotReg;
+    }
+
+    /* v339: O PDF QUE GEROU O FECHAMENTO SOBE E FICA NOS TÍTULOS. Quem
+       aprova abre o arquivo pelo título, pela aprovação ou pela lista
+       de fechamentos. Se a subida falhar, os títulos ficam (já estão
+       lançados) e o aviso diz como anexar depois. */
+    if (L.arquivo_file && tituloIds.length && ERP.notasPagar && ERP.notasPagar.guardar) {
+      const loteDoArq = loteFeito ? (loteFeito.lote || loteFeito).id : loteAlvo;
+      const idsDoArq = tituloIds.slice();
+      const arqOrig = L.arquivo_file;
+      ERP.notasPagar.guardar(arqOrig, 'produtividade').then(function (g) {
+        if (g.erro) {
+          ERP.app.aviso('Os títulos foram lançados, mas o PDF do fechamento não subiu: ' + g.erro +
+            ' Anexe pelo título (Contas a pagar › Nota fiscal › documentos).', 'erro');
+          return;
+        }
+        const ra = S.anexarOrigemProdutividade(loteDoArq, idsDoArq, g.anexo);
+        if (ra.erro) ERP.app.aviso('O PDF subiu, mas não ficou nos títulos: ' + ra.erro, 'erro');
+      });
     }
 
     ERP.contas.render();

@@ -3971,13 +3971,26 @@ ERP.store = (function () {
     return { ok: true, centro: c };
   }
 
+  /* v339: título → fechamentos, com índice. A assinatura (quantos
+     fechamentos e quantos títulos neles) muda quando um título entra
+     num fechamento existente, e aí o índice é refeito. */
+  let idxLoteSig = '', idxLote = null;
+  function lotesDoTitulo(tid) {
+    const ls = st.lotesProdutividade || [];
+    let n = 0; for (let i = 0; i < ls.length; i++) n += (ls[i].titulo_ids || []).length;
+    const sig = ls.length + ':' + n;
+    if (sig !== idxLoteSig || !idxLote) {
+      idxLoteSig = sig; idxLote = new Map();
+      ls.forEach(function (l) { (l.titulo_ids || []).forEach(function (t) {
+        const a = idxLote.get(t); if (a) a.push(l); else idxLote.set(t, [l]); }); });
+    }
+    return idxLote.get(tid) || [];
+  }
   function travaDaProdutividade(par) {
     if (!par) return null;
-    const tit = st.titulos.find(function (t) { return t.id === par.titulo_id; });
+    const tit = tituloPorId(par.titulo_id);
     if (!tit || tit.origem !== 'produtividade') return null;
-    const lote = st.lotesProdutividade.find(function (l) {
-      return !l.cancelado && (l.titulo_ids || []).indexOf(tit.id) > -1;
-    });
+    const lote = lotesDoTitulo(tit.id).find(function (l) { return !l.cancelado; });
     /* O bloqueio vem PRIMEIRO: é a tag que tem de aparecer mesmo com o
        fechamento confirmado. Lido da parcela E do fechamento — quem
        bloqueia grava nos dois, e qualquer um basta para segurar. */
@@ -11608,9 +11621,41 @@ ERP.store = (function () {
      confirmação" num fechamento já pago. Derivado, não gravado: a
      confirmação de verdade continua sendo da diretoria, e desfazê-la
      não apaga o que o extrato mostra. */
+  /* v339: índice parcelas-por-título. Cada fechamento varria as 7 mil
+     parcelas (e com 350 fechamentos na tela, eram segundos para abrir
+     a aba Lançamentos da produtividade). Refaz quando a lista muda de
+     tamanho ou de identidade; a leitura confere o título de cada uma. */
+  let idxPorTitArr = null, idxPorTitLen = -1, idxPorTit = null;
+  function parcelasDoTituloIdx(tid) {
+    if (idxPorTitArr !== st.parcelas || idxPorTitLen !== st.parcelas.length || !idxPorTit) {
+      idxPorTitArr = st.parcelas; idxPorTitLen = st.parcelas.length; idxPorTit = new Map();
+      st.parcelas.forEach(function (p) {
+        const l = idxPorTit.get(p.titulo_id);
+        if (l) l.push(p); else idxPorTit.set(p.titulo_id, [p]);
+      });
+    }
+    const l = idxPorTit.get(tid) || [];
+    if (l.some(function (p) { return p.titulo_id !== tid; })) { idxPorTitArr = null; return parcelasDoTituloIdx(tid); }
+    return l;
+  }
+  let idxTitArr = null, idxTitLen = -1, idxTit = null;
+  function tituloPorId(id) {
+    if (idxTitArr !== st.titulos || idxTitLen !== st.titulos.length || !idxTit) {
+      idxTitArr = st.titulos; idxTitLen = st.titulos.length; idxTit = new Map();
+      st.titulos.forEach(function (t, i) { idxTit.set(t.id, i); });
+    }
+    const i = idxTit.get(id);
+    const t = i !== undefined ? st.titulos[i] : null;
+    if (t && t.id === id) return t;
+    if (i === undefined) return null;
+    idxTitArr = null; return tituloPorId(id);
+  }
   function parcelasDoLoteVivas(l) {
-    const ids = l.titulo_ids || [];
-    return st.parcelas.filter(function (p) { return ids.indexOf(p.titulo_id) > -1 && p.status !== 'cancelado'; });
+    const out = [];
+    (l.titulo_ids || []).forEach(function (tid) {
+      parcelasDoTituloIdx(tid).forEach(function (p) { if (p.status !== 'cancelado') out.push(p); });
+    });
+    return out;
   }
   function pagoEmCaixa(pid) {
     return pagamentosDe(pid).filter(function (pg) { return (pg.valor || 0) > 0.004; });
@@ -11636,7 +11681,7 @@ ERP.store = (function () {
     const norm = function (x) { return String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim(); };
     const comTitulo = {};
     (l.titulo_ids || []).forEach(function (tid) {
-      const t = st.titulos.find(function (x) { return x.id === tid; });
+      const t = tituloPorId(tid);
       const c = t && D.credor(t.credor);
       if (c) comTitulo[norm(c.nome)] = true;
     });
@@ -25795,6 +25840,45 @@ ERP.store = (function () {
     logar('conta_pagar', tituloId, 'anexou documento', (anexo.tipo || '') + ' · ' + (anexo.nome || ''));
     return { ok: true };
   }
+  /* v339: O ARQUIVO QUE GEROU A PRODUTIVIDADE (o PDF do EPACS, por
+     exemplo) fica em cada título do fechamento, como documento do
+     tipo "fechamento", e no lote. Quem aprova abre o mesmo arquivo
+     que quem lançou leu — sem pedir por WhatsApp. */
+  function anexarOrigemProdutividade(loteId, tituloIds, anexo) {
+    if (!anexo || !(anexo.path || anexo.dados)) return { erro: 'Arquivo não enviado.' };
+    const doc = Object.assign({}, anexo, { tipo: 'fechamento' });
+    let n = 0;
+    (tituloIds || []).forEach(function (tid) {
+      const t = st.titulos.find(function (x) { return x.id === tid; });
+      if (!t) return;
+      if ((t.documentos || []).some(function (d) { return d.tipo === 'fechamento' && d.path && d.path === doc.path; })) return;
+      t.documentos = (t.documentos || []).concat([Object.assign({ id: novoId('dt'), em: new Date().toISOString(),
+        por: (usuario() || {}).nome || '' }, doc)]);
+      n++;
+    });
+    const l = loteId && (st.lotesProdutividade || []).find(function (x) { return x.id === loteId; });
+    if (l) l.arquivo_origem = Object.assign({}, anexo);
+    if (n) logar('produtividade', loteId || '', 'anexou o arquivo do fechamento', (anexo.nome || '') + ' · ' + n + ' título(s)');
+    return { ok: true, n: n };
+  }
+  /* O arquivo do fechamento de um conjunto de parcelas (um grupo da
+     aprovação, um grupo do contas a pagar) ou de um lote. */
+  function arquivoDoFechamento(ref) {
+    ref = ref || {};
+    if (ref.lote) {
+      const l = (st.lotesProdutividade || []).find(function (x) { return x.id === ref.lote; });
+      if (l && l.arquivo_origem) return l.arquivo_origem;
+      if (l) ref.titulos = l.titulo_ids || [];
+    }
+    let tids = (ref.titulos || []).slice();
+    (ref.parcelas || []).forEach(function (pid) { const p = parcela(pid); if (p) tids.push(p.titulo_id); });
+    for (let i = 0; i < tids.length; i++) {
+      const t = tituloPorId(tids[i]);
+      const d = t && (t.documentos || []).find(function (x) { return x.tipo === 'fechamento'; });
+      if (d) return d;
+    }
+    return null;
+  }
   function documentosDoTitulo(tituloId) {
     const t = st.titulos.find(function (x) { return x.id === tituloId; });
     return t ? (t.documentos || []) : [];
@@ -27679,7 +27763,7 @@ ERP.store = (function () {
     importarExtrato, guardarAgendados, guardarPrevistos, diaGeracaoExtrato, notaJaLancada, conferenciaEstoque, fechamentoDoAlvo, linhasExtrato, candidatos, extratos,
     informarSaldoBancario, saldoInformado, saldoDoSistema, saldoBancarioAtual, classificarLinhas, conciliar, conciliarLote,
     classificarLinha, lancarLote, pagamentosAVista, custoDoLote, anexarDanfseOficial, guardarXmlNfse, anexarDocumentoTitulo, documentosDoTitulo, anexarDocumentoBaixa, salvarTermoBaixa, restritoFinanceiro, restritoContratos, podeReeditarTitulo, reeditarTitulo, podeExcluirTitulo, excluirTitulo, gruposDaFolha, podeLancarDP, TRIBUTOS_DP, BENEFICIOS_DP, lancamentosDP, cancelarEnvioDP, prestadoresRPA, salvarPrestadorRPA, lancarRPA, guiasPrevistasDaFolha, lancarTributoDP, sugestaoBeneficios, lancarBeneficioDP, beneficioEnviadoDP, projetosDoPerfil, setoresDoResultado, projetoVisivelFaturamento, projetoVisivelProdutividade, tituloEhMeu,
-    corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, titulosPagosParaDevolucao, lancarSocioDoExtrato, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
+    corrigirValorProdutividade, incluirNoFechamento, tirarDoFechamento, titulosPagosParaDevolucao, lancarSocioDoExtrato, rascunhoFolha, salvarRascunhoFolha, limparRascunhoFolha, previaHistoricoProdutividade, importarHistoricoProdutividade, parcelasDoLoteVivas, confirmacaoDoLote, quitadosAVistaDoLote, resumoDoLote, salvarMedico, solicitarPagamentoAntecipado, pagamentosAntecipados, cancelarPagamentoAntecipado, lancarReceitaDoExtrato, aplicarRegra, salvarRegra, regras, regraDe, excluirRegra,
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
@@ -27692,6 +27776,7 @@ ERP.store = (function () {
     criarRequisicao, mudarStatusCompra, enviarPedido, valorEstimadoCompra, compras, compra, pedidosAbertos,
     aprovarRequisicao, registrarCotacao, totalCotado, aprovarCompra, emailDoPedido,
     registrarLoteProdutividade, lotesProdutividade, cancelarLoteProdutividade,
+    anexarOrigemProdutividade, arquivoDoFechamento,
     confirmarLoteProdutividade, bloquearPagamentoMedico, liberarPagamentoMedico, situacaoLoteProdutividade,
     substituirFechamento, editarLoteProdutividade, confirmarMedicoProdutividade, desfazerConfirmacaoMedico,
     desconfirmarLoteProdutividade, voltarFaturamentoParaPrevisao, fechamentosVivosDe, fechamentosSemTitulos, compararFechamento,
