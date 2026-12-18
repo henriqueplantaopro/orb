@@ -225,7 +225,7 @@ ERP.exportarFluxo = (function () {
     const linTotal = lin0 + 1 + bancos.length;
     const linCab = linTotal + 2;
 
-    const ws = wb.addWorksheet(nome, { views: [{ state: 'frozen', ySplit: linCab }] });
+    const ws = wb.addWorksheet(nome, { views: [{}] });
 
     titulo(ws, prev ? 'C2' : 'B2', (prev ? 'FLUXO DE CAIXA PREVISTO' : 'FLUXO DE CAIXA REALIZADO') +
       ' — ' + D.empresa.nome);
@@ -329,7 +329,7 @@ ERP.exportarFluxo = (function () {
 
   /* ── resumo com SUMIFS ──────────────────────────────────*/
   function abaResumo(wb, lr, lp, fr, fp) {
-    const ws = wb.addWorksheet('Resumo fluxo', { views: [{ state: 'frozen', xSplit: 2, ySplit: 4 }] });
+    const ws = wb.addWorksheet('Resumo fluxo', { views: [{}] });
     titulo(ws, 'B2', 'DRE GERENCIAL — ' + D.empresa.nome);
     ws.getCell('B3').value = 'Realizado + previsto, mês a mês. Puxa dos dois fluxos por SUMIFS: ' +
       'mexeu lá, muda aqui.';
@@ -430,7 +430,7 @@ ERP.exportarFluxo = (function () {
 
   /* ── posições ───────────────────────────────────────────*/
   function abaTabela(wb, nome, cab, linhas, formatos) {
-    const ws = wb.addWorksheet(nome, { views: [{ state: 'frozen', ySplit: 1 }] });
+    const ws = wb.addWorksheet(nome, { views: [{}] });
     ws.addRow(cab);
     estiloCabecalho(ws, 1, cab.length);
     linhas.forEach(function (l, i) {

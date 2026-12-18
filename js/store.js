@@ -21918,10 +21918,15 @@ ERP.store = (function () {
        tela mostra. Antes saia daqui com `prazoDe(centro, null)`, que
        ignora o prazo do CLIENTE — e a previsao nascia com uma data
        diferente da que todo o resto do sistema calculava. */
-    const data = d.data || vencimentoPrevistoDe(d.competencia, d.centro);
     const achado = st.previsoes.find(function (p) {
       return p.centro === d.centro && p.competencia === d.competencia;
     });
+    /* v345: VENCIMENTO DIGITADO NÃO SE RECALCULA. A data mudada à mão
+       na revisão do faturamento era apagada no salvar seguinte (confirmar
+       ou reconfirmar o valor recalculava pelo prazo do projeto), e a
+       diretoria tinha de digitar a mesma data toda vez. */
+    const manual = !d.data && achado && achado.data_manual && achado.data;
+    const data = d.data || manual || vencimentoPrevistoDe(d.competencia, d.centro);
     const alvo = achado || { id: novoId('pv'), centro: d.centro, competencia: d.competencia };
     /* Valor CONFIRMADO pela produtividade é medição, não estimativa:
        digitar por cima dele na grade de previsões deixava o número
@@ -21975,7 +21980,7 @@ ERP.store = (function () {
     /* Fica registrado QUAL prazo gerou esta data. Projeto que paga em
        dia fixo não tem "dias", e gravar um número inventado ali faria
        a previsão contar uma história que a data não confirma. */
-    alvo.prazo_dias = origemDoPrazo(d.centro).dias;
+    if (!manual) alvo.prazo_dias = origemDoPrazo(d.centro).dias;
     alvo.observacao = d.observacao || '';
     alvo.tipo = 'projeto';
     alvo.status = d.status || alvo.status || 'estimada';
@@ -23139,10 +23144,17 @@ ERP.store = (function () {
       mudou.push('protocolo');
     }
     if (d.vencimento !== undefined && d.vencimento && d.vencimento !== pv.data) {
-      pv.data = d.vencimento;
+      /* v345: a data fica marcada como digitada — e vale para o grupo
+         inteiro (nota única), não só para a especialidade-âncora. */
+      ids.forEach(function (id) {
+        const p = previsaoDe(id, d.competencia);
+        if (!p) return;
+        p.data = d.vencimento;
+        p.data_manual = true;
+        if (p.faturamento > 0) criarReceberPrevisto(p);
+      });
+      if (!pv.data_manual) { pv.data = d.vencimento; pv.data_manual = true; }
       mudou.push('vencimento');
-      /* O título do a receber acompanha: a data é dele. */
-      if (pv.faturamento > 0) criarReceberPrevisto(pv);
     }
     if (!mudou.length) return { ok: true, previsao: pv, mudou: [] };
     pv.atualizado_em = new Date();
