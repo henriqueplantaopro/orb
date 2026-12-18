@@ -10326,8 +10326,8 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      da mesma conta. */
   verificar('v113 — a linha do cabeçalho do fluxo é calculada, não escrita à mão',
     /const linCab = linTotal \+ 2;/.test(flx) && !/linCab = prev \? 14 : 6/.test(flx), '');
-  verificar('v113 — e o painel congela na mesma linha que o cabeçalho',
-    /ySplit: linCab/.test(flx), '');
+  verificar('v113/v345 — o painel não congela linhas (pedido do usuário)',
+    !/frozen/.test(flx), '');
   verificar('v113 — o bloco de bancos é medido antes de a aba ser criada',
     flx.indexOf('const linTotal = lin0 + 1 + bancos.length;') <
       flx.indexOf('wb.addWorksheet(nome'), '');
@@ -11461,7 +11461,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v135 — a previsao calculada usa a regra',
     /data: \(salva && salva\.data\) \? salva\.data : vencimentoPrevistoDe\(comp, c\.id\)/.test(sto), '');
   verificar('v135 — a previsao GRAVADA usa a mesma regra',
-    /const data = d\.data \|\| vencimentoPrevistoDe\(d\.competencia, d\.centro\);/.test(sto), '');
+    /const data = d\.data \|\| manual \|\| vencimentoPrevistoDe\(d\.competencia, d\.centro\);/.test(sto), '');
   verificar('v135 — e as telas tambem, sem copia propria da regra',
     /S\.vencimentoPrevistoDe\(comp, c\.id\)/.test(prv) &&
     /return S\.vencimentoPrevistoDe\(comp, centroId\);/.test(prd) &&
@@ -13378,4 +13378,26 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   });
   verificar('médico pago à vista também leva os dados bancários', /Object\.assign\(bancarioDe\(cred\), \{ medico: q\.medico/.test(pr), '');
 }
+// ── v345: vencimento digitado no faturamento sobrevive à reconfirmação; relatórios sem congelar ──
+(function () {
+  S.setUsuario('u3');
+  const st = S.st || (sandbox.window.ERP.store && sandbox.window.ERP.store.st);
+  S.confirmarFaturamentoProdutividade({ centro: 'pj01', competencia: '2081-03', faturamento: 50000, produtividade: 30000 });
+  const e = S.editarFaturamento({ centro: 'pj01', competencia: '2081-03', vencimento: '2081-05-07' });
+  verificar('v345: revisão grava o vencimento', e.ok && e.mudou.indexOf('vencimento') > -1, JSON.stringify(e));
+  S.confirmarFaturamentoProdutividade({ centro: 'pj01', competencia: '2081-03', faturamento: 52000, produtividade: 30000 });
+  const pv = S.previsaoDe('pj01', '2081-03');
+  verificar('v345: reconfirmar o valor NÃO recalcula o vencimento digitado', pv && pv.data === '2081-05-07', pv && pv.data);
+  const cr = S.contasReceber().filter(r => r.centro === 'pj01' && r.competencia === '2081-03' && r.origem === 'previsao');
+  verificar('v345: o a receber previsto fica com a data digitada', cr.length && cr.every(r => r.vencimento === '2081-05-07'),
+    JSON.stringify(cr.map(r => r.vencimento)));
+  S.confirmarFaturamentoProdutividade({ centro: 'pj02', competencia: '2081-03', faturamento: 1000, produtividade: 500 });
+  const pv2 = S.previsaoDe('pj02', '2081-03');
+  verificar('v345: sem data digitada, continua saindo do prazo do projeto',
+    pv2 && pv2.data === S.vencimentoPrevistoDe('2081-03', 'pj02'), pv2 && pv2.data);
+  const fs = require('fs');
+  const ex = fs.readFileSync(__dirname + '/js/exportar.js', 'utf8') + fs.readFileSync(__dirname + '/js/exportar-fluxo.js', 'utf8');
+  verificar('v345: nenhum relatório exportado sai com linhas congeladas', !/frozen/.test(ex));
+})();
+
 concluir();

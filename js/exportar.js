@@ -242,7 +242,7 @@ ERP.exportar = (function () {
     /* Congela o cabeçalho E mantém a grade desligada: são a mesma
        configuração de visualização, e definir duas vezes faz a
        segunda apagar a primeira. */
-    ws.views = [{ state: 'frozen', ySplit: linhaTitulos, showGridLines: false }];
+    ws.views = [{ showGridLines: false }];   // v345: sem linhas congeladas (pedido do usuário)
     /* O FILTRO COBRE SÓ AS LINHAS DE DADOS. Sem um fim declarado, o
        Excel estende o filtro até a última linha preenchida, e a linha
        de total passa a ser ordenada junto com os registros — ela
