@@ -135,6 +135,9 @@ ERP.naturezas = (function () {
       '<button class="btn-sm" id="nat-r-cancela" type="button">Cancelar</button></div>';
     document.body.appendChild(caixa);
     aberto = caixa;
+    caixa.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fecharRapido(); }
+    });
     const ref = (sel.parentNode && sel.parentNode.querySelector('.sel-busca-txt')) || sel;
     const r = ref.getBoundingClientRect();
     caixa.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 340)) + 'px';
@@ -158,7 +161,9 @@ ERP.naturezas = (function () {
     ok.addEventListener('click', enviar);
     caixa.querySelector('#nat-r-nome').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); enviar(); }
-      if (e.key === 'Escape') { e.preventDefault(); fecharRapido(); }
+      /* v351: o Esc fecha SÓ a caixinha — sem o stopPropagation ele
+         chegava ao documento e fechava também a janela do lançamento. */
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fecharRapido(); }
     });
     caixa.querySelector('#nat-r-nome').focus();
   }

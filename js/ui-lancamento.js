@@ -741,6 +741,7 @@ ERP.lancamento = (function () {
     const tipoSugerido = S.tipoCredorPorConta(contaSugerida || U.val('l-conta'));
     const contaPreSelecionada = contaSugerida || U.val('l-conta');
     ERP.app.modal({
+      empilhar: true,   // v351: cancelar volta para a janela de onde veio
       titulo: 'Cadastrar credor',
       corpo:
         '<div class="ajuda" style="margin-bottom:8px">"' + U.esc(nome) + '" não está no cadastro. ' +

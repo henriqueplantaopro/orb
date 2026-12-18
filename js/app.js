@@ -126,8 +126,25 @@ ERP.app = (function () {
     /* Fecha o anterior SEM disparar o `aoFechar` dele: abrir um
        modal por cima de outro não é o mesmo que fechá-lo, e chamar
        a volta aqui criaria um vai-e-vem sem fim. */
-    aoFecharModal = null;
-    fecharModal();
+    /* v351: JANELA POR CIMA DE JANELA. "+ cadastrar fornecedor" (ou
+       cliente, projeto…) no meio de um lançamento abria o cadastro NO
+       LUGAR do lançamento: cancelar o cadastro fechava os dois e o que
+       estava digitado se perdia. Com `empilhar`, a janela de baixo fica
+       guardada (escondida, com tudo que foi digitado) e volta quando a
+       de cima fecha — cadastrando ou cancelando. */
+    const atual = U.el('modal-fundo');
+    if (cfg.empilhar && atual) {
+      atual.style.display = 'none';
+      atual.id = 'modal-fundo-pilha-' + pilha.length;
+      ['modal-x', 'modal-fechar'].forEach(function (i) {
+        const b = atual.querySelector('#' + i); if (b) b.id = i + '-pilha';
+      });
+      pilha.push({ fundo: atual, aoFechar: aoFecharModal });
+      document.removeEventListener('keydown', escFecha);
+    } else {
+      aoFecharModal = null;
+      fecharModal(true);
+    }
     aoFecharModal = cfg.aoFechar || null;
     const fundo = document.createElement('div');
     fundo.className = 'modal-fundo';
@@ -153,31 +170,32 @@ ERP.app = (function () {
       b.addEventListener('click', a.fn);
       rodape.appendChild(b);
     });
-    U.el('modal-x').addEventListener('click', fecharModal);
+    fundo.querySelector('#modal-x').addEventListener('click', function () { fecharModal(); });
     /* Gancho para quem precisa amarrar evento em algo DENTRO do
        modal: o conteúdo só existe no DOM a partir daqui. */
     if (typeof cfg.aposAbrir === 'function') cfg.aposAbrir();
-    U.el('modal-fechar').addEventListener('click', fecharModal);
+    fundo.querySelector('#modal-fechar').addEventListener('click', function () { fecharModal(); });
     /* Só fecha se o clique COMEÇOU e TERMINOU no fundo. Sem isso,
        selecionar um texto dentro do modal e soltar o mouse fora fecha a
        janela e perde o que estava digitado. */
     let comecouNoFundo = false;
     fundo.addEventListener('mousedown', function (e) { comecouNoFundo = e.target === fundo; });
     fundo.addEventListener('click', function (e) {
-      if (e.target === fundo && comecouNoFundo) fecharModal();
+      if (e.target === fundo && comecouNoFundo) fecharModal();   // (fecha só esta; a de baixo volta)
       comecouNoFundo = false;
     });
     document.addEventListener('keydown', escFecha);
     if (cfg.aoAbrir) cfg.aoAbrir();
   }
   function escFecha(e) { if (e.key === 'Escape') fecharModal(); }
+  const pilha = [];   // janelas guardadas debaixo da atual (v351)
   /* `aoFechar` roda quando o modal é fechado de QUALQUER jeito — X,
      Esc, clique fora ou botão de cancelar. Serve para quem abriu um
      modal por cima de outro: o sistema tem só um, e sem isso a
      pessoa cai na lista em vez de voltar de onde veio. */
   let aoFecharModal = null;
 
-  function fecharModal() {
+  function fecharModal(semPilha) {
     const f = U.el('modal-fundo');
     if (f) f.remove();
     document.removeEventListener('keydown', escFecha);
@@ -186,6 +204,18 @@ ERP.app = (function () {
        e o dela não pode herdar este. */
     aoFecharModal = null;
     if (typeof fn === 'function') fn();
+    if (semPilha === true || !pilha.length) return;
+    const topo = pilha.pop();
+    /* Quem fechou já reabriu a janela de baixo do seu jeito (o padrão
+       antigo do rascunho): a guardada sai, para não haver duas. */
+    if (U.el('modal-fundo')) { topo.fundo.remove(); return; }
+    topo.fundo.id = 'modal-fundo';
+    ['modal-x', 'modal-fechar'].forEach(function (i) {
+      const b = topo.fundo.querySelector('#' + i + '-pilha'); if (b) b.id = i;
+    });
+    topo.fundo.style.display = '';
+    aoFecharModal = topo.aoFechar || null;
+    document.addEventListener('keydown', escFecha);
   }
 
   /* ── módulos ───────────────────────────────────────────*/
