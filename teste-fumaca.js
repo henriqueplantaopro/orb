@@ -13424,4 +13424,44 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v347: reconfirmar com o campo vazio não apaga o protocolo', S.dossieFaturamento('pj01', '2082-04').protocolo === 'Ofício 9/2082');
 })();
 
+// ── v349: conciliar médico que ficou pago só no papel do histórico importado ──
+(function () {
+  const Ut = sandbox.window.ERP.util;
+  const adm = D.usuarios ? (D.usuarios.find(u => /admin/i.test(u.perfil || '')) || {}).id : null;
+  S.setUsuario(adm || 'u1');
+  const proj = D.centros.find(c => c.tipo === 'projeto');
+  const imp = S.importarHistoricoProdutividade([
+    { projeto: proj.curto || proj.nome, codigo: '', competencia: '2083-03', medico: 'Dra Histórica Teste', valor: 1234.56 },
+    { projeto: proj.curto || proj.nome, codigo: '', competencia: '2083-03', medico: 'Dr Outro Histórico', valor: 999 }
+  ], { arquivo: 'Hist QA.xlsx' });
+  verificar('v349: histórico de teste importado', imp.ok && imp.feitos.length === 1, JSON.stringify(imp.erro || imp.pulados));
+  const lst = S.parcelasHistoricoPagas();
+  const alvo = lst.find(h => Math.abs(h.parcela.valor - 1234.56) < 0.001);
+  verificar('v349: título pago no histórico aparece na busca, com o arquivo da importação',
+    alvo && alvo.arquivo === 'Histórico · Hist QA.xlsx', JSON.stringify(alvo && alvo.arquivo));
+  verificar('v349: a importação aparece no filtro', S.arquivosHistorico().some(a => a.arquivo === 'Histórico · Hist QA.xlsx'));
+  S.setUsuario('u3');
+  const dia = Ut.addDias(Ut.hoje(), -2);
+  S.importarExtrato(D.bancos[0].id, { periodo: { ini: dia, fim: dia }, saldo: { valor: 0 },
+    lancamentos: [{ fitid: 'QA-HIST-1', data: dia, valor: -1234.56, entrada: 0, saida: 1234.56, documento: '', memo: 'PIX DRA HISTORICA', meio: 'PIX' },
+                  { fitid: 'QA-HIST-2', data: dia, valor: 50, entrada: 50, saida: 0, documento: '', memo: 'ENTRADA QA', meio: 'PIX' }] }, 'qa-hist.ofx');
+  const lin = S.linhasExtrato().find(l => l.fitid === 'QA-HIST-1');
+  const linE = S.linhasExtrato().find(l => l.fitid === 'QA-HIST-2');
+  const pid = alvo.parcela.id;
+  const rErr = S.conciliar(linE.id, { tipo: 'historico', id: pid });
+  const pAinda = S.todasParcelas().find(p => p.id === pid);
+  verificar('v349: se a conciliação não passa, a baixa de papel volta como estava',
+    rErr.erro && pAinda.status === 'pago' && S.parcelasHistoricoPagas().some(h => h.parcela.id === pid), JSON.stringify(rErr));
+  const r = S.conciliar(lin.id, { tipo: 'historico', id: pid });
+  const p = S.todasParcelas().find(x => x.id === pid);
+  const l2 = S.linhasExtrato().find(l => l.id === lin.id);
+  verificar('v349: reabrir e vincular concilia a linha com o título do histórico',
+    !r.erro && l2.situacao === 'conciliado' && p.status === 'pago' && Math.abs(S.pagoDe(pid) - 1234.56) < 0.01,
+    JSON.stringify({ e: r.erro, s: l2.situacao, st: p.status, pago: S.pagoDe(pid) }));
+  verificar('v349: depois de pago de verdade, sai da lista do histórico', !S.parcelasHistoricoPagas().some(h => h.parcela.id === pid));
+  const conc = require('fs').readFileSync(__dirname + '/js/ui-conciliacao.js', 'utf8');
+  verificar('v349: a busca no histórico só monta a lista quando pedida e exige 3 letras',
+    /let cacheHist = null/.test(conc) && /f\.trim\(\)\.length < 3/.test(conc));
+})();
+
 concluir();

@@ -17502,6 +17502,78 @@ ERP.store = (function () {
   }
 
   /* Concilia: registra o fato no sistema e amarra a linha. */
+  /* ── v349: PAGO NO HISTÓRICO, PAGO DE VERDADE NO BANCO ───
+     O histórico de produtividade do ano entrou com todos os médicos
+     marcados como pagos (baixa "Histórico", sem dinheiro: valor 0 e o
+     título inteiro como desconto) — senão o contas a pagar se enchia de
+     meses velhos. Algum médico desses ficou, de fato, para pagar depois,
+     e o PIX dele aparece hoje no extrato sem título em aberto para casar.
+
+     Aqui: a lista dos títulos do histórico que só têm a baixa de papel
+     (busca por nome, filtro pela importação) e o vínculo que DESFAZ a
+     baixa de papel e concilia com a linha do banco. Se a conciliação não
+     passar, a baixa de papel volta como estava — nada fica pela metade.
+
+     Nada disto roda ao abrir a conciliação: só quando alguém pede a
+     busca no histórico, e o índice é montado uma vez por abertura. */
+  function soPapel(pg) { return pg.historico || pg.forma === 'Histórico'; }
+  function arquivosHistorico() {
+    const vistos = {};
+    (st.lotesProdutividade || []).forEach(function (l) {
+      if (!l.historico || l.cancelado) return;
+      const a = l.arquivo || 'Histórico';
+      vistos[a] = (vistos[a] || 0) + (l.titulo_ids || []).length;
+    });
+    return Object.keys(vistos).sort().map(function (a) { return { arquivo: a, titulos: vistos[a] }; });
+  }
+  function parcelasHistoricoPagas() {
+    const arqDoTitulo = {};
+    (st.lotesProdutividade || []).forEach(function (l) {
+      if (!l.historico || l.cancelado) return;
+      (l.titulo_ids || []).forEach(function (t) { arqDoTitulo[t] = l.arquivo || 'Histórico'; });
+    });
+    const out = [];
+    st.parcelas.forEach(function (p) {
+      if (!p.historico || p.status !== 'pago') return;
+      const pgs = pagamentosDe(p.id);
+      if (!pgs.length || !pgs.every(soPapel)) return;   // já teve dinheiro de verdade: fora
+      out.push({ parcela: p, arquivo: arqDoTitulo[p.titulo_id] || 'Histórico', pagamentos: pgs });
+    });
+    return out;
+  }
+  function conciliarHistorico(l, alvo) {
+    const p = st.parcelas.find(function (x) { return x.id === alvo.id; });
+    if (!p || !p.historico) return { erro: 'Título do histórico não encontrado.' };
+    const pgs = pagamentosDe(p.id);
+    if (!pgs.length || !pgs.every(soPapel)) {
+      return { erro: 'Este título já tem pagamento de verdade — não é baixa de papel do histórico.' };
+    }
+    if (l.entrada > 0) return { erro: 'Linha de entrada não paga médico. Use uma linha de saída.' };
+    // desfaz a baixa de papel
+    const agora = new Date(), quem = (usuario() || {}).nome || '';
+    pgs.forEach(function (pg) {
+      pg.estornado = true; pg.motivo_estorno = 'Reaberto na conciliação: pago de verdade pelo extrato de ' + U.fData(l.data);
+      pg.estornado_por = quem; pg.estornado_em = agora;
+    });
+    mudouPagamentos();
+    recalcular(p.id);
+    const r = conciliar(l.id, Object.assign({}, alvo, { tipo: 'parcela' }));
+    if (r.erro) {
+      // volta a baixa de papel exatamente como estava
+      pgs.forEach(function (pg) {
+        pg.estornado = false; delete pg.motivo_estorno; delete pg.estornado_por; delete pg.estornado_em;
+      });
+      mudouPagamentos();
+      recalcular(p.id);
+      return r;
+    }
+    p.historico_reaberto = { em: agora, por: quem, linha: l.id };
+    logar('conta_pagar', p.id, 'reabriu título do histórico e conciliou',
+      ((D.credores.find(function (c) { return c.id === p.credor; }) || {}).nome || '') + ' · ' +
+      U.fComp(p.comp) + ' · ' + U.brl(Math.abs(l.valor)));
+    return r;
+  }
+
   function conciliar(linhaId, alvo) {
     if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
     const l = st.linhas.find(function (x) { return x.id === linhaId; });
@@ -17516,6 +17588,7 @@ ERP.store = (function () {
     /* v235: UM PIX, VÁRIOS TÍTULOS do mesmo médico (coordenação +
        plantão): o candidato combinado vem como 'parcelas'. */
     if (alvo.tipo === 'parcelas') return conciliarVarios(linhaId, alvo.ids || []);
+    if (alvo.tipo === 'historico') return conciliarHistorico(l, alvo);
 
     if (alvo.tipo === 'pagamento') {
       /* Pagamento já liquidado (baixado fora do banco, antes do
@@ -28034,7 +28107,7 @@ ERP.store = (function () {
     rotuloRegime,
     criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
-    vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento,
+    vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento, parcelasHistoricoPagas, arquivosHistorico,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,
     receberAberto, receberVencido, diasDeAtraso, cancelarReceber, removerNotaRepetida, notasDoFaturamento, alterarPrevisaoRecebimento, saldoReceberDe, vinculosPendentes, vinculosPendentesQtd, confirmarSubstituicao, recusarVinculo,
     previsoesParaVincular, vincularNotaAPrevisao,
