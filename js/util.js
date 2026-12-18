@@ -143,8 +143,21 @@ ERP.util = (function () {
     return dt.toISOString().slice(0, 10);
   }
   const compDe = iso => (iso ? iso.slice(0, 7) : '');
+  /* v338: o número do dia de cada data fica guardado. A conciliação
+     compara cada linha do extrato com dezenas de pagamentos, e criar
+     dois Date por comparação custava segundos na abertura da tela. */
+  const DIA_CACHE = new Map();
+  function diaNum(iso) {
+    let v = DIA_CACHE.get(iso);
+    if (v === undefined) {
+      v = Math.round(new Date(iso + 'T12:00:00Z') / 86400000);
+      if (DIA_CACHE.size > 50000) DIA_CACHE.clear();
+      DIA_CACHE.set(iso, v);
+    }
+    return v;
+  }
   function diasEntre(a, b) {
-    return Math.round((new Date(b + 'T12:00:00Z') - new Date(a + 'T12:00:00Z')) / 86400000);
+    return diaNum(b) - diaNum(a);
   }
 
   const el = id => document.getElementById(id);

@@ -18754,20 +18754,22 @@ ERP.store = (function () {
      pagamento nenhum — o lançamento se perdeu no caminho (caso real:
      09/12, sete linhas do Bradesco de 08/12). Assim a despesa some do
      contas pagas e do DRE, e a linha nunca mais volta para a fila. */
+  /* v338: COM ÍNDICE. A versão anterior fazia, para cada linha
+     conciliada, uma busca na lista inteira de parcelas e outra na de
+     pagamentos — mil linhas × dezenas de milhares de registros a cada
+     desenho da tela. Era o que tinha deixado a conciliação lenta. */
   function conciliadasSemBaixa(banco) {
+    const temParcela = new Set();
+    (st.parcelas || []).forEach(function (p) { temParcela.add(p.id); });
+    const temPagamento = new Set();
+    (st.pagamentos || []).forEach(function (pg) { if (!pg.estornado && pg.parcela_id) temPagamento.add(pg.parcela_id); });
     return (st.linhas || []).filter(function (l) {
       if (l.situacao !== 'conciliado') return false;
       if (banco && l.banco !== banco) return false;
       if (['parcela', 'parcelas'].indexOf(l.alvo_tipo) < 0) return false;
       const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
       if (!alvos.length) return false;
-      return !alvos.some(function (id) {
-        const p = st.parcelas.find(function (x) { return x.id === id; });
-        if (!p) return false;
-        return st.pagamentos.some(function (pg) {
-          return !pg.estornado && pg.parcela_id === id;
-        });
-      });
+      return !alvos.some(function (id) { return temParcela.has(id) && temPagamento.has(id); });
     });
   }
 
@@ -25251,7 +25253,34 @@ ERP.store = (function () {
     }, 0) * 100) / 100;
   }
 
-  const parcela = id => st.parcelas.find(p => p.id === id) || null;
+  /* v338: BUSCA DE PARCELA POR ÍNDICE. Era um `find` na lista inteira
+     (7 mil parcelas) — chamado milhares de vezes ao abrir a
+     conciliação, eram segundos só nisso. O índice guarda a POSIÇÃO e
+     confere o id antes de devolver: se a lista mudou (entrou, saiu,
+     trocou), refaz o índice e procura de novo. */
+  let idxParcArr = null, idxParcLen = -1, idxParc = null;
+  function refazIdxParc() {
+    idxParcArr = st.parcelas; idxParcLen = st.parcelas.length; idxParc = new Map();
+    for (let i = 0; i < idxParcLen; i++) { const p = st.parcelas[i]; if (p && p.id !== undefined) idxParc.set(p.id, i); }
+  }
+  function parcela(id) {
+    if (id === undefined || id === null || !st.parcelas) return null;
+    if (idxParcArr !== st.parcelas || idxParcLen !== st.parcelas.length || !idxParc) refazIdxParc();
+    let i = idxParc.get(id);
+    if (i === undefined) {
+      /* Lista do mesmo tamanho pode ter trocado o último (saiu um,
+         entrou outro): confere a ponta antes de dizer "não existe". */
+      const n = st.parcelas.length, u = n ? st.parcelas[n - 1] : null;
+      if (u && idxParc.get(u.id) !== n - 1) { refazIdxParc(); i = idxParc.get(id); }
+      if (i === undefined) return null;
+    }
+    let p = st.parcelas[i];
+    if (p && p.id === id) return p;
+    refazIdxParc();                            // a posição mudou: refaz uma vez
+    i = idxParc.get(id);
+    p = i !== undefined ? st.parcelas[i] : null;
+    return p && p.id === id ? p : null;
+  }
 
   /* ── o resumo da nota, para a tela do título ─────────────
      A tela mostrava "valor do título menos retenções" e fazia a

@@ -703,7 +703,25 @@ ERP.persistencia = (function () {
        que é pior que o erro original. Há um teste conferindo isso. */
     estoque_camadas: { qtd: 0 },
     fechamentos_procedimentos: { cancelado: false, procedimento_ids: [], titulo_ids: [] },
-    lotes_produtividade: { cancelado: false }
+    lotes_produtividade: { cancelado: false },
+    /* v338: boolean NOT NULL com padrão no banco. O lote manda a
+       coluna como NULO quando o registro não tem o campo — e o banco
+       recusa ("null value in column dados_aprovados"). Foi o que
+       derrubou o médico cadastrado na conciliação: o cadastro não
+       gravou, o título dele bateu na chave estrangeira, e a linha do
+       extrato ficou conciliada apontando para um título que não existe. */
+    credores: { dados_aprovados: false, ativo: true },
+    clientes: { ativo: true },
+    centros: { ativo: true },
+    bancos: { ativo: true },
+    produtos: { ativo: true },
+    armazens: { ativo: true },
+    empresas: { ativo: true, matriz: false },
+    contratos: { encerrado: false },
+    pagamentos: { estornado: false },
+    transferencias_banco: { cancelada: false },
+    retencoes_registradas: { cancelada: false },
+    regras_conciliacao: { ativo: true }
   };
 
   function completarObrigatorias(linha, tabela) {
@@ -825,6 +843,49 @@ ERP.persistencia = (function () {
   /* O que foi descartado nesta gravação, para avisar depois: some
      calado é pior que não gravar. */
   let refsDescartadas = [];
+  /* v338: O QUE DEPENDE DE UM REGISTRO RECUSADO ESPERA POR ELE.
+
+     A gravação vai tabela a tabela (cadastro → título → parcela →
+     pagamento → extrato), cada uma no seu pedido. Quando o título era
+     recusado, a linha do extrato ia mesmo assim — "conciliada",
+     apontando para um título que o banco não tem. No F5 o lançamento
+     aparecia como pago, sem título, sem pagamento: a conciliação órfã.
+
+     Agora cada ciclo anota os ids que o banco recusou, e o que aponta
+     para eles fica na memória (com a faixa vermelha) até a origem
+     gravar. */
+  let naoGravados = {};
+  const DEPENDE_DE = {
+    titulos: [['credor', 'credores']],
+    parcelas: [['titulo_id', 'titulos'], ['credor', 'credores']],
+    pagamentos: [['parcela_id', 'parcelas']],
+    linhas_extrato: [['alvo_id', 'parcelas'], ['alvo_ids', 'parcelas'], ['alvo_id', 'receber'], ['alvo_ids', 'receber']]
+  };
+  function seguraDependentes(m) {
+    const regras = DEPENDE_DE[m.def.tabela];
+    if (!regras || !m.novos.length) return '';
+    const segurados = [];
+    m.novos = m.novos.filter(function (it) {
+      const preso = regras.some(function (r) {
+        const recusados = naoGravados[r[1]];
+        if (!recusados || !recusados.length) return false;
+        const v = it[r[0]];
+        return Array.isArray(v) ? v.some(function (x) { return recusados.indexOf(x) > -1; })
+                                : (v && recusados.indexOf(v) > -1);
+      });
+      if (preso) segurados.push(it.id);
+      return !preso;
+    });
+    if (!segurados.length) return '';
+    naoGravados[m.def.tabela] = (naoGravados[m.def.tabela] || []).concat(segurados);
+    return m.def.tabela + ': ' + segurados.length + ' registro(s) segurado(s) de propósito (' +
+      segurados.slice(0, 4).join(', ') + ') — dependem de um registro que o banco recusou acima; ' +
+      'vão juntos quando ele gravar';
+  }
+  function anotarRecusados(tabela, ids) {
+    if (!ids || !ids.length) return;
+    naoGravados[tabela] = (naoGravados[tabela] || []).concat(ids);
+  }
   function referenciasDescartadas() { return refsDescartadas.slice(); }
 
   /* Separa o registro entre colunas conhecidas e `extra`. */
@@ -1067,12 +1128,14 @@ ERP.persistencia = (function () {
      não caminho normal. */
   async function umaAUma(c, tabela, linhas, originais) {
     const nomes = [];
+    const ids = [];
     let gravadas = 0, recusadas = 0;
     const campoDe = function (msg) { return (String(msg).match(/"\w+?_(\w+?)_fkey"/) || [])[1] || ''; };
     for (let i = 0; i < linhas.length && i < 2000; i++) {
       const r = await c.from(tabela).upsert([linhas[i]], { onConflict: 'id', defaultToNull: false }).select('id');
       if (!r.error && (r.data || []).length) { gravadas++; continue; }
       recusadas++;
+      if (originais[i] && originais[i].id) ids.push(originais[i].id);
       if (nomes.length < 6) {
         const o = originais[i] || {};
         const campo = r.error ? campoDe(r.error.message) : '';
@@ -1081,7 +1144,7 @@ ERP.persistencia = (function () {
           (r.error ? '' : ' — o banco não devolveu a linha (permissão)'));
       }
     }
-    return { gravadas: gravadas, recusadas: recusadas,
+    return { gravadas: gravadas, recusadas: recusadas, ids: ids,
       texto: nomes.length ? ' — recusada(s): ' + nomes.join('; ') + (recusadas > nomes.length ? ' e mais ' + (recusadas - nomes.length) : '') : '' };
   }
   async function culpadas(c, tabela, linhas, originais, mensagem) {
@@ -1681,6 +1744,7 @@ ERP.persistencia = (function () {
     if (!c) return;
     refsDescartadas = [];
     devolvidosNoCiclo = [];
+    naoGravados = {};
     const mudou = diferencas();
     /* ESTA LINHA DESCARTAVA EDIÇÃO DE FUNCIONÁRIO EM SILÊNCIO.
        `diferencas()` só percorre o MAPA, e funcionários e trilha
@@ -1835,6 +1899,8 @@ ERP.persistencia = (function () {
         continue;
       }
       const falhasAntes = falhas.length;
+      const segura = seguraDependentes(m);
+      if (segura) falhas.push(segura);
       if (m.novos.length && SEM_UPSERT[m.def.tabela]) {
         /* Tabela com coluna fechada por permissão não aceita
            upsert. O `on conflict do update set paciente =
@@ -1872,6 +1938,7 @@ ERP.persistencia = (function () {
               }
             }
           } else if (error) {
+            anotarRecusados(m.def.tabela, inserir.map(function (x) { return x.id; }));
             falhas.push(m.def.tabela + ': ' + error.message +
               await culpadas(c, m.def.tabela, linhas, inserir, error.message));
           }
@@ -1881,7 +1948,7 @@ ERP.persistencia = (function () {
           delete linha.id;
           const { data, error } = await c.from(m.def.tabela)
             .update(linha).eq('id', it.id).select('id');
-          if (error) falhas.push(m.def.tabela + ' (atualizar ' + it.id + '): ' + error.message);
+          if (error) { anotarRecusados(m.def.tabela, [it.id]); falhas.push(m.def.tabela + ' (atualizar ' + it.id + '): ' + error.message); }
           else {
             const f2 = await conferirEscrita(c, m, [it.id],
               (data || []).map(function (x) { return x.id; }), 'alterar');
@@ -1939,6 +2006,7 @@ ERP.persistencia = (function () {
              lote, cada linha vai sozinha — o que é válido grava, e o
              aviso nomeia só as que o banco recusou. */
           const r1 = await umaAUma(c, m.def.tabela, linhas, m.novos);
+          anotarRecusados(m.def.tabela, r1.ids);
           falhas.push(m.def.tabela + ': ' + error.message + r1.texto +
             (r1.gravadas ? ' — as outras ' + r1.gravadas + ' linha(s) foram gravadas' : ''));
         } else {

@@ -13245,4 +13245,25 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('trocar o projeto não apaga o valor digitado', pr.indexOf('delete lote.tarifas_lote') < 0, '');
   verificar('projeto achado pela palavra só no EPACS e só com um candidato', /cand\.length === 1 \? cand\[0\]\.id : ''/.test(pr) && /lerEpacsPdf\(lido, arq\.name\);[\s\S]{0,200}centroPorPalavra/.test(pr), '');
 }
+
+/* v338: médico criado na conciliação não derruba o título; extrato espera o título */
+{
+  const ps = require('fs').readFileSync(__dirname + '/js/persistencia.js', 'utf8');
+  verificar('credor novo grava dados_aprovados=false quando vem vazio', /credores: \{ dados_aprovados: false, ativo: true \}/.test(ps), '');
+  verificar('linha do extrato espera a parcela recusada', /linhas_extrato: \[\['alvo_id', 'parcelas'\]/.test(ps) && ps.indexOf('const segura = seguraDependentes(m);') > -1, '');
+  verificar('recusa linha a linha anota os ids', /anotarRecusados\(m\.def\.tabela, r1\.ids\)/.test(ps) && /ids: ids,/.test(ps), '');
+  verificar('título espera o credor recusado', /titulos: \[\['credor', 'credores'\]\]/.test(ps), '');
+}
+
+/* v338: conciliação rápida e aviso do lote com o motivo */
+{
+  const fs = require('fs');
+  const st = fs.readFileSync(__dirname + '/js/store.js', 'utf8');
+  const ut = fs.readFileSync(__dirname + '/js/util.js', 'utf8');
+  const uc = fs.readFileSync(__dirname + '/js/ui-conciliacao.js', 'utf8');
+  verificar('busca de parcela por índice', st.indexOf('function refazIdxParc()') > -1 && st.indexOf('const parcela = id => st.parcelas.find') < 0, '');
+  verificar('diasEntre com cache de dia', ut.indexOf('const DIA_CACHE = new Map()') > -1, '');
+  verificar('conciliadas sem baixa por índice', /function conciliadasSemBaixa[\s\S]{0,600}new Set\(\)/.test(st), '');
+  verificar('lote de vínculos mostra o motivo do problema', (uc.match(/com problema: ' \+ r\.erros\.slice\(0, 3\)/g) || []).length === 2, '');
+}
 concluir();
