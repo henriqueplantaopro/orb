@@ -7831,12 +7831,11 @@ ERP.store = (function () {
     const primeira = primeiraParcela13Paga(f, ano);
     const ref2 = 'decimo-2-' + ano + '-' + f.id;
     const t2 = st.titulos.filter(function (t) {
-      return t.origem === 'decimo' && t.origem_ref === ref2 &&
-        st.parcelas.some(function (p) { return p.titulo_id === t.id && p.status !== 'cancelado'; });
+      return t.origem === 'decimo' && t.origem_ref === ref2 && valorDoTitulo13(t, ano, 2, f).vivo;
     });
     let segunda = 0, inss = 0, irrf = 0, totalAno = 0;
     if (t2.length) {
-      const dec = st.decimos.find(function (d) { return d.ano === ano && d.parcela === 2 && !d.cancelado &&
+      const dec = st.decimos.find(function (d) { return String(d.ano) === String(ano) && d.parcela === 2 && !d.cancelado &&
         (d.calculos || []).some(function (c) { return c.funcionario === f.id; }); });
       const c = dec ? dec.calculos.find(function (x) { return x.funcionario === f.id; }) : null;
       if (c) {
@@ -7849,8 +7848,7 @@ ERP.store = (function () {
           return m ? U.parseValor(m[1]) : 0;
         };
         t2.forEach(function (t) {
-          const liq = st.parcelas.filter(function (p) { return p.titulo_id === t.id && p.status !== 'cancelado'; })
-            .reduce(function (a, p) { return a + p.valor; }, 0);
+          const liq = valorDoTitulo13(t, ano, 2, f).valor;
           const i1 = num(t.obs, 'INSS'), i2 = num(t.obs, 'IRRF');
           inss += i1; irrf += i2; segunda += liq + i1 + i2;
           totalAno = Math.max(totalAno, num(t.obs, 'Total do ano'));
@@ -7862,14 +7860,39 @@ ERP.store = (function () {
       inss: r2(inss), irrf: r2(irrf), total_ano_com_encargos: r2(totalAno || 0) };
   }
 
+  /* v359: EFETIVAR A PREVISÃO NÃO APAGA DE ONDE ELA VEIO. A parcela
+     prevista da folha/13º, ao ser paga (conciliação ou "efetivar"),
+     ganhava origem 'previsao_efetivada' — e o perfil do DP só enxerga
+     parcelas de origem folha/décimo: o 13º pago sumia para ele, e a
+     rescisão deixava de descontar a 2ª parcela. Origem do DP fica; a
+     efetivação vira marca à parte. */
+  const ORIGENS_DO_DP = ['folha', 'decimo', 'rescisao', 'ferias', 'dp'];
+  function marcarEfetivada(p) {
+    if (ORIGENS_DO_DP.indexOf(p.origem) > -1) { p.efetivada = true; return; }
+    p.origem = 'previsao_efetivada';
+  }
+
+  /* Parcela do título, ou — quando o perfil não enxerga a parcela (efetivada
+     antes da v359) — o valor gravado no fechamento do 13º. */
+  function valorDoTitulo13(t, ano, parcela, f) {
+    const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id; });
+    if (ps.length) {
+      return { vivo: ps.some(function (p) { return p.status !== 'cancelado'; }),
+        valor: ps.filter(function (p) { return p.status !== 'cancelado'; }).reduce(function (a, p) { return a + p.valor; }, 0) };
+    }
+    const dec = st.decimos.find(function (d) { return String(d.ano) === String(ano) && d.parcela === parcela && !d.cancelado &&
+      (d.calculos || []).some(function (c) { return c.funcionario === f.id; }); });
+    const c = dec ? dec.calculos.find(function (x) { return x.funcionario === f.id; }) : null;
+    return { vivo: !!c, valor: c ? (c.liquido || 0) : 0, doFechamento: true };
+  }
+
   function primeiraParcela13Paga(f, ano) {
     const ref = 'decimo-1-' + ano + '-' + f.id;
     let total = 0;
     st.titulos.forEach(function (t) {
       if (t.origem !== 'decimo' || t.origem_ref !== ref) return;
-      st.parcelas.forEach(function (p) {
-        if (p.titulo_id === t.id && p.status !== 'cancelado') total += p.valor;
-      });
+      const v = valorDoTitulo13(t, ano, 1, f);
+      if (v.vivo) total += v.valor;
     });
     return Math.round(total * 100) / 100;
   }
@@ -18149,7 +18172,7 @@ ERP.store = (function () {
       if (p.status === 'previsto') {
         // previsto some e vira o título real, pago pelo extrato
         p.status = 'aberto';
-        p.origem = 'previsao_efetivada';
+        marcarEfetivada(p);
         p.valor = principal;
         p.obs = 'Efetivado pela conciliação de ' + U.fData(l.data);
         const pv = st.previsoes.find(function (x) { return x.id === p.previsao_id; });
@@ -18885,7 +18908,7 @@ ERP.store = (function () {
       }
       if (p.status === 'previsto') {
         p.status = 'aberto';
-        p.origem = 'previsao_efetivada';
+        marcarEfetivada(p);
         p.obs = (p.obs ? p.obs + ' · ' : '') + 'Efetivado pela conciliação de ' + U.fData(l.data);
       }
       const valorPg = juros > 0 ? r2c(saldos[i] - juros) : saldos[i];
@@ -21089,7 +21112,7 @@ ERP.store = (function () {
     p.codigo_barras = d.codigo_barras || null;
     p.linha_digitavel = d.linha_digitavel || null;
     p.status = 'aberto';
-    p.origem = 'previsao_efetivada';
+    marcarEfetivada(p);
     p.obs = 'Efetivado a partir da previsão' +
       (Math.abs(valor - antes) > 0.004 ? ' (previsto ' + U.brl(antes) + ')' : '') +
       (mudouCredor ? ' · credor alterado de ' + ((D.credor(credorAntes) || {}).nome || credorAntes) : '');
