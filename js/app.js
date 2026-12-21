@@ -11,6 +11,7 @@ ERP.app = (function () {
      e administração guarda usuários e perfis de aprovação. */
   const MODULOS = [
     { id: 'financeiro',    nome: 'Financeiro',        txt: 'Contas a pagar e a receber, baixas, fluxo de caixa e DRE por competência.', estado: 'ativo' },
+    { id: 'gerencial',     nome: 'Gerencial',         txt: 'Painel executivo, curva ABC, faturado x recebido, consumo dos contratos e fluxo de 13 semanas.', estado: 'ativo' },
     { id: 'produtividade', nome: 'Produtividade',     txt: 'Importa o fechamento do PegaPlantão e gera as contas a pagar dos médicos.', estado: 'ativo' },
     { id: 'estoque',       nome: 'Estoque',           txt: 'Materiais de consumo por projeto, saída pela farmácia e alerta de reposição.', estado: 'ativo' },
     { id: 'faturamento',   nome: 'Faturamento',       txt: 'Notas emitidas, retenções e contas a receber por projeto.', estado: 'ativo' },
@@ -372,7 +373,7 @@ ERP.app = (function () {
       estoque: 'estoque', compras: 'compras', ativos: 'ativos',
       procedimentos: 'procedimentos', dp: 'dp', cadastros: 'cadastros',
       administracao: 'administracao', produtividade: 'produtividade',
-      contratos: 'contratos', habilitacao: 'habilitacao'
+      contratos: 'contratos', habilitacao: 'habilitacao', gerencial: 'gerencial'
     };
     const mod = ERP[telas[id]];
     if (mod && typeof mod.render === 'function') { mod.render(); return; }
@@ -456,6 +457,7 @@ ERP.app = (function () {
     if (id === 'compras') ERP.compras.render();
     if (id === 'administracao') ERP.administracao.render();
     if (id === 'habilitacao') ERP.habilitacao.render();
+    if (id === 'gerencial' && ERP.gerencial) ERP.gerencial.render();
     if (id === 'financeiro') { abrirArea('pagar'); abrirAba('contas'); }
   }
 

@@ -11041,7 +11041,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v128 — competencia com titulo de folha nao e prevista de novo',
     /const jaTemTitulo = \{\}/.test(sto) &&
     /p\.origem === 'folha' && p\.status !== 'cancelado'/.test(sto) &&
-    /return ehVale\(pf\) \|\| !jaTemTitulo\[pf\.competencia\]/.test(sto), '');
+    /return ehVale\(pf\) \|\| (pf\.decimo \|\| )?!jaTemTitulo\[pf\.competencia\]/.test(sto), '');
   verificar('v128 — a previsao nao e titulo: marcada, sem aprovacao, com id proprio',
     /previsao: true,/.test(sto) &&
     /id: 'previsao-folha:'/.test(sto) &&
@@ -11153,7 +11153,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
      encolhia milhares de reais no fechamento. */
   verificar('v131 — fechar a folha nao some com a previsao do vale',
     /const ehVale = function \(pf\) \{ return pf\.natureza === '4\.02'; \};/.test(sto) &&
-    /return ehVale\(pf\) \|\| !jaTemTitulo\[pf\.competencia\];/.test(sto) &&
+    /return ehVale\(pf\) \|\| (pf\.decimo \|\| )?!jaTemTitulo\[pf\.competencia\];/.test(sto) &&
     /if \(!temFechada\) poe\(liquido,/.test(sto), '');
   verificar('v131 — a baixa existe, grava autor e da para desfazer',
     /function baixarVale/.test(sto) && /function reativarVale/.test(sto) &&
@@ -13490,6 +13490,64 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     /empilhar: true,   \/\/ v351: cancelar volta/.test(lan) && (cad.match(/empilhar: /g) || []).length >= 3);
   const nat = fs.readFileSync(__dirname + '/js/ui-naturezas.js', 'utf8');
   verificar('v351: Esc na natureza rápida não fecha a janela do lançamento', /e\.stopPropagation\(\); fecharRapido\(\)/.test(nat));
+})();
+
+// ── v352: pessoal por competência com provisões ──
+(function () {
+  const Ut = sandbox.window.ERP.util;
+  S.setUsuario('u1');
+  const comp = Ut.mesAtual();
+  const c = S.custoPessoalCompetencia(comp);
+  const soma = k => Object.keys(c.por_centro).reduce((t, cen) => t + (c.por_centro[cen][k] || 0), 0);
+  verificar('v352: custo do mês traz salário, encargos e as duas provisões',
+    c.funcionarios > 0 && soma('4.01') > 0 && soma('4.03') > 0 && soma('4.06') > 0 && soma('4.05') > 0, JSON.stringify({ n: c.funcionarios, fonte: c.fonte }));
+  const fake = [{ id: 'qa1', comp: comp, conta: '4.01', valor: 99999, origem: 'conciliacao', status: 'aberto', rateio: [{ centro: 'cc100', pct: 100 }] },
+                { id: 'qa2', comp: comp, conta: '4.07', valor: 500, origem: 'rescisao', status: 'aberto', rateio: [{ centro: 'cc100', pct: 100 }] },
+                { id: 'qa3', comp: comp, conta: '4.02', valor: 300, origem: 'conciliacao', status: 'aberto', rateio: [{ centro: 'cc100', pct: 100 }] }];
+  const r = S.parcelasComPessoal(fake, comp, comp);
+  verificar('v352: salário avulso do mês sai (não conta duas vezes); rescisão e benefício ficam',
+    !r.some(p => p.id === 'qa1') && r.some(p => p.id === 'qa2') && r.some(p => p.id === 'qa3'));
+  const tot = r.filter(p => p.origem === 'pessoal-competencia').reduce((t, p) => t + p.valor, 0);
+  verificar('v352: as linhas de pessoal somam o custo do mês', Math.abs(tot - c.total) < 0.05, tot + ' x ' + c.total);
+  verificar('v352: sem folha fechada, o mês aparece como estimado', c.fonte !== 'estimado' || S.mesesPessoalEstimados(comp, comp).indexOf(comp) === 0);
+  const sto = require('fs').readFileSync(__dirname + '/js/store.js', 'utf8');
+  verificar('v352: 13º previsto entra no fluxo até o 13º ser fechado', /13º salário — ' \+ parc \+ 'ª parcela/.test(sto) && /pf\.decimo \|\| !jaTemTitulo/.test(sto));
+})();
+
+// ── v353: competência respeita admissão/desligamento; provisão de rescisão e baixa ──
+(function () {
+  S.setUsuario('u8');
+  const antes = {};
+  ['2025-02', '2025-08', '2025-10'].forEach(m => { antes[m] = S.custoPessoalCompetencia(m).funcionarios; });
+  const novo = S.criarFuncionario({ nome: 'QA Pessoal Comp', cpf: '741.852.963-55', salario_base: 6000, cargo: 'cg01',
+    admissao: '2025-03-01', centro: 'pj01' });
+  if (novo.erro) { verificar('v353: setup', false, novo.erro); return; }
+  S.setUsuario('u3'); S.aprovarDadosPagamento(novo.funcionario.id);
+  verificar('v353: antes da admissão a pessoa não entra', S.custoPessoalCompetencia('2025-02').funcionarios === antes['2025-02']);
+  const ago = S.custoPessoalCompetencia('2025-08');
+  verificar('v353: em agosto ela entra', ago.funcionarios === antes['2025-08'] + 1, ago.funcionarios + ' x ' + antes['2025-08']);
+  const pj = ago.por_centro.pj01 || {};
+  verificar('v353: provisão de rescisão = 40% do FGTS do mês', pj['4.07'] > 0 && Math.abs(pj['4.07'] - pj['4.03'] * 0.4) < 0.05, JSON.stringify(pj));
+  S.setUsuario('u8');
+  const calc = S.calcularRescisao(novo.funcionario.id, '2025-09-15', { tipo: 'sem_justa_causa', avisoIndenizado: true });
+  const lanc = S.lancarRescisao(novo.funcionario.id, calc);
+  verificar('v353: rescisão de teste lançada', lanc.ok, JSON.stringify(lanc.erro || ''));
+  verificar('v353: agosto continua com quem saiu em setembro', S.custoPessoalCompetencia('2025-08').funcionarios === antes['2025-08'] + 1);
+  verificar('v353: depois da saída ela não entra mais', S.custoPessoalCompetencia('2025-10').funcionarios === antes['2025-10']);
+  const t = S.st.titulos.find(x => x.origem === 'rescisao' && x.rescisao_provisoes && x.origem_ref === 'rescisao-' + novo.funcionario.id);
+  verificar('v353: a rescisão guarda o que já foi provisionado', !!t, '');
+  const linhas = S.parcelasComPessoal(S.todasParcelas(), '2025-09', '2025-09');
+  verificar('v353: no mês da saída as provisões são baixadas', linhas.some(p => p.baixa_rescisao && p.valor < 0));
+})();
+
+// ── v353: módulo Gerencial ──
+(function () {
+  const fs = require('fs');
+  const idx = fs.readFileSync(__dirname + '/index.html', 'utf8');
+  verificar('v353: módulo Gerencial carregado e com painel', /js\/ui-gerencial\.js/.test(idx) && /data-modulo="gerencial"/.test(idx) && D.MODULOS.some(m => m.id === 'gerencial'));
+  const g = fs.readFileSync(__dirname + '/js/ui-gerencial.js', 'utf8');
+  verificar('v353: lucro direto sem a linha de despesas gerais rateadas', /fat - tax - prod - direct/.test(g) && !/l\('geral'\)/.test(g));
+  verificar('v353: retenção não é glosa (glosa = registrada ou recebido a menos do líquido)', /glosa_real/.test(g) && /liq - rec/.test(g));
 })();
 
 concluir();

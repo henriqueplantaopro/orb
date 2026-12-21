@@ -233,6 +233,14 @@ ERP.store = (function () {
 
   function acessoDoPerfil(perfilId, modulo) {
     const linha = matriz()[perfilId] || {};
+    /* v353: o módulo Gerencial nasceu depois da matriz. Enquanto o
+       perfil não tiver a coluna dele definida em Administração, vê o
+       Gerencial quem vê VALOR no Financeiro (V + $) — só leitura. */
+    if (modulo === 'gerencial' && linha.gerencial === undefined) {
+      const fin = String(linha.financeiro || '');
+      const ve = fin.indexOf('V') >= 0 && (fin.indexOf('$') >= 0 || fin.indexOf('F') >= 0);
+      return { ver: ve, mover: false, financeiro: ve, aprovar: false };
+    }
     const c = String(linha[modulo] || '');
     return { ver: c.indexOf('V') >= 0, mover: c.indexOf('M') >= 0,
       financeiro: c.indexOf('F') >= 0 || c.indexOf('$') >= 0,
@@ -6797,6 +6805,187 @@ ERP.store = (function () {
     };
   }
 
+  /* ── v352: CUSTO DE PESSOAL POR COMPETÊNCIA, COM PROVISÕES ──
+     No DRE por competência o pessoal entrava pelos TÍTULOS: salário
+     só no mês em que havia título, 13º inteiro em novembro/dezembro e
+     férias no mês em que eram pagas. Os meses comuns mostravam menos
+     do que custa manter a equipe; dezembro levava o golpe.
+
+     Agora cada mês tem o custo que nasceu nele, pague-se quando for:
+       salário bruto (4.01) + FGTS (4.03) + INSS patronal (4.04) +
+       RAT/FAP e terceiros (4.08) + 1/12 de 13º com encargos (4.06) +
+       1/12 de férias + 1/3 com encargos (4.05).
+     Fonte: a folha fechada do mês (os holerites gravados); sem folha
+     fechada, a estimativa pelo cadastro (salário vigente no mês) —
+     marcada como ESTIMADA até a folha fechar.
+
+     Benefícios (VT/VR) ficam de fora daqui: continuam pelos títulos da
+     operadora, que são o custo de verdade e não têm provisão.
+
+     Só no regime de COMPETÊNCIA. O caixa continua sendo o dinheiro que
+     saiu, no mês em que saiu. */
+  const CONTAS_PESSOAL_COMP = ['4.01', '4.03', '4.04', '4.05', '4.06', '4.08'];
+  const ORIGENS_DP = ['folha', 'dp', 'decimo', 'ferias'];
+  /* O título que o custo calculado substitui, para não contar duas
+     vezes. Rescisão fica (multa do FGTS e verbas são custo do mês da
+     saída); guia de retenção com composição fica (é imposto de NF);
+     4.08 só sai quando veio da folha. */
+  function substituidaPeloPessoal(p) {
+    if (!p || p.origem === 'rescisao' || p.origem === 'pessoal-competencia') return false;
+    if (p.contas_rateio && p.contas_rateio.length) return false;
+    if (CONTAS_PESSOAL_COMP.indexOf(p.conta) < 0) return false;
+    if (p.conta === '4.08' && ORIGENS_DP.indexOf(p.origem) < 0) return false;
+    return true;
+  }
+  let cachePessoal = { chave: '', em: 0, meses: {} };
+  function custoPessoalCompetencia(comp) {
+    const chave = (st.folhas || []).length + '|' + (D.funcionarios || []).length + '|' +
+      JSON.stringify(D.parametrosDP || {}).length;
+    if (cachePessoal.chave !== chave || Date.now() - cachePessoal.em > 60000) {
+      cachePessoal = { chave: chave, em: Date.now(), meses: {} };
+    }
+    if (cachePessoal.meses[comp]) return cachePessoal.meses[comp];
+    const folhasMes = (st.folhas || []).filter(function (fl) { return fl.competencia === comp && !fl.cancelada; });
+    const fonte = folhasMes.length ? 'folha' : 'estimado';
+    let holerites = [];
+    if (folhasMes.length) {
+      folhasMes.forEach(function (fl) { holerites = holerites.concat(fl.holerites || []); });
+    } else {
+      funcionariosDaFolha(comp).forEach(function (f) {
+        let h;
+        try { h = calcularHolerite(f.id, comp); } catch (e) { return; }
+        if (h && !h.erro) holerites.push(h);
+      });
+    }
+    const porCentroConta = {};   // centro -> conta -> valor
+    const r2 = v => Math.round(v * 100) / 100;
+    holerites.forEach(function (h) {
+      const f = (D.funcionarios || []).find(function (x) { return x.id === h.funcionario; }) || {};
+      const rat = (f.rateio && f.rateio.length) ? f.rateio : [{ centro: f.centro || 'cc100', pct: 100 }];
+      const contas = {
+        '4.01': h.total_proventos || 0, '4.03': h.fgts || 0, '4.04': h.inss_patronal || 0,
+        '4.08': h.outros_encargos || 0, '4.06': h.provisao_decimo || 0, '4.05': h.provisao_ferias || 0,
+        /* v353: PROVISÃO DE RESCISÃO — a multa de 40% do FGTS nasce
+           todo mês junto com o depósito. Entra como custo do mês e é
+           baixada quando a rescisão acontece (abaixo). */
+        '4.07': r2((h.fgts || 0) * 0.4)
+      };
+      Object.keys(contas).forEach(function (ct) {
+        let resto = contas[ct];
+        rat.forEach(function (r, i) {
+          const v = i === rat.length - 1 ? resto : r2(contas[ct] * (r.pct === undefined ? 100 : r.pct) / 100);
+          resto = r2(resto - v);
+          const c = (porCentroConta[r.centro || 'cc100'] = porCentroConta[r.centro || 'cc100'] || {});
+          c[ct] = r2((c[ct] || 0) + v);
+        });
+      });
+    });
+    const out = { competencia: comp, fonte: fonte, funcionarios: holerites.length, por_centro: porCentroConta,
+      total: r2(Object.keys(porCentroConta).reduce(function (s, c) {
+        return s + Object.keys(porCentroConta[c]).reduce(function (s2, k) { return s2 + porCentroConta[c][k]; }, 0);
+      }, 0)) };
+    cachePessoal.meses[comp] = out;
+    return out;
+  }
+  const NOME_CONTA_PESSOAL = { '4.01': 'salários', '4.03': 'FGTS', '4.04': 'INSS patronal',
+    '4.08': 'RAT/FAP e terceiros', '4.06': 'provisão de 13º (1/12 + encargos)', '4.05': 'provisão de férias + 1/3 (1/12 + encargos)',
+    '4.07': 'provisão de rescisão (multa de 40% do FGTS)' };
+  /* As parcelas do DRE por competência com o pessoal trocado pelo custo
+     do mês. Recebe a lista que o relatório já usaria e devolve outra;
+     não mexe em título nenhum. Mês sem funcionário ativo fica como está. */
+  function parcelasComPessoal(parcelas, de, ate) {
+    const meses = [];
+    let m = de;
+    while (m && m <= ate && meses.length < 120) { meses.push(m); m = U.compDe(U.addMeses(m + '-01', 1)); }
+    const custo = {};
+    meses.forEach(function (mm) { const c = custoPessoalCompetencia(mm); if (c.funcionarios) custo[mm] = c; });
+    const fora = parcelas.filter(function (p) { return !(custo[p.comp] && substituidaPeloPessoal(p)); });
+    const novas = [];
+    Object.keys(custo).forEach(function (mm) {
+      const c = custo[mm];
+      Object.keys(c.por_centro).forEach(function (cen) {
+        Object.keys(c.por_centro[cen]).forEach(function (ct) {
+          const v = c.por_centro[cen][ct];
+          if (!(Math.abs(v) > 0.004)) return;
+          novas.push({ id: 'pessoal:' + mm + ':' + ct + ':' + cen, titulo_id: null, origem: 'pessoal-competencia',
+            pessoal_estimado: c.fonte === 'estimado', comp: mm, venc: mm + '-28', conta: ct, valor: v,
+            centro: cen, rateio: [{ centro: cen, pct: 100 }], status: 'aberto', credor: '',
+            descricao: 'Pessoal ' + U.fComp(mm) + ' — ' + NOME_CONTA_PESSOAL[ct] +
+              (c.fonte === 'estimado' ? ' (estimado pelo cadastro)' : ' (folha fechada)') });
+        });
+      });
+      /* v353: BAIXA DAS PROVISÕES NA RESCISÃO. A rescisão paga férias,
+         13º proporcional e a multa do FGTS — que já entraram mês a mês
+         como provisão. O título da rescisão fica (saldo de salário,
+         aviso e o resto são custo do mês da saída) e as partes já
+         provisionadas saem aqui, para não pesar duas vezes. Só para as
+         rescisões lançadas a partir da v353, que guardam a composição. */
+      const dpR = D.parametrosDP || {};
+      const encR = 1 + ((dpR.aliquota_fgts || 0) + (dpR.aliquota_inss_patronal || 0) +
+        (dpR.aliquota_rat_fap || 0) + (dpR.aliquota_terceiros || 0)) / 100;
+      (st.titulos || []).forEach(function (t) {
+        if (t.origem !== 'rescisao' || !t.rescisao_provisoes) return;   // só o título principal guarda a composição
+        const pc = st.parcelas.find(function (x) { return x.titulo_id === t.id && ['cancelado', 'substituido'].indexOf(x.status) < 0; });
+        if (!pc || pc.comp !== mm) return;
+        const rp = t.rescisao_provisoes;
+        const rat = (t.rateio && t.rateio.length) ? t.rateio : [{ centro: t.centro || 'cc100', pct: 100 }];
+        [['4.05', -(rp.ferias || 0)], ['4.06', -(rp.decimo || 0) * encR], ['4.07', -(rp.multa || 0)]].forEach(function (par) {
+          if (!(Math.abs(par[1]) > 0.004)) return;
+          rat.forEach(function (r) {
+            novas.push({ id: 'pessoal-baixa:' + t.id + ':' + par[0] + ':' + r.centro, titulo_id: null, origem: 'pessoal-competencia',
+              comp: mm, venc: mm + '-28', conta: par[0], valor: r2s(par[1] * (r.pct === undefined ? 100 : r.pct) / 100),
+              centro: r.centro, rateio: [{ centro: r.centro, pct: 100 }], status: 'aberto', credor: '', baixa_rescisao: true,
+              descricao: 'Baixa da provisão na rescisão — ' + NOME_CONTA_PESSOAL[par[0]] + ' (já provisionada mês a mês)' });
+          });
+        });
+      });
+      /* AJUSTE DO 13º em dezembro: o que foi pago no ano (títulos do
+         13º) menos o que se provisionou mês a mês. Só quando o 13º do
+         ano já foi fechado — antes disso a provisão é a melhor conta. */
+      if (mm.slice(5) === '12') {
+        const ano = mm.slice(0, 4);
+        const pago = r2s(st.parcelas.reduce(function (s, p) {
+          if (p.origem !== 'decimo' || ['cancelado', 'substituido'].indexOf(p.status) >= 0) return s;
+          return (p.comp || '').slice(0, 4) === ano ? s + (p.valor || 0) : s;
+        }, 0));
+        if (pago > 0) {
+          let prov = 0;
+          for (let i = 1; i <= 12; i++) {
+            const ci = custoPessoalCompetencia(ano + '-' + String(i).padStart(2, '0'));
+            Object.keys(ci.por_centro).forEach(function (cen) { prov += ci.por_centro[cen]['4.06'] || 0; });
+          }
+          const aj = r2s(pago - prov);
+          if (Math.abs(aj) > 0.5) {
+            const base = {}; let tot = 0;
+            Object.keys(c.por_centro).forEach(function (cen) { base[cen] = c.por_centro[cen]['4.06'] || 0; tot += base[cen]; });
+            const cens = Object.keys(base).filter(function (k) { return base[k] > 0; });
+            let resto = aj;
+            cens.forEach(function (cen, i) {
+              const v = i === cens.length - 1 ? resto : r2s(aj * base[cen] / tot);
+              resto = r2s(resto - v);
+              novas.push({ id: 'pessoal-aj13:' + ano + ':' + cen, titulo_id: null, origem: 'pessoal-competencia',
+                comp: mm, venc: mm + '-28', conta: '4.06', valor: v, centro: cen, rateio: [{ centro: cen, pct: 100 }],
+                status: 'aberto', credor: '', ajuste_13: true,
+                descricao: 'Ajuste da provisão de 13º ' + ano + ' (pago ' + U.brl(pago) + ' − provisionado ' + U.brl(prov) + ')' });
+            });
+          }
+        }
+      }
+    });
+    return fora.concat(novas);
+  }
+  function r2s(v) { return Math.round(v * 100) / 100; }
+  function mesesPessoalEstimados(de, ate) {
+    const out = [];
+    let m = de;
+    while (m && m <= ate && out.length < 120) {
+      const c = custoPessoalCompetencia(m);
+      if (c.funcionarios && c.fonte === 'estimado') out.push(m);
+      m = U.compDe(U.addMeses(m + '-01', 1));
+    }
+    return out;
+  }
+
   function custoFuncionarios(filtro) {
     filtro = filtro || {};
     const linhas = {};
@@ -7126,6 +7315,40 @@ ERP.store = (function () {
         poe(vrEmpresa, diaDoVale,
           'Vale-refeição' + (nomeCredor(credorVR) ? ' — ' + nomeCredor(credorVR) : ''),
           '4.02', credorVR);
+      }
+
+      /* v352: O 13º PREVISTO NO FLUXO. A provisão espalha o custo no
+         DRE, mas o dinheiro sai de uma vez: 1ª parcela até 30/11, 2ª
+         até 20/12, com FGTS e INSS. Sem esta linha, o fluxo projetado
+         de novembro e dezembro mostrava folga que não existe. Some
+         sozinha quando o 13º daquela parcela é fechado no módulo de
+         Pessoal (os títulos de verdade tomam o lugar). */
+      const mesC = comp.slice(5), anoC = comp.slice(0, 4);
+      if (mesC === '11' || mesC === '12') {
+        const parc = mesC === '11' ? 1 : 2;
+        const fechado = (st.titulos || []).some(function (t) {
+          return t.origem === 'decimo' && String(t.origem_ref || '').indexOf('decimo-' + parc + '-' + anoC) === 0;
+        });
+        if (!fechado) {
+          let liq = 0, inssRet = 0, totalAno = 0;
+          ativos.forEach(function (f) {
+            let c13;
+            try { c13 = calcular13(f.id, anoC, parc); } catch (e) { return; }
+            if (!c13 || c13.erro) return;
+            liq += c13.liquido || 0;
+            inssRet += (c13.valor_inss || 0) + (c13.valor_irrf || 0);
+            totalAno += c13.valor_total_ano || 0;
+          });
+          const dp = D.parametrosDP;
+          const fgts13 = totalAno * (dp.aliquota_fgts || 0) / 100 / 2;
+          const patr13 = parc === 2 ? totalAno * ((dp.aliquota_inss_patronal || 0) + (dp.aliquota_rat_fap || 0) + (dp.aliquota_terceiros || 0)) / 100 : 0;
+          const venc = antecipaSeFimDeSemana(anoC + (parc === 1 ? '-11-30' : '-12-20'));
+          const antes = linhas.length;
+          poe(liq, venc, '13º salário — ' + parc + 'ª parcela', '4.06');
+          poe(fgts13, dt.vencEncargos, 'FGTS do 13º (' + parc + 'ª parcela)', '4.03');
+          if (parc === 2) poe(patr13 + inssRet, dt.vencEncargos, 'INSS e IRRF do 13º', '4.04');
+          for (let k = antes; k < linhas.length; k++) linhas[k].decimo = true;
+        }
       }
     }
 
@@ -10424,6 +10647,12 @@ ERP.store = (function () {
       obs: 'Bruto ' + U.brl(calc.total_bruto) + ' · INSS ' + U.brl(calc.valor_inss) + ' · IRRF ' + U.brl(calc.valor_irrf)
     }, [{ num: 1, venc: diaUtilAnterior(U.addDias(calc.data_desligamento, 10)), comp: comp, valor: calc.total_liquido }]);
     if (!r.ok) return r;
+    /* v353: o que desta rescisão já tinha sido provisionado mês a mês —
+       o DRE por competência baixa essas partes no mês da saída. */
+    r.titulo.rescisao_provisoes = {
+      ferias: Math.round(((calc.ferias_vencidas || 0) + (calc.ferias_proporcionais || 0) + (calc.terco_ferias || 0)) * 100) / 100,
+      decimo: calc.decimo_proporcional || 0, multa: calc.multa_fgts || 0
+    };
     st.parcelas.filter(function (pc) { return pc.titulo_id === r.titulo.id; })
       .forEach(function (pc) { pc.status = 'previsto'; });
 
@@ -15397,6 +15626,8 @@ ERP.store = (function () {
     if (d.credor_vt !== undefined) p.credor_vt = d.credor_vt || '';
     if (d.credor_vr !== undefined) p.credor_vr = d.credor_vr || '';
     if (d.nsa_ini !== undefined) p.nsa_ini = parseInt(d.nsa_ini, 10) || 1;
+    /* v353: saldo mínimo de caixa — base dos alertas do fluxo de 13 semanas. */
+    if (d.saldo_minimo !== undefined) p.saldo_minimo = Math.max(0, Math.round((Number(d.saldo_minimo) || 0) * 100) / 100);
     if (d.nsa_fim !== undefined) p.nsa_fim = parseInt(d.nsa_fim, 10) || 999999;
     logar('parametro', 'geral', 'alterou parâmetros',
       'alçada diretoria ' + U.brl(p.alcada.diretoria) +
@@ -19353,7 +19584,7 @@ ERP.store = (function () {
     }
     alvo.parte = parte;
     ['numero', 'tipo', 'cliente', 'fornecedor', 'conta', 'objeto', 'processo', 'vigencia_ini', 'vigencia_fim',
-     'renovacao', 'indice', 'reajuste_mes', 'observacao', 'exemplo',
+     'renovacao', 'indice', 'reajuste_mes', 'observacao', 'exemplo', 'valor_global',
      /* condições comerciais previstas em contrato — usadas no
         vencimento sugerido, na cobrança de atraso e nos alertas */
      'dia_vencimento', 'prazo_dias', 'dia_entrega_nf', 'multa_atraso_pct', 'juros_mes_pct',
@@ -25639,13 +25870,14 @@ ERP.store = (function () {
     const ehVale = function (pf) { return pf.natureza === '4.02'; };
 
     return previsaoFolha().filter(function (pf) {
-      return ehVale(pf) || !jaTemTitulo[pf.competencia];
+      /* o 13º previsto tem a sua própria trava (título do 13º) */
+      return ehVale(pf) || pf.decimo || !jaTemTitulo[pf.competencia];
     }).map(function (pf) {
       return {
         /* Id estavel e reconhecivel: estavel para a tela nao piscar
            a cada render, e com prefixo para que qualquer coisa que
            receba um id solto saiba na hora que nao e titulo. */
-        id: 'previsao-folha:' + pf.competencia + ':' + pf.natureza + ':' + (pf.credor || '-'),
+        id: 'previsao-folha:' + pf.competencia + ':' + pf.natureza + ':' + (pf.credor || '-') + (pf.decimo ? ':13' : ''),
         previsao: true,
         titulo_id: null, num: 1, total: 1,
         descricao: pf.descricao, credor: pf.credor || '',
@@ -27612,14 +27844,14 @@ ERP.store = (function () {
        passou a anunciar R$ 88 milhões de entrada prevista. O total
        tem de falar da mesma janela que a tabela. */
     const ultimoDia = U.addDias(hoje, dias - 1);
-    const põe = (mapa, data, valor, desc, previsto) => {
+    const põe = (mapa, data, valor, desc, previsto, extra) => {
       if (!data || data < hoje || data > ultimoDia) return;
       mapa[data] = Math.round(((mapa[data] || 0) + valor) * 100) / 100;
       if (previsto) {
         if (mapa === saidas) previstoSaida += valor; else previstoEntrada += valor;
       }
-      (det[data] = det[data] || []).push({ tipo: mapa === saidas ? 'saida' : 'entrada',
-        valor: valor, descricao: desc, previsto: !!previsto });
+      (det[data] = det[data] || []).push(Object.assign({ tipo: mapa === saidas ? 'saida' : 'entrada',
+        valor: valor, descricao: desc, previsto: !!previsto }, extra || {}));
     };
 
     /* Vencido entra no primeiro dia (é o que sai assim que houver
@@ -27659,7 +27891,10 @@ ERP.store = (function () {
       const tvFluxo = p.previsao ? null : travaDaProdutividade(p);
       põe(saidas, dia, saldo, quem + (vencido ? ' (vencida)' : '') +
         (p.status === 'previsto' && !jaDiz ? ' (previsto)' : '') +
-        (tvFluxo && tvFluxo.tipo === 'bloqueado' ? ' (bloqueado pela produtividade)' : ''), p.status === 'previsto');
+        (tvFluxo && tvFluxo.tipo === 'bloqueado' ? ' (bloqueado pela produtividade)' : ''), p.status === 'previsto',
+        /* v353: a natureza vai junto — o fluxo de 13 semanas separa as
+           saídas por categoria (médicos, impostos, pessoal…). */
+        { conta: p.conta || '', origem: p.origem || '' });
     });
     /* Entrada prevista entra no fluxo diário (v133). Faltava: o
        relatório projetava as saídas previstas e nenhuma entrada
@@ -28227,7 +28462,7 @@ ERP.store = (function () {
     aprovarDadosPagamento, pagamentoLiberado,
     funcionariosForaDaFolha, calcularFerias, lancarFerias, cancelarFerias, situacaoFerias, calcularRescisao, lancarRescisao, cancelarRescisao, TIPOS_RESCISAO, alertasDP,
     funcionariosParaRescisao,
-    custoFuncionarios, provisaoMensalPessoal, calcular13, decimos, fechar13, cancelar13, recuperar13Orfaos, aplicarManual13,
+    custoFuncionarios, provisaoMensalPessoal, custoPessoalCompetencia, parcelasComPessoal, mesesPessoalEstimados, calcular13, decimos, fechar13, cancelar13, recuperar13Orfaos, aplicarManual13,
     retencoesPendentes, resumoRetencoesPendentes, guiasRetencao, fecharGuiaRetencao, cancelarGuiaRetencao,
     listar, parcela, saldoDe, valorNoCentro, aguardandoDe,
     formaDoCredor, impedimentos, travaDaProdutividade, classificarProjeto, podeCorrigirProdutividade, editarParcela, CAMPOS_EDITAVEIS,

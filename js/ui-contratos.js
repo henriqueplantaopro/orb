@@ -464,6 +464,7 @@ ERP.contratos = (function () {
       objeto: U.val('ct-obj'),
       vigencia_ini: U.val('ct-ini'), vigencia_fim: U.val('ct-fim'),
       renovacao: U.val('ct-ren'), indice: U.val('ct-idx'), reajuste_mes: U.val('ct-reaj'),
+      valor_global: U.el('ct-global') ? U.parseValor(U.val('ct-global')) || 0 : 0,
       /* As condições comerciais também entram no rascunho: sem elas,
          usar "+ cadastrar cliente" no meio do contrato apagava
          vencimento, multa, juros, regras, garantia e contato. */
@@ -623,6 +624,12 @@ ERP.contratos = (function () {
           }).join('') + '</select></div>' +
         '<div><label>Mês do próximo reajuste</label><input type="month" id="ct-reaj" value="' +
           (c ? (c.reajuste_mes || '') : '') + '"></div></div>' +
+        /* v353: VALOR GLOBAL (contratado/empenhado). É o teto que o
+           relatório Gerencial › Consumo dos contratos acompanha. Em
+           branco, vale valor mensal × meses de vigência. */
+        '<div class="row2"><div><label>Valor global contratado / empenhado (R$)</label><input id="ct-global" inputmode="decimal" value="' +
+          (c && c.valor_global ? U.num(c.valor_global) : '') + '" placeholder="em branco: mensal × meses"></div>' +
+          '<div class="ajuda" style="align-self:end">Acompanhado em Gerencial › Consumo dos contratos: saldo, ritmo e mês em que o valor se esgota.</div></div>' +
         '<h2 style="font-size:12px;margin:14px 0 6px">Pagamento e reajuste previstos em contrato</h2>' +
         /* A FORMA DE PAGAMENTO é do contrato, não do credor: o
            mesmo hospital pode pagar um contrato por empenho e
@@ -750,6 +757,7 @@ ERP.contratos = (function () {
           objeto: U.val('ct-obj'),
           vigencia_ini: U.val('ct-ini'), vigencia_fim: U.val('ct-fim'),
           renovacao: U.val('ct-ren'), indice: U.val('ct-idx'), reajuste_mes: U.val('ct-reaj'),
+          valor_global: U.el('ct-global') ? U.parseValor(U.val('ct-global')) || 0 : 0,
           forma_pagamento: U.val('ct-forma') || null,
           dia_vencimento: parseInt(U.val('ct-dia-venc'), 10) || null,
           prazo_dias: parseInt(U.val('ct-prazo'), 10) || null,
