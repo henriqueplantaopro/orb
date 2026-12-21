@@ -13763,4 +13763,33 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v359: efetivar a previsão da folha/13º não troca a origem', !/p\.origem = 'previsao_efetivada';\n\s+p\.(valor|obs)/.test(src) && /function marcarEfetivada/.test(src));
 })();
 
+
+// ── v361: líquido da contabilidade na folha (no fechamento e na folha já fechada) ──
+(function () {
+  S.setUsuario('u3');
+  const comp = '2099-04';
+  const ativos = S.funcionariosDaFolha(comp).filter(f => S.pagamentoLiberado(f));
+  if (!ativos.length) { verificar('v361: setup', false, 'sem funcionário'); S.setUsuario('u8'); return; }
+  const f = ativos[0];
+  const calc = S.calcularHolerite(f.id, comp, S.extrasComDiasPadrao(f, comp, {})).liquido;
+  const aj = {}; aj[f.id] = { liquido_contabilidade: Math.round((calc - 37.5) * 100) / 100 };
+  const rf = S.fecharFolha(comp, aj);
+  if (rf.erro) { verificar('v361: fechar com líquido informado', false, rf.erro); S.setUsuario('u8'); return; }
+  const ref = 'folha-' + comp + '-' + f.id;
+  const tit = S.st.titulos.find(t => t.origem_ref === ref);
+  const parc = S.st.parcelas.find(p => tit && p.titulo_id === tit.id);
+  const h = rf.folha.holerites.find(x => x.funcionario === f.id);
+  verificar('v361: título nasce com o líquido da contabilidade', parc && Math.abs(parc.valor - (calc - 37.5)) < 0.01, parc && parc.valor);
+  verificar('v361: o calculado fica guardado no holerite', h && h.liquido_manual && Math.abs(h.liquido_calculado - calc) < 0.01);
+  const total0 = rf.folha.total_liquido;
+  const r = S.corrigirLiquidoFolha(rf.folha.id, f.id, calc + 10, 'teste');
+  verificar('v361: folha fechada — corrige o líquido do título não pago', r.ok && Math.abs(parc.valor - (calc + 10)) < 0.01 &&
+    Math.abs(rf.folha.total_liquido - (total0 + 47.5)) < 0.01, JSON.stringify(r));
+  parc.status = 'pago';
+  verificar('v361: título pago não se corrige por aqui', !!S.corrigirLiquidoFolha(rf.folha.id, f.id, calc, 'x').erro);
+  parc.status = 'previsto';
+  S.cancelarFolha(rf.folha.id, 'desfazendo teste v361', true);
+  S.setUsuario('u8');
+})();
+
 concluir();

@@ -614,7 +614,8 @@ ERP.dp = (function () {
     const linhas = ativos.map(function (f) {
       try {
         const extras = S.extrasComDiasPadrao(f, comp, ajustesFolha[f.id]);
-        const h = S.calcularHolerite(f.id, comp, extras);
+        /* v361: líquido informado pela contabilidade, quando houver */
+        const h = S.aplicarLiquidoContabilidade(S.calcularHolerite(f.id, comp, extras), ajustesFolha[f.id]);
         totalLiquido += h.liquido;
         return { f: f, h: h };
       } catch (e) {
@@ -702,7 +703,13 @@ ERP.dp = (function () {
             })() +
             '<td class="num">' + U.brl(x.h.total_proventos) + '</td>' +
             '<td class="num">' + U.brl(x.h.total_descontos) + '</td>' +
-            '<td class="num"><b>' + U.brl(x.h.liquido) + '</b></td>' +
+            /* v361: o líquido final pode ser trocado pelo da contabilidade */
+            '<td class="num' + (x.h.liquido_manual ? ' fl-liq-manual' : '') + '" title="' + (x.h.liquido_manual
+                ? 'Valor da contabilidade · calculado pelo sistema: ' + U.brl(x.h.liquido_calculado) + ' — apague para voltar ao calculado'
+                : 'Líquido calculado — digite outro valor se a contabilidade fechou diferente') + '">' +
+              '<input class="num" data-fn="' + x.f.id + '" data-c="liquido_contabilidade" inputmode="decimal" value="' + U.num(x.h.liquido) + '"' +
+                (x.h.liquido_manual ? ' style="font-weight:700;background:#fff6e0"' : ' style="font-weight:700"') + '>' +
+              (x.h.liquido_manual ? '<div class="sub" style="font-size:10px">calc. ' + U.brl(x.h.liquido_calculado) + '</div>' : '') + '</td>' +
             '<td><button class="btn-sm" data-ver-holerite="' + x.f.id + '">Ver</button> ' +
               '<button class="btn-sm" data-mais-ajustes="' + x.f.id + '">+</button></td>' +
           '</tr>';
@@ -719,6 +726,10 @@ ERP.dp = (function () {
           const h = lerHoras(this.value);
           if (!isFinite(h)) { ERP.app.aviso('Hora inválida: "' + this.value + '". Use hh:mm — 35 minutos = 00:35.', 'erro'); this.value = fHoras(ajustesFolha[fid][campo] || 0); return; }
           ajustesFolha[fid][campo] = h;
+        } else if (campo === 'liquido_contabilidade') {
+          /* em branco (ou igual ao calculado) volta ao calculado */
+          if (String(this.value).trim() === '') delete ajustesFolha[fid].liquido_contabilidade;
+          else ajustesFolha[fid].liquido_contabilidade = U.parseValor(this.value);
         } else ajustesFolha[fid][campo] = U.parseValor(this.value);
         gravarAjuste(fid);
         renderPreviaFolha(comp, ativos);
@@ -978,8 +989,10 @@ ERP.dp = (function () {
             return '<tr><td>' + U.esc(x.f.nome) + '</td>' +
               '<td class="num">' + U.brl(x.h.total_proventos) + '</td>' +
               '<td class="num">' + U.brl(x.h.total_descontos) + '</td>' +
-              '<td class="num">' + U.brl(x.h.liquido) + '</td>' +
-              '<td><button class="btn-sm" data-ver-holerite-fl="' + x.f.id + '">Holerite</button></td></tr>';
+              '<td class="num">' + U.brl(x.h.liquido) + (x.h.liquido_manual ? '<div class="sub" style="font-size:10px">contabilidade · calc. ' +
+                U.brl(x.h.liquido_calculado) + '</div>' : '') + '</td>' +
+              '<td><button class="btn-sm" data-ver-holerite-fl="' + x.f.id + '">Holerite</button>' +
+                (!fl.cancelada && podeDP() ? ' <button class="btn-sm" data-corrigir-liq="' + x.f.id + '">Corrigir líquido</button>' : '') + '</td></tr>';
           }).join('') +
           '<tr><td><b>Total</b></td><td></td><td></td><td class="num"><b>' + U.brl(fl.total_liquido) + '</b></td><td></td></tr>' +
         '</tbody></table>' +
@@ -992,6 +1005,26 @@ ERP.dp = (function () {
     document.querySelectorAll('[data-ver-holerite-fl]').forEach(function (b) {
       b.addEventListener('click', function () {
         abrirHoleriteDetalhe(linhas.find(function (l) { return l.f.id === b.dataset.verHoleriteFl; }));
+      });
+    });
+    document.querySelectorAll('[data-corrigir-liq]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const x = linhas.find(function (l) { return l.f.id === b.dataset.corrigirLiq; });
+        if (!x) return;
+        ERP.app.modal({ titulo: 'Corrigir líquido · ' + x.f.nome + ' · ' + U.fComp(fl.competencia), fecharTxt: 'Cancelar', aoFechar: null,
+          corpo: '<div class="ajuda">Para quando a contabilidade fechou outro valor e a empresa pagou o dela. ' +
+            'O título de salário passa a valer o líquido informado (a conciliação acha o pagamento); ' +
+            'o calculado pelo sistema fica guardado. Guias de FGTS e INSS não mudam.</div>' +
+            '<div class="ajuda">Hoje: ' + U.brl(x.h.liquido) + (x.h.liquido_manual ? ' (calculado ' + U.brl(x.h.liquido_calculado) + ')' : ' (calculado)') + '</div>' +
+            '<label for="dp-cl-valor">Líquido pago (contabilidade)</label><input id="dp-cl-valor" class="num" inputmode="decimal" value="' + U.num(x.h.liquido) + '">' +
+            '<label for="dp-cl-motivo">Motivo</label><input id="dp-cl-motivo" placeholder="ex.: valor da folha da contabilidade">',
+          acoes: [{ txt: 'Gravar', cls: 'btn-aprovar', fn: function () {
+            const r = S.corrigirLiquidoFolha(fl.id, x.f.id, U.parseValor(U.val('dp-cl-valor')), U.val('dp-cl-motivo'));
+            if (ERP.app.erroDoRetorno(r)) return;
+            ERP.app.fecharModal();
+            ERP.app.aviso(r.mudou ? 'Líquido corrigido.' : 'Nada mudou.', 'ok');
+            renderHistoricoFolhas(); abrirDetalheFolha(fl.id);
+          } }] });
       });
     });
   }
