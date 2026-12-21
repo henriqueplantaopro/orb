@@ -13679,4 +13679,43 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v357: classificar segue rápido', Date.now() - t0 < 3000, (Date.now() - t0) + 'ms');
 })();
 
+
+
+// ── v358: gêmeo de competência — vale a competência da maioria do pagamento do dia ──
+(function () {
+  S.setUsuario('u1');
+  const st = S.st, b = (D.bancos[0] || {}).id, C = 'pj01', dia = '2083-07-10';
+  const nomes = ['ANTONIO QA BRAGANCA', 'BEATRIZ QA FONSECA', 'CARLOS QA MEDEIROS', 'DENISE QA PAIXAO', 'EDUARDO QA TAVARES'];
+  const tit = [];
+  nomes.forEach(function (n, i) {
+    D.credores.push({ id: 'crq358' + i, nome: n, tipo: 'medico', ativo: true });
+    const comps = i === 4 ? ['2083-06', '2083-05'] : ['2083-05'];   // o último tem gêmeo em 06 (que vem primeiro na lista)
+    comps.forEach(function (cp, j) {
+      const id = 'q358' + i + '_' + j;
+      tit.push('tq358' + i + '_' + j);
+      st.parcelas.push({ id: id, titulo_id: 'tq358' + i + '_' + j, origem: 'produtividade', status: 'aberto', comp: cp,
+        venc: '2083-07-10', valor: 1000 + i * 111, credor: 'crq358' + i, conta: '3.01', centro: C, rateio: [{ centro: C, pct: 100 }],
+        aprovacao: 'aprovado', descricao: 'QA 358' });
+    });
+    st.linhas.push({ id: 'lq358' + i, banco: b, data: dia, valor: -(1000 + i * 111), saida: 1000 + i * 111, entrada: 0,
+      memo: 'PIX ENVIADO DES: ' + n, contraparte: n, situacao: 'pendente' });
+  });
+  st.lotesProdutividade.push({ id: 'lt358a', centro: C, competencia: '2083-05', titulo_ids: tit.filter(t => t !== 'tq3584_0'), medicos: 5, valor: 1 });
+  st.lotesProdutividade.push({ id: 'lt358b', centro: C, competencia: '2083-06', titulo_ids: ['tq3584_0'], medicos: 1, valor: 1 });
+  const g = S.classificarLinhas(b);
+  const gem = g.concretos.find(c => c.linha.id === 'lq3584');
+  verificar('v358: o gêmeo vai para a competência da maioria do dia', gem && gem.alvo && gem.alvo.id === 'q3584_1',
+    gem ? gem.alvo.id : 'ficou em possíveis');
+  verificar('v358: os outros continuam certos', ['lq3580', 'lq3581', 'lq3582', 'lq3583'].every(id => g.concretos.some(c => c.linha.id === id)));
+  const grupos = S.gruposProdutividade(b);
+  const itens = [].concat.apply([], grupos.map(f => f.itens || []));
+  const it5 = itens.find(i => (i.parcela || i.p || {}).id === 'q3584_1' || i.id === 'q3584_1');
+  const it6 = itens.find(i => (i.parcela || i.p || {}).id === 'q3584_0' || i.id === 'q3584_0');
+  verificar('v358: no fechamento, o PIX fica com o título da competência da maioria',
+    it5 && it5.linha && it5.linha.id === 'lq3584' && (!it6 || !it6.linha), JSON.stringify([it5 && it5.linha && it5.linha.id, it6 && it6.linha && it6.linha.id]));
+  st.parcelas = st.parcelas.filter(p => p.id.indexOf('q358') !== 0);
+  st.linhas = st.linhas.filter(l => l.id.indexOf('lq358') !== 0);
+  st.lotesProdutividade = st.lotesProdutividade.filter(l => l.id.indexOf('lt358') !== 0);
+})();
+
 concluir();

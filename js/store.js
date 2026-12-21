@@ -17124,6 +17124,10 @@ ERP.store = (function () {
           detalhe: (p.status === 'previsto' ? 'previsto' : 'em aberto') + ' · ' + U.brl(v) +
             ' · vence ' + U.fData(p.venc),
           certeza: !parcialProd && perto(v) && nb.bate >= 2 && nb.fortes >= 1 && !outroMes && !gemeos.length,
+          /* v358: seria certeza não fosse o gêmeo de outra competência —
+             a maioria do pagamento do dia decide (classificarLinhas). */
+          certeza_sem_gemeo: !parcialProd && perto(v) && nb.bate >= 2 && nb.fortes >= 1 && !outroMes && gemeos.length > 0 &&
+            p.origem === 'produtividade',
           outroMes: outroMes,
           parcial: parcialProd ? parcialProd.tipo : null,
           pct: parcialProd ? parcialProd.pct : null,
@@ -17361,6 +17365,47 @@ ERP.store = (function () {
         sem.push({ linha: l, regra: regra });
       }
     });
+    /* v358: GÊMEOS DE COMPETÊNCIA — vale a maioria do dia. O médico com
+       o mesmo valor em aberto em 11/2026 e 12/2026 no mesmo projeto ia
+       para os possíveis (sem certeza). Se, no mesmo dia, a maior parte
+       dos médicos daquele projeto foi reconhecida com certeza numa das
+       competências, o gêmeo dessa competência vira o vínculo. Empate ou
+       nenhum apoio: continua para quem concilia escolher. */
+    const grupoDoCand = c => (c.centro || '') + '|' + (c.competencia || '');
+    for (let volta = 0; volta < 3; volta++) {
+      const apoio = {};
+      concretos.forEach(function (c) {
+        if (!c.alvo || c.alvo.tipo !== 'parcela' || !c.alvo.competencia) return;
+        const k = c.linha.data + '|' + grupoDoCand(c.alvo);
+        apoio[k] = (apoio[k] || 0) + 1;
+      });
+      let mudou = false;
+      for (let i = possiveis.length - 1; i >= 0; i--) {
+        const pz = possiveis[i];
+        if (pz.linha.escolha_manual) continue;
+        const gem = pz.cands.filter(function (c) { return c.certeza_sem_gemeo; });
+        if (!gem.length) continue;
+        let melhor = null, ap = 0, empate = false;
+        gem.forEach(function (c) {
+          const n = apoio[pz.linha.data + '|' + grupoDoCand(c)] || 0;
+          if (n > ap) { ap = n; melhor = c; empate = false; } else if (n === ap && n > 0) empate = true;
+        });
+        if (!melhor || empate) continue;
+        /* O gêmeo de outra competência do mesmo projeto não pode ter apoio. */
+        const rivais = pz.cands.filter(function (c) {
+          return c !== melhor && c.tipo === 'parcela' && c.centro === melhor.centro && c.competencia !== melhor.competencia &&
+            (apoio[pz.linha.data + '|' + grupoDoCand(c)] || 0) >= ap;
+        });
+        if (rivais.length) continue;
+        const alvo = Object.assign({}, melhor, { certeza: true, pela_maioria: ap,
+          motivo: melhor.motivo + ' — escolhida a competência ' + U.fComp(melhor.competencia) + ', a mesma de ' + ap +
+            ' médico(s) deste projeto pagos no mesmo dia' });
+        concretos.push({ linha: pz.linha, alvo: alvo, cands: pz.cands, regra: pz.regra });
+        possiveis.splice(i, 1);
+        mudou = true;
+      }
+      if (!mudou) break;
+    }
     /* Dois extratos apontando para o MESMO título não podem ser os dois
        certos — seria pagar duas vezes. Na dúvida, ambos descem para
        "possíveis" e alguém decide. */
@@ -17648,6 +17693,56 @@ ERP.store = (function () {
         .sort(function (a, b) { return Math.abs(Math.abs(a.valor) - x.saldo) - Math.abs(Math.abs(b.valor) - x.saldo); })[0];
       if (c) { c.usada = true; atrib[x.p.id] = c; }
     });
+
+    /* v358: O PAGAMENTO DO DIA ANDA JUNTO. A produtividade de um projeto
+       e competência sai no mesmo dia para todos os médicos. Quando o
+       médico tem o MESMO valor em aberto em duas competências do mesmo
+       projeto (fez os mesmos plantões nos dois meses), o PIX ia para o
+       título que aparecesse primeiro — e 2 de 25 médicos caíam na
+       competência errada. Agora vale a competência da maioria: se no
+       dia do PIX a maior parte do projeto foi reconhecida em 11/2026, o
+       gêmeo de 11/2026 fica com ele. */
+    const grupoDaParc = function (p) {
+      const lt = loteDoTitulo[p.titulo_id];
+      return (lt ? lt.centro : ((p.rateio || [])[0] || {}).centro || p.centro || '') + '|' + (p.comp || '');
+    };
+    const centroDaParc = function (p) { return grupoDaParc(p).split('|')[0]; };
+    const apoioDoDia = function () {
+      const a = {};
+      const soma = function (l, p) { if (!l || !l.data) return; const k = l.data + '|' + grupoDaParc(p); a[k] = (a[k] || 0) + 1; };
+      precisa.forEach(function (x) { if (!comboDe[x.p.id]) soma(atrib[x.p.id], x.p); });
+      elegiveis.forEach(function (p) { if (jaConciliada[p.id]) soma(jaConciliada[p.id], p); });
+      return a;
+    };
+    const precisaPorCredor = {};
+    precisa.forEach(function (x) { (precisaPorCredor[x.p.credor] = precisaPorCredor[x.p.credor] || []).push(x); });
+    for (let volta = 0; volta < 3; volta++) {
+      const apoio = apoioDoDia();
+      let trocou = false;
+      precisa.forEach(function (x) {
+        const l = atrib[x.p.id];
+        if (!l || comboDe[x.p.id]) return;
+        const gemeos = (precisaPorCredor[x.p.credor] || []).filter(function (y) {
+          return y !== x && !atrib[y.p.id] && (y.p.comp || '') !== (x.p.comp || '') &&
+            centroDaParc(y.p) === centroDaParc(x.p) && Math.abs(y.saldo - x.saldo) <= 0.05;
+        });
+        if (!gemeos.length) return;
+        const kx = l.data + '|' + grupoDaParc(x.p);
+        let melhor = null, apoioMelhor = (apoio[kx] || 0) - 1;
+        gemeos.forEach(function (y) {
+          const ay = apoio[l.data + '|' + grupoDaParc(y.p)] || 0;
+          if (ay > apoioMelhor) { apoioMelhor = ay; melhor = y; }
+        });
+        if (!melhor) return;
+        delete atrib[x.p.id];
+        atrib[melhor.p.id] = l;
+        apoio[kx] = (apoio[kx] || 1) - 1;
+        const km = l.data + '|' + grupoDaParc(melhor.p);
+        apoio[km] = (apoio[km] || 0) + 1;
+        trocou = true;
+      });
+      if (!trocou) break;
+    }
 
     elegiveis.forEach(function (p) {
       const lt = loteDoTitulo[p.titulo_id];
