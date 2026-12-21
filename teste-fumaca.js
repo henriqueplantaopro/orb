@@ -13477,7 +13477,7 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   const r2 = S.alterarValorFaturamento('pj02', '2084-02', 250);
   verificar('v350: estimativa corrigida continua estimativa', !r2.erro && S.previsaoDe('pj02', '2084-02').faturamento === 250 && S.previsaoDe('pj02', '2084-02').status !== 'confirmada_prod');
   const fat = require('fs').readFileSync(__dirname + '/js/ui-faturamento.js', 'utf8');
-  verificar('v350: fechar a revisão com alteração grava sozinho', /aoFechar: edita \? function/.test(fat) && /id="rv-valor"/.test(fat));
+  verificar('v350: fechar a revisão com alteração grava sozinho', /aoFechar: edita(Venc)? \? function/.test(fat) && /id="rv-valor"/.test(fat));
 })();
 
 // ── v351: janela de cadastro aberta por cima volta para a de baixo ──
@@ -13548,6 +13548,124 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   const g = fs.readFileSync(__dirname + '/js/ui-gerencial.js', 'utf8');
   verificar('v353: lucro direto sem a linha de despesas gerais rateadas', /fat - tax - prod - direct/.test(g) && !/l\('geral'\)/.test(g));
   verificar('v353: retenção não é glosa (glosa = registrada ou recebido a menos do líquido)', /glosa_real/.test(g) && /liq - rec/.test(g));
+})();
+
+
+// ── v354: produtividade acompanha o recebimento; vencidos escolhidos; período livre ──
+(function () {
+  const U = sandbox.window.ERP.util || sandbox.window.U || sandbox.window.ERP.U;
+  S.setUsuario('u1');
+  const hoje = U.hoje();
+  const comp = U.compDe(U.addMeses(hoje, -2));
+  const fut = U.addDias(hoje, 40), velho = U.addDias(hoje, 5), pass = U.addDias(hoje, -20);
+  const cen = (D.centros.find(c => c.tipo === 'projeto' && c.ativo) || {}).id;
+  S.st.receber.push({ id: 'qa354r', origem: 'nota', status: 'faturado', centro: cen, competencia: comp, numero: '9354',
+    cliente_nome: 'QA Hospital 354', vencimento: fut, valor_bruto: 1000, valor_liquido: 1000, valor_recebido: 0, retencoes: [] });
+  S.st.parcelas.push({ id: 'qa354p', titulo_id: 'qa354t', origem: 'produtividade', status: 'aberto', comp: comp, venc: velho,
+    valor: 600, conta: '3.01', centro: cen, rateio: [{ centro: cen, pct: 100 }], descricao: 'QA médico 354' });
+  let it = S.itensDoFluxo({}).find(x => x.chave === 'p:qa354p');
+  verificar('v354: produtividade vai para a data do recebimento', it && it.venc === fut && it.segue === 'r:qa354r', JSON.stringify(it && it.venc));
+  verificar('v354: o título não é alterado', S.st.parcelas.find(x => x.id === 'qa354p').venc === velho);
+  S.st.receber.find(x => x.id === 'qa354r').vencimento = U.addDias(hoje, 60);
+  it = S.itensDoFluxo({}).find(x => x.chave === 'p:qa354p');
+  verificar('v354: muda a data do recebimento, a produtividade acompanha', it.venc === U.addDias(hoje, 60));
+  verificar('v354: sem acompanhar, vale o vencimento do título', S.itensDoFluxo({ produtividade_segue: false }).find(x => x.chave === 'p:qa354p').venc === velho);
+  // vencidos: recebimento vencido + produtividade vinculada
+  S.st.receber.find(x => x.id === 'qa354r').vencimento = pass;
+  const v = S.vencidosDoFluxo({});
+  const e = v.entradas.find(x => x.chave === 'r:qa354r');
+  verificar('v354: lista de vencidos traz a produtividade junto do recebimento', e && e.filhos.indexOf('p:qa354p') > -1 && !v.saidas.some(x => x.chave === 'p:qa354p'));
+  const somaDia = o => S.fluxoDiario(Object.assign({ dias: 3 }, o)).linhas[0];
+  const todos = somaDia({}), nenhum = somaDia({ sem_vencidos: true }), so = somaDia({ sem_vencidos: true, vencidos_incluir: ['r:qa354r', 'p:qa354p'] });
+  verificar('v354: desconsiderar vencidos tira os dois', todos.entradas - nenhum.entradas >= 1000 - 0.01 && todos.saidas - nenhum.saidas >= 600 - 0.01);
+  verificar('v354: os escolhidos voltam ao fluxo', Math.abs(so.entradas - nenhum.entradas - 1000) < 0.01 && Math.abs(so.saidas - nenhum.saidas - 600) < 0.01, so.entradas + ' ' + nenhum.entradas);
+  // previsão de produtividade entra no fluxo
+  const pp = S.itensDoFluxo({}).filter(x => x.chave.indexOf('pp:') === 0);
+  verificar('v354: produtividade prevista entra no fluxo', pp.length > 0 && pp.every(x => x.tipo === 'saida' && x.previsto), pp.length);
+  S.st.receber = S.st.receber.filter(x => x.id !== 'qa354r');
+  S.st.parcelas = S.st.parcelas.filter(x => x.id !== 'qa354p');
+  const G = sandbox.window.ERP.gerencial;
+  if (G && G._calc) {
+    const fl = G._calc.filtro;
+    Object.assign(fl, { tipo: 'livre', de: '2026-03', ate: '2026-05' });
+    const per = G._calc.periodo();
+    verificar('v354: período livre de/até no gerencial', per.de === '2026-03' && per.ate === '2026-05');
+    Object.assign(fl, { tipo: 'mes', de: '', ate: '' });
+  }
+  const src = require('fs').readFileSync(__dirname + '/js/ui-gerencial.js', 'utf8');
+  const bp = src.slice(src.indexOf('function blocoProjeto'), src.indexOf('/* ── montagem'));
+  verificar('v354: detalhe de projeto usa o período do filtro', /const de12 = p\.de;/.test(bp) && !/mesAnt\(p\.ate, 11\)/.test(bp) && /value="livre"/.test(src));
+})();
+
+
+// ── v355: data do recebimento x data do repasse, nos dois sentidos ──
+(function () {
+  S.setUsuario('u3');
+  const st = S.st;
+  const C = 'pj03', K = '2082-04';
+  const nova = (id, venc) => ({ id: id, titulo_id: 't' + id, origem: 'produtividade', status: 'aberto', comp: K, venc: venc,
+    valor: 100, conta: '3.01', centro: C, rateio: [{ centro: C, pct: 100 }], descricao: 'QA repasse ' + id });
+  st.parcelas.push(nova('q355a', '2082-06-10'), nova('q355b', '2082-06-10'));
+  st.lotesProdutividade.push({ id: 'lq355', centro: C, competencia: K, titulo_ids: ['tq355a', 'tq355b'], medicos: 2, valor: 200 });
+  const P = id => st.parcelas.find(x => x.id === id);
+  let sit = S.situacaoDatasFaturamento(C, K);
+  verificar('v355: situação vê o repasse lançado e o recebimento não informado', sit.produtividade_aberta === 2 && !sit.recebimento_informado, JSON.stringify(sit));
+  // repasse muda, recebimento nunca informado → vai junto sem perguntar
+  let r = S.editarLoteProdutividade('lq355', { vencimento: '2082-06-20' });
+  verificar('v355: sem data de recebimento informada, ela acompanha o repasse', !r.erro && S.situacaoDatasFaturamento(C, K).recebimento === '2082-06-20' && r.recebimento_junto, JSON.stringify(r));
+  // recebimento muda, repasse vai junto
+  r = S.editarFaturamento({ centro: C, competencia: K, vencimento: '2082-07-01', produtividade_junto: true });
+  verificar('v355: recebimento mudou e o repasse foi junto', !r.erro && P('q355a').venc === '2082-07-01' && P('q355b').venc === '2082-07-01', JSON.stringify(r.erro || r.mudou));
+  // recebimento muda, repasse fica
+  r = S.editarFaturamento({ centro: C, competencia: K, vencimento: '2082-07-15', produtividade_junto: false });
+  verificar('v355: "não" mantém o repasse e marca data própria', !r.erro && P('q355a').venc === '2082-07-01' && P('q355a').venc_proprio === true);
+  const it = S.itensDoFluxo({}).find(x => x.chave === 'p:q355a');
+  verificar('v355: repasse com data própria não é arrastado no fluxo', !it || it.venc === '2082-07-01');
+  // repasse muda com recebimento informado e "não" → recebimento fica
+  r = S.editarLoteProdutividade('lq355', { vencimento: '2082-07-05', faturamento_junto: false });
+  verificar('v355: repasse muda e o recebimento informado fica se a resposta for não', !r.erro && S.situacaoDatasFaturamento(C, K).recebimento === '2082-07-15' && P('q355a').venc === '2082-07-05');
+  r = S.editarLoteProdutividade('lq355', { vencimento: '2082-07-09', faturamento_junto: true });
+  verificar('v355: repasse muda e o recebimento vai junto se a resposta for sim', !r.erro && S.situacaoDatasFaturamento(C, K).recebimento === '2082-07-09' && P('q355a').venc_proprio === false);
+  // pago não muda
+  P('q355b').status = 'pago';
+  S.editarFaturamento({ centro: C, competencia: K, vencimento: '2082-08-01', produtividade_junto: true });
+  verificar('v355: título pago nunca muda de data', P('q355b').venc === '2082-07-09' && P('q355a').venc === '2082-08-01');
+  st.parcelas = st.parcelas.filter(x => x.id.indexOf('q355') !== 0);
+  st.lotesProdutividade = st.lotesProdutividade.filter(x => x.id !== 'lq355');
+})();
+
+
+// ── v356: data prevista do recebimento opcional, valendo também com nota emitida ──
+(function () {
+  S.setUsuario('u1');
+  const st = S.st;
+  const C = 'pj04', K = '2083-02';
+  st.receber.push({ id: 'n356', origem: 'nota', status: 'faturado', centro: C, competencia: K, numero: '356',
+    cliente_nome: 'QA 356', vencimento: '2083-04-10', valor_bruto: 1000, valor_liquido: 1000, valor_recebido: 0, retencoes: [] });
+  st.parcelas.push({ id: 'p356', titulo_id: 't356', origem: 'produtividade', status: 'aberto', comp: K, venc: '2083-03-30',
+    valor: 500, conta: '3.01', centro: C, rateio: [{ centro: C, pct: 100 }], descricao: 'QA 356' });
+  const it = () => S.itensDoFluxo({});
+  const d0 = S.dossieFaturamento(C, K);
+  verificar('v356: com nota, sem data informada, vale o vencimento da nota', d0.vencimento === '2083-04-10' && !d0.vencimento_informado && d0.pode_editar_vencimento);
+  verificar('v356: repasse acompanha o vencimento da nota', it().find(x => x.chave === 'p:p356').venc === '2083-04-10');
+  const r = S.definirPrevisaoRecebimento(C, K, '2083-05-02');
+  verificar('v356: data informada depois da nota é aceita', r.ok, JSON.stringify(r));
+  verificar('v356: fluxo usa a data informada, não a da nota', it().find(x => x.chave === 'r:n356').venc === '2083-05-02' &&
+    st.receber.find(x => x.id === 'n356').vencimento === '2083-04-10');
+  verificar('v356: repasse acompanha a data informada', it().find(x => x.chave === 'p:p356').venc === '2083-05-02');
+  S.definirPrevisaoRecebimento(C, K, '');
+  verificar('v356: apagar a data volta ao vencimento da nota', it().find(x => x.chave === 'r:n356').venc === '2083-04-10');
+  st.receber = st.receber.filter(x => x.id !== 'n356');
+  st.parcelas = st.parcelas.filter(x => x.id !== 'p356');
+  // sem nota: em branco segue o cadastro; informada vale; apagada volta
+  const K2 = '2083-03';
+  S.confirmarFaturamentoProdutividade({ centro: C, competencia: K2, faturamento: 2000, produtividade: 800 });
+  const cad = S.vencimentoPrevistoDe(K2, C);
+  verificar('v356: sem informar, segue o prazo do cadastro', S.situacaoDatasFaturamento(C, K2).recebimento === cad);
+  S.editarFaturamento({ centro: C, competencia: K2, vencimento: '2083-06-15' });
+  verificar('v356: informada vale', S.situacaoDatasFaturamento(C, K2).recebimento === '2083-06-15');
+  const e = S.editarFaturamento({ centro: C, competencia: K2, vencimento: '' });
+  verificar('v356: apagada volta ao cadastro', !e.erro && S.situacaoDatasFaturamento(C, K2).recebimento === cad && !S.previsaoDe(C, K2).data_manual, JSON.stringify(e.erro || ''));
 })();
 
 concluir();

@@ -1618,3 +1618,12 @@ table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
  body.gx-imprimindo .gx .kpi-card,body.gx-imprimindo .gx .section{box-shadow:none;break-inside:avoid}
  body.gx-imprimindo .gx .gx-t{font-size:8px}
 }
+/* v354: vencidos a considerar no fluxo de 13 semanas */
+.gx .gx-venc{display:flex;gap:12px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line,#e3e8ec)}
+.gx .gx-chk{display:flex;gap:6px;align-items:center;font-size:12px;font-weight:600;cursor:pointer}
+.gv-t{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px}
+.gv-t th,.gv-t td{padding:5px 6px;border-bottom:1px solid #e8edf0;text-align:left}
+.gv-t .num{text-align:right;font-variant-numeric:tabular-nums}
+.gv-t .gv-nome{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gv-t tr.gv-pai td{font-weight:600;background:#f6f8f9}
+.gv-t tr.gv-filho td.gv-nome{padding-left:22px;color:#46545e}

@@ -19,7 +19,10 @@ ERP.gerencial = (function () {
   const S = ERP.store, D = ERP.dados, U = ERP.util;
 
   let tela = 'executivo';
-  const f = { tipo: 'mes', comp: '', empresa: '', cliente: '', projeto: '' };
+  const f = { tipo: 'mes', comp: '', empresa: '', cliente: '', projeto: '', de: '', ate: '' };
+  /* v354: "desconsiderar vencidos" com exceções — `sel` são as chaves
+     (`r:`/`p:`/`pp:`) que a pessoa marcou para o fluxo considerar. */
+  const venc = { sem: false, sel: [] };
   let abc = { base: 'fat', visao: 'cliente' };
   let contratoSel = 0;
   let memo = { chave: '', dados: {} };
@@ -52,6 +55,13 @@ ERP.gerencial = (function () {
       const t = Math.floor((+c.slice(5) - 1) / 3);
       const de = c.slice(0, 4) + '-' + String(t * 3 + 1).padStart(2, '0');
       return { de: de, ate: mesAnt(de, -2), rot: (t + 1) + 'º trimestre de ' + c.slice(0, 4) };
+    }
+    /* v354: período livre — o detalhe de projeto era sempre de 12
+       meses, qualquer que fosse o filtro. */
+    if (f.tipo === '12m') return { de: mesAnt(c, 11), ate: c, rot: 'Últimos 12 meses até ' + U.fComp(c) };
+    if (f.tipo === 'livre') {
+      const de = f.de || c, ate = f.ate && f.ate >= de ? f.ate : de;
+      return { de: de, ate: ate, rot: de === ate ? U.fComp(de) : U.fComp(de) + ' a ' + U.fComp(ate) };
     }
     return { de: c, ate: c, rot: U.fComp(c) };
   }
@@ -286,8 +296,9 @@ ERP.gerencial = (function () {
     return 'fornecedores';
   }
   function fluxo13() {
-    return cache('fluxo|' + f.empresa, function () {
-      const fl = S.fluxoDiario({ dias: 91, empresa: f.empresa || undefined });
+    return cache('fluxo|' + f.empresa + '|' + venc.sem + '|' + venc.sel.join(','), function () {
+      const fl = S.fluxoDiario({ dias: 91, empresa: f.empresa || undefined,
+        sem_vencidos: venc.sem, vencidos_incluir: venc.sem ? venc.sel : null });
       const semanas = [];
       for (let i = 0; i < 13; i++) {
         const ls = fl.linhas.slice(i * 7, i * 7 + 7);
@@ -702,7 +713,11 @@ ERP.gerencial = (function () {
       sem.map((s, i) => i % 2 === 0 ? '<text x="' + (35 + i * 43) + '" y="176" text-anchor="middle" font-size="8" fill="#64717a">S' + s.n + '</text>' : '').join('') + '</svg>';
     const cob = minimo ? Math.max(0, Math.min(100, menor.saldoFim / minimo * 100)) : 100;
     return '<div class="kpi-grid">' + kpis + '</div>' + ins +
-      secao('Fluxo de caixa projetado · 13 semanas', 'Valores em R$ mil · passe o mouse para ver o valor exato · vencidos entram na 1ª semana',
+      secao('Fluxo de caixa projetado · 13 semanas', 'Valores em R$ mil · passe o mouse para ver o valor exato · ' +
+          (venc.sem ? (venc.sel.length ? 'só os vencidos escolhidos entram, na 1ª semana' : 'vencidos desconsiderados') : 'vencidos entram na 1ª semana') +
+          ' · a produtividade acompanha a data prevista do recebimento',
+        '<div class="gx-venc no-print"><label class="gx-chk"><input type="checkbox" id="gx-sem-venc"' + (venc.sem ? ' checked' : '') + '> Desconsiderar vencidos</label>' +
+          (venc.sem ? '<button class="btn small" id="gx-venc-escolher">Escolher vencidos a considerar' + (venc.sel.length ? ' (' + venc.sel.length + ' marcados)' : '') + '</button>' : '') + '</div>' +
         '<div class="table-wrap"><table class="flow-table gx-t">' + html + '</table></div>',
         '<div class="legend-status"><span class="chip confirmed">Confirmado · normal</span><span class="chip forecast">Previsto · itálico</span></div>', 'gx-mb') +
       '<div class="grid-even">' +
@@ -724,9 +739,14 @@ ERP.gerencial = (function () {
   function blocoProjeto(id, gaveta) {
     const c = D.centro(id) || {};
     const p = periodo();
-    const de12 = mesAnt(p.ate, 11);
+    /* v354: o período é o do filtro (mês, trimestre, ano, 12 meses ou
+       de/até). O gráfico mostra ao menos 6 meses para dar contexto;
+       os números são só do período. */
+    const de12 = p.de;
     const r12 = dre(de12, p.ate, [id]) || { fat: 0, prod: 0, tax: 0, direct: 0, lucro: 0, porMes: {} };
-    const ms = meses(de12, p.ate);
+    const nMeses = meses(de12, p.ate).length;
+    const ms = meses(nMeses < 6 ? mesAnt(p.ate, 5) : de12, p.ate);
+    const rotPer = nMeses === 1 ? U.fComp(p.ate) : U.fComp(de12) + ' a ' + U.fComp(p.ate);
     const fat = [], rec = [];
     ms.forEach(function (m) {
       let a = 0, b = 0;
@@ -737,10 +757,10 @@ ERP.gerencial = (function () {
     const pr = r12.fat ? r12.prod / r12.fat * 100 : 0;
     const margem = r12.fat ? r12.lucro / r12.fat * 100 : 0;
     const k = '<div class="kpi-grid">' + [
-      kpi('Faturamento · 12 meses', brl(r12.fat), null, ms.map(m => (r12.porMes[m] || {}).fat || 0).slice(-7), U.fComp(de12) + ' a ' + U.fComp(p.ate)),
+      kpi('Faturamento · período', brl(r12.fat), null, ms.map(m => (r12.porMes[m] || {}).fat || 0).slice(-7), rotPer),
       kpi('Lucro direto', brl(r12.lucro), null, ms.map(m => (r12.porMes[m] || {}).lucro || 0).slice(-7), 'sem rateio'),
-      kpi('Margem direta', pct(margem), null, null, '12 meses'),
-      kpi('Custo médico / fat.', pct(pr), null, null, '12 meses')
+      kpi('Margem direta', pct(margem), null, null, rotPer),
+      kpi('Custo médico / fat.', pct(pr), null, null, rotPer)
     ].join('') + '</div>';
     const linhaDre = (t, v, forte) => '<tr' + (forte ? ' class="gx-forte"' : '') + '><td>' + t + '</td><td class="num' + (forte ? (v < 0 ? ' negative' : ' positive') : '') + '">' + num(v) + '</td><td class="num">' + (r12.fat ? pct(v / r12.fat * 100) : '—') + '</td></tr>';
     const dreHtml = '<table class="gx-t"><colgroup><col style="width:52%"><col style="width:26%"><col style="width:22%"></colgroup><thead><tr><th>Indicador</th><th class="num">Valor</th><th class="num">% receita</th></tr></thead><tbody>' +
@@ -753,7 +773,7 @@ ERP.gerencial = (function () {
       : vazio('Sem contrato com cliente cadastrado para este projeto.');
     const alertas = [];
     if (ct) ct.alertas.forEach(a => alertas.push(a));
-    if (margem < 0) alertas.push(['critical', 'Lucro direto negativo nos últimos 12 meses.']);
+    if (margem < 0) alertas.push(['critical', 'Lucro direto negativo em ' + rotPer + '.']);
     const aberto = S.contasReceber().filter(r => NOTA(r) && r.centro === id && !quitada(r)).reduce((s, r) => { const l = linhaReceber(r); return s + l.vencido; }, 0);
     if (aberto > 0) alertas.push(['attention', brl(aberto) + ' vencidos a receber deste projeto.']);
     const alHtml = alertas.length ? alertas.map(a => '<div><span class="chip ' + a[0] + '">' + (a[0] === 'critical' ? 'Crítico' : 'Atenção') + '</span> ' + esc(a[1]) + '</div>').join('') : '<div class="note">Nenhum alerta para este projeto.</div>';
@@ -761,8 +781,8 @@ ERP.gerencial = (function () {
       '<div class="subtitle">' + esc(nomeCliente(c.cliente)) + (ct ? ' · Contrato ' + esc(ct.numero) : '') + ' · ' + esc(((D.empresas || []).find(e => e.id === empresaDe(c)) || {}).apelido || ((D.empresas || []).find(e => e.id === empresaDe(c)) || {}).nome || '') + '</div></div></div>';
     return (gaveta ? '' : cab) + k +
       '<div class="grid-even">' +
-        secao('DRE direto · últimos 12 meses', 'Sem rateio de despesas administrativas e gerais', '<div class="section-body">' + dreHtml + '</div>') +
-        secao('Faturado x recebido', 'Por competência · notas emitidas', '<div class="section-body">' + graficoBarrasLinha(fat, rec, ms.map(rotMes)) +
+        secao('DRE direto · ' + rotPer, 'Sem rateio de despesas administrativas e gerais', '<div class="section-body">' + dreHtml + '</div>') +
+        secao('Faturado x recebido', 'Por competência · notas emitidas' + (nMeses < 6 ? ' · últimos 6 meses para contexto' : ''), '<div class="section-body">' + graficoBarrasLinha(fat, rec, ms.map(rotMes)) +
           '<div class="legend"><span><i class="dot" style="background:#9bb2bf"></i>Faturado</span><span><i class="dot" style="background:#1f3a4d"></i>Recebido</span></div></div>') +
       '</div><div class="grid-even">' +
         secao('Contrato · consumo e vigência', ct ? 'Início: ' + (ct.ini ? U.fData(ct.ini) : '—') + ' · Fim: ' + (ct.fim ? U.fData(ct.fim) : 'indeterminado') : '', '<div class="section-body">' + ctHtml + '</div>') +
@@ -784,8 +804,12 @@ ERP.gerencial = (function () {
     const semPeriodo = tela === 'fluxo' || tela === 'contratos';
     return '<div class="filters no-print">' +
       (semPeriodo ? '' :
-        '<div class="field"><label>Período</label><select id="gx-tipo" data-sem-busca><option value="mes"' + (f.tipo === 'mes' ? ' selected' : '') + '>Mês</option><option value="trimestre"' + (f.tipo === 'trimestre' ? ' selected' : '') + '>Trimestre</option><option value="ano"' + (f.tipo === 'ano' ? ' selected' : '') + '>Ano</option></select></div>' +
-        '<div class="field"><label>Competência</label><input type="month" id="gx-comp" value="' + (f.comp || U.mesAtual()) + '" style="width:140px"></div>') +
+        '<div class="field"><label>Período</label><select id="gx-tipo" data-sem-busca><option value="mes"' + (f.tipo === 'mes' ? ' selected' : '') + '>Mês</option><option value="trimestre"' + (f.tipo === 'trimestre' ? ' selected' : '') + '>Trimestre</option><option value="ano"' + (f.tipo === 'ano' ? ' selected' : '') + '>Ano</option>' +
+          '<option value="12m"' + (f.tipo === '12m' ? ' selected' : '') + '>Últimos 12 meses</option><option value="livre"' + (f.tipo === 'livre' ? ' selected' : '') + '>De / até</option></select></div>' +
+        (f.tipo === 'livre'
+          ? '<div class="field"><label>De</label><input type="month" id="gx-de" value="' + (f.de || f.comp || U.mesAtual()) + '" style="width:140px"></div>' +
+            '<div class="field"><label>Até</label><input type="month" id="gx-ate" value="' + (f.ate || f.de || f.comp || U.mesAtual()) + '" style="width:140px"></div>'
+          : '<div class="field"><label>' + (f.tipo === '12m' ? 'Até a competência' : 'Competência') + '</label><input type="month" id="gx-comp" value="' + (f.comp || U.mesAtual()) + '" style="width:140px"></div>')) +
       '<div class="field"><label>Empresa</label><select id="gx-emp" data-sem-busca><option value="">Todas</option>' + emps.map(e => '<option value="' + e.id + '"' + (f.empresa === e.id ? ' selected' : '') + '>' + esc(e.apelido || e.nome) + '</option>').join('') + '</select></div>' +
       (tela === 'fluxo' ? '' : '<div class="field search"><label>Cliente</label><select id="gx-cli"><option value="">Todos</option>' + clis.map(c => '<option value="' + c.id + '"' + (f.cliente === c.id ? ' selected' : '') + '>' + esc(c.apelido || c.nome) + '</option>').join('') + '</select></div>' +
       '<div class="field search"><label>Projeto</label><select id="gx-proj"><option value="">Todos</option>' + projs.map(c => '<option value="' + c.id + '"' + (f.projeto === c.id ? ' selected' : '') + '>' + esc(c.curto || c.nome) + '</option>').join('') + '</select></div>') +
@@ -826,7 +850,7 @@ ERP.gerencial = (function () {
   function abrirProjeto(id) {
     const c = D.centro(id); if (!c) return;
     U.el('gx-g-tit').textContent = c.curto || c.nome;
-    U.el('gx-g-sub').textContent = nomeCliente(c.cliente) + ' · últimos 12 meses até ' + U.fComp(periodo().ate);
+    U.el('gx-g-sub').textContent = nomeCliente(c.cliente) + ' · ' + periodo().rot;
     U.el('gx-g-corpo').innerHTML = blocoProjeto(id, true);
     U.el('gx-gaveta').classList.add('open');
   }
@@ -847,6 +871,65 @@ ERP.gerencial = (function () {
     }, melhor));
   }
 
+  /* ── VENCIDOS A CONSIDERAR (v354) ──────────────────────
+     Lista do que está vencido e em aberto; a pessoa marca o que o
+     fluxo deve considerar. Marcar um recebimento marca junto a
+     produtividade que o acompanha (para não projetar a entrada sem o
+     repasse dela); desmarcar a produtividade em separado continua
+     possível. */
+  function escolherVencidos() {
+    const v = S.vencidosDoFluxo({ empresa: f.empresa || undefined });
+    const sel = new Set(venc.sel);
+    const vinc = {};
+    v.vinculadas.forEach(function (it) { vinc[it.chave] = it; });
+    const linha = (it, cls, extra) => '<tr class="' + (cls || '') + '" data-busca="' + esc((it.nome + ' ' + (it.projeto || '') + ' ' + (it.numero || '')).toLowerCase()) + '">' +
+      '<td style="width:34px"><input type="checkbox" data-gv="' + esc(it.chave) + '"' + (extra || '') + (sel.has(it.chave) ? ' checked' : '') + '></td>' +
+      '<td class="gv-nome" title="' + esc(it.nome) + '">' + (cls === 'gv-filho' ? '↳ ' : '') + esc(it.nome) + (it.previsto ? ' <i>(previsto)</i>' : '') + '</td>' +
+      '<td style="width:90px">' + (it.comp ? U.fComp(it.comp) : '—') + '</td>' +
+      '<td style="width:96px">' + U.fData(it.venc_titulo || it.venc) + '</td>' +
+      '<td class="num" style="width:120px">' + num(it.valor) + '</td></tr>';
+    const cab = t => '<thead><tr><th></th><th>' + t + '</th><th>Competência</th><th>Vencimento</th><th class="num">Valor (R$)</th></tr></thead>';
+    let ent = '';
+    v.entradas.forEach(function (it) {
+      ent += linha(it, 'gv-pai', ' data-gv-filhos="' + esc(it.filhos.join(' ')) + '"');
+      it.filhos.forEach(function (k) { if (vinc[k]) ent += linha(vinc[k], 'gv-filho'); });
+    });
+    const sai = v.saidas.map(it => linha(it)).join('');
+    const tot = (lst) => lst.reduce((s, x) => s + x.valor, 0);
+    const corpo = '<div class="note" style="margin-bottom:8px">Marque o que o fluxo deve considerar (entra na 1ª semana). Ao marcar um recebimento, a produtividade dele é marcada junto — dá para desmarcar em separado.</div>' +
+      '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input id="gv-busca" placeholder="Buscar por cliente, projeto, médico…" style="flex:1">' +
+      '<button class="btn-sm" id="gv-todos">Marcar todos</button><button class="btn-sm" id="gv-nenhum">Desmarcar todos</button></div>' +
+      '<h4 style="margin:10px 0 4px">A receber vencido · ' + v.entradas.length + ' títulos · R$ ' + num(tot(v.entradas)) + '</h4>' +
+      (v.entradas.length ? '<table class="tabela gv-t">' + cab('Cliente / produtividade vinculada') + '<tbody>' + ent + '</tbody></table>' : '<div class="note">Nenhum recebimento vencido.</div>') +
+      '<h4 style="margin:14px 0 4px">A pagar vencido · ' + v.saidas.length + ' títulos · R$ ' + num(tot(v.saidas)) + '</h4>' +
+      (v.saidas.length ? '<table class="tabela gv-t">' + cab('Credor') + '<tbody>' + sai + '</tbody></table>' : '<div class="note">Nenhum pagamento vencido.</div>');
+    ERP.app.modal({
+      titulo: 'Vencidos a considerar no fluxo', corpo: corpo, largo: true, fecharTxt: 'Cancelar',
+      acoes: [{ txt: 'Aplicar', fn: function () {
+        venc.sel = Array.from(document.querySelectorAll('#modal-fundo [data-gv]')).filter(x => x.checked).map(x => x.dataset.gv);
+        venc.sem = true;
+        ERP.app.fecharModal(true);
+        render();
+      } }],
+      aposAbrir: function () {
+        const fundo = U.el('modal-fundo');
+        const caixa = k => fundo.querySelector('[data-gv="' + (window.CSS && CSS.escape ? CSS.escape(k) : k) + '"]');
+        fundo.querySelectorAll('[data-gv-filhos]').forEach(function (cb) {
+          cb.addEventListener('change', function () {
+            this.dataset.gvFilhos.split(' ').filter(Boolean).forEach(k => { const c = caixa(k); if (c) c.checked = cb.checked; });
+          });
+        });
+        const visiveis = () => Array.from(fundo.querySelectorAll('[data-gv]')).filter(x => x.closest('tr').style.display !== 'none');
+        U.el('gv-todos').addEventListener('click', () => visiveis().forEach(x => { x.checked = true; }));
+        U.el('gv-nenhum').addEventListener('click', () => visiveis().forEach(x => { x.checked = false; }));
+        U.el('gv-busca').addEventListener('input', function () {
+          const q = this.value.trim().toLowerCase();
+          fundo.querySelectorAll('.gv-t tbody tr').forEach(tr => { tr.style.display = !q || tr.dataset.busca.indexOf(q) > -1 ? '' : 'none'; });
+        });
+      }
+    });
+  }
+
   function ligar() {
     const raiz = U.el('gx-raiz');
     raiz.querySelectorAll('[data-gx-ir]').forEach(b => b.addEventListener('click', function () { tela = this.dataset.gxIr; render(); window.scrollTo(0, 0); }));
@@ -855,7 +938,19 @@ ERP.gerencial = (function () {
     raiz.querySelectorAll('[data-gx-visao]').forEach(b => b.addEventListener('click', function () { abc.visao = this.dataset.gxVisao; render(); }));
     raiz.querySelectorAll('[data-gx-ct]').forEach(b => b.addEventListener('click', function () { contratoSel = +this.dataset.gxCt; render(); }));
     const on = (id, ev, fn) => { const e = U.el(id); if (e) e.addEventListener(ev, fn); };
-    on('gx-tipo', 'change', function () { f.tipo = this.value; render(); });
+    on('gx-tipo', 'change', function () {
+      f.tipo = this.value;
+      if (f.tipo === 'livre' && !f.de) { const p0 = { de: f.comp || U.mesAtual() }; f.de = p0.de; f.ate = p0.de; }
+      render();
+    });
+    on('gx-de', 'change', function () { if (this.value) { f.de = this.value; if (!f.ate || f.ate < f.de) f.ate = f.de; render(); } });
+    on('gx-ate', 'change', function () { if (this.value) { f.ate = this.value; if (!f.de || f.de > f.ate) f.de = f.ate; render(); } });
+    on('gx-sem-venc', 'change', function () {
+      venc.sem = this.checked;
+      render();
+      if (venc.sem) escolherVencidos();
+    });
+    on('gx-venc-escolher', 'click', escolherVencidos);
     on('gx-comp', 'change', function () { if (this.value) { f.comp = this.value; render(); } });
     on('gx-emp', 'change', function () { f.empresa = this.value; f.projeto = ''; render(); });
     on('gx-cli', 'change', function () { f.cliente = this.value; f.projeto = ''; render(); });
@@ -883,5 +978,5 @@ ERP.gerencial = (function () {
   }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') fecharGaveta(); });
 
-  return { render: render, abrirProjeto: abrirProjeto, _calc: { porProjeto: porProjeto, faturadoRecebido: faturadoRecebido, contratos: contratos, fluxo13: fluxo13, aging: aging, periodo: periodo, filtro: f } };
+  return { render: render, abrirProjeto: abrirProjeto, _calc: { venc: venc, escolherVencidos: escolherVencidos, porProjeto: porProjeto, faturadoRecebido: faturadoRecebido, contratos: contratos, fluxo13: fluxo13, aging: aging, periodo: periodo, filtro: f } };
 })();

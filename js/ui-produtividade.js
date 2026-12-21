@@ -1875,6 +1875,45 @@ ERP.produtividade = (function () {
      vale a previsão") e observação, sem cancelar e lançar de novo.
      Projeto e competência não mudam aqui: trocar um dos dois é outro
      fechamento — o caminho é substituir. */
+  /* v355: DATA DO REPASSE x RECEBIMENTO. Mudou a data do repasse:
+     se a data prevista do recebimento nunca foi informada, ela vai
+     junto (e a tela avisa); se já foi, a tela pergunta. */
+  function fatJunto(pref) {
+    const x = document.querySelector('[name="' + pref + '-fat-junto"]:checked');
+    return x ? x.value === 'sim' : undefined;
+  }
+  function perguntaRecebimento(idCampo, idBox, centroFn, compFn, inicial) {
+    const campo = U.el(idCampo), box = U.el(idBox);
+    if (!campo || !box) return;
+    const pref = idCampo.split('-')[0];
+    const desenhar = function () {
+      const nova = campo.value, centro = centroFn(), comp = compFn();
+      if (!nova || !centro || !comp || (inicial !== undefined && nova === inicial())) { box.innerHTML = ''; box.dataset.para = ''; return; }
+      const sit = S.situacaoDatasFaturamento(centro, comp);
+      const chave = nova + '|' + centro + '|' + comp;
+      if (box.dataset.para === chave) return;
+      box.dataset.para = chave;
+      if (sit.nota_emitida || sit.recebimento === nova) { box.innerHTML = ''; return; }
+      if (!sit.recebimento_informado) {
+        box.innerHTML = '<div class="ajuda">A data prevista do recebimento deste faturamento ainda não foi informada — ' +
+          'ela passa a ser ' + U.fData(nova) + ', junto com o repasse.</div>';
+        return;
+      }
+      box.innerHTML = '<fieldset style="border:1px solid var(--line2);padding:8px 10px;margin:8px 0 0">' +
+        '<legend style="font-size:11.5px;padding:0 4px">Previsão do recebimento</legend>' +
+        '<div class="ajuda" style="margin-top:0">O recebimento deste faturamento está previsto para ' + U.fData(sit.recebimento) +
+          '. Alterar também a data prevista do recebimento?</div>' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin:4px 0 2px"><input type="radio" name="' + pref + '-fat-junto" value="sim" checked style="width:auto"> ' +
+          'Sim, prever o recebimento para ' + U.fData(nova) + '</label>' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin:2px 0"><input type="radio" name="' + pref + '-fat-junto" value="nao" style="width:auto"> ' +
+          'Não, manter em ' + U.fData(sit.recebimento) + ' (o repasse fica com data própria)</label></fieldset>';
+    };
+    campo.addEventListener('change', desenhar);
+    campo.addEventListener('input', desenhar);
+    desenhar();
+    return desenhar;
+  }
+
   function editarLote(id) {
     const l = S.lotesProdutividade().find(function (x) { return x.id === id; });
     if (!l) return;
@@ -1915,6 +1954,7 @@ ERP.produtividade = (function () {
         '<div id="le-proj-aviso"></div>' +
         '<label for="le-venc">Data do repasse</label>' +
         '<input type="date" id="le-venc" value="' + vencAtual + '">' +
+        '<div id="le-venc-fat"></div>' +
         '<div class="ajuda">' + (abertas.length === ps.length ? 'Vale para os ' + ps.length + ' lançamento(s).'
           : 'Muda só os ' + abertas.length + ' que ainda não foram pagos; ' + (ps.length - abertas.length) +
             ' já pago(s) ficam como estão.') + ' O que estiver em pagamento (na aprovação ou na remessa) também fica.</div>' +
@@ -1942,6 +1982,7 @@ ERP.produtividade = (function () {
         '</fieldset>' +
         '<label for="le-obs">Observação</label><input id="le-obs" value="' + U.esc(l.observacao || '') + '">',
       aoAbrir: function () {
+        perguntaRecebimento('le-venc', 'le-venc-fat', function () { return l.centro; }, function () { return l.competencia; }, function () { return vencAtual; });
         /* Trocando o projeto: explica o que muda e, se o valor a
            faturar deste mês foi confirmado por este fechamento,
            pergunta para qual projeto ele vai. */
@@ -1991,7 +2032,7 @@ ERP.produtividade = (function () {
           const compAnt = l.competencia;
           const valorConf = confirmado && !andou ? pv.faturamento : null;
           const r = S.editarLoteProdutividade(l.id, { competencia: compNova,
-            vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs') });
+            vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs'), faturamento_junto: fatJunto('le') });
           if (ERP.app.erroDoRetorno(r)) return;
           /* O valor a faturar confirmado por este fechamento vai junto
              para o mês certo. */
@@ -2019,7 +2060,7 @@ ERP.produtividade = (function () {
             const valorConf = pv.faturamento;
             const centroAnt = l.centro;
             const r = S.editarLoteProdutividade(l.id, { centro: projNovo,
-              vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs') });
+              vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs'), faturamento_junto: fatJunto('le') });
             if (ERP.app.erroDoRetorno(r)) return;
             const rv = S.voltarFaturamentoParaPrevisao(centroAnt, l.competencia);
             if (rv.erro) {
@@ -2033,7 +2074,7 @@ ERP.produtividade = (function () {
             return fimEditar(r);
           }
           const r = S.editarLoteProdutividade(l.id, { centro: projNovo,
-            vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs') });
+            vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs'), faturamento_junto: fatJunto('le') });
           if (ERP.app.erroDoRetorno(r)) return;
           return fimEditar(r);
         }
@@ -2045,7 +2086,7 @@ ERP.produtividade = (function () {
           if (!(valorFat > 0)) return ERP.app.aviso('Informe o valor a faturar, ou escolha "Ainda não sei".', 'erro');
         }
         const r = S.editarLoteProdutividade(l.id, {
-          vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs')
+          vencimento: U.val('le-venc') || undefined, conta: U.val('le-conta'), observacao: U.val('le-obs'), faturamento_junto: fatJunto('le')
         });
         if (ERP.app.erroDoRetorno(r)) return;
         const feito = r.mudou.slice();
@@ -4368,7 +4409,7 @@ ERP.produtividade = (function () {
           (L.periodo_ausente ? ' class="erro"' : '') + '></div>' +
         '<div><label for="pr-venc">Vencimento do repasse</label>' +
           '<input type="date" id="pr-venc" value="' + venctoSugerido(L.competencia, centro) + '">' +
-          '<div class="ajuda" id="pr-venc-nota">' + textoVencto(centro) + '</div></div>' +
+          '<div class="ajuda" id="pr-venc-nota">' + textoVencto(centro) + '</div><div id="pr-venc-fat"></div></div>' +
         '<div><label for="pr-conta">Natureza</label><select id="pr-conta">' +
           D.plano.filter(function (p) { return p.nivel === 2 && (p.pai === '3' || p.pai === '4'); }).map(function (p) {
             return '<option value="' + p.cod + '"' + (p.cod === '3.01' ? ' selected' : '') + '>' +
@@ -4678,8 +4719,11 @@ ERP.produtividade = (function () {
         desenharAchadosVista();
         U.setVal('pr-venc', venctoSugerido(U.val('pr-comp'), cc));
         U.el('pr-venc-nota').textContent = textoVencto(cc);
+        if (redesenharFat) redesenharFat();
       });
     });
+    const redesenharFat = perguntaRecebimento('pr-venc', 'pr-venc-fat', function () { return U.val('pr-centro'); },
+      function () { return U.val('pr-comp'); }, function () { return venctoSugerido(U.val('pr-comp'), U.val('pr-centro')); });
   }
 
   /* O repasse do médico vence no dia em que o hospital paga: o vencimento
@@ -4782,6 +4826,12 @@ ERP.produtividade = (function () {
      sistema nao dava. A regra mudou de casa para o store, onde todo
      mundo le dela; aqui ficou so o nome. */
   function venctoSugerido(comp, centroId) {
+    /* v355: a data prevista do recebimento que a diretoria digitou vale
+       mais que a regra do prazo — o repasse nasce nela. */
+    if (comp && centroId && S.situacaoDatasFaturamento) {
+      const sit = S.situacaoDatasFaturamento(centroId, comp);
+      if (sit.recebimento_informado && sit.recebimento) return sit.recebimento;
+    }
     return S.vencimentoPrevistoDe(comp, centroId);
   }
   /* O texto acompanha a mesma regra da data: se os dois nao sairem
@@ -5213,6 +5263,11 @@ ERP.produtividade = (function () {
          pergunta entra na FILA de janelas, lá embaixo — antes ela abria
          por cima da janela de divergências e a escondia. */
       loteFeito = lotReg;
+      /* v355: a data do repasse lançada leva (ou não) a do recebimento. */
+      if (venc) {
+        const al = S.alinharRecebimentoComRepasse(centro, comp, venc, fatJunto('pr'));
+        if (al.recebimento) ERP.app.aviso('Data prevista do recebimento passou para ' + U.fData(venc) + ', junto com o repasse.', 'ok');
+      }
     }
 
     /* v341: a NF que já estava anexada ao médico no fechamento
