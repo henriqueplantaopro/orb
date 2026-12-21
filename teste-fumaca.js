@@ -13750,6 +13750,17 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v359: FGTS não incide de novo sobre o 13º já lançado na 2ª parcela', perto(c.fgts_rescisao, (1600 + 200 + 2400) * 0.08), c.fgts_rescisao);
   const c2 = S.calcularRescisao(f.id, '2026-12-16', { tipo: 'sem_justa_causa', avisoIndenizado: true });
   verificar('v359: saída na quarta não tem descanso indenizado', c2.dias_descanso_indenizado === 0);
+  /* Perfil do DP sem enxergar a parcela paga (efetivada antes da v359):
+     vale o fechamento do 13º gravado. */
+  st.parcelas = st.parcelas.filter(p => p.id !== 'pq359b');
+  st.decimos.push({ id: 'dq359', ano: '2026', parcela: 2, cancelado: false,
+    calculos: [{ funcionario: f.id, parcela: 2, valor: 400, valor_inss: 60, valor_irrf: 0, liquido: 340, valor_total_ano: 800 }] });
+  const c3 = S.calcularRescisao(f.id, '2026-12-18', { tipo: 'sem_justa_causa', avisoIndenizado: true });
+  verificar('v359: 2ª parcela invisível para o perfil — acha pelo fechamento do 13º', perto(c3.adiantamento_13, 800) && perto(c3.valor_inss_decimo, 15),
+    c3.adiantamento_13 + ' / ' + c3.valor_inss_decimo);
+  st.decimos = st.decimos.filter(d => d.id !== 'dq359');
+  const src = require('fs').readFileSync(__dirname + '/js/store.js', 'utf8');
+  verificar('v359: efetivar a previsão da folha/13º não troca a origem', !/p\.origem = 'previsao_efetivada';\n\s+p\.(valor|obs)/.test(src) && /function marcarEfetivada/.test(src));
 })();
 
 concluir();
