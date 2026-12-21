@@ -13668,4 +13668,15 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v356: apagada volta ao cadastro', !e.erro && S.situacaoDatasFaturamento(C, K2).recebimento === cad && !S.previsaoDe(C, K2).data_manual, JSON.stringify(e.erro || ''));
 })();
 
+
+// ── v357: conciliação rápida de novo (índices e cache de nomes) ──
+(function () {
+  const src = require('fs').readFileSync(__dirname + '/js/store.js', 'utf8');
+  verificar('v357: candidato usa o índice de linhas conciliadas', /linhasDoPagamento\(pg, ix\.linhasConc\)/.test(src));
+  verificar('v357: soma de PIX do médico sai do índice, não de todas as parcelas', /ix\.prodPorCredor\.forEach\(function \(lista, cr\) \{\n\s+lista\.forEach/.test(src));
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i++) S.classificarLinhas((D.bancos[0] || {}).id);
+  verificar('v357: classificar segue rápido', Date.now() - t0 < 3000, (Date.now() - t0) + 'ms');
+})();
+
 concluir();

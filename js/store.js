@@ -16535,7 +16535,25 @@ ERP.store = (function () {
     return r.frac;
   }
 
+  /* v357: o mesmo par (nome do credor, texto da linha) é comparado
+     várias vezes por desenho — no candidato, no fechamento da
+     produtividade e na ordenação. Guarda o resultado. */
+  /* Dois níveis (nome → texto → resultado): concatenar os dois textos
+     numa chave custava mais que a própria comparação. */
+  let cacheComparar = new Map(), tamComparar = 0;
   function comparar(a, b) {
+    a = a || ''; b = b || '';
+    let m = cacheComparar.get(a);
+    if (!m) { m = new Map(); cacheComparar.set(a, m); }
+    let r = m.get(b);
+    if (r === undefined) {
+      if (++tamComparar > 400000) { cacheComparar = new Map(); tamComparar = 0; m = new Map(); cacheComparar.set(a, m); }
+      r = compararSemCache(a, b);
+      m.set(b, r);
+    }
+    return r;
+  }
+  function compararSemCache(a, b) {
     const x = semAcento(a), y = semAcento(b);
     if (!x || !y) return { frac: 0, bate: 0, fortes: 0 };
     const palavras = palavrasDe(x);
@@ -16811,7 +16829,10 @@ ERP.store = (function () {
   const centsKey = v => Math.round((Number(v) || 0) * 100);
   function montarIndiceConc() {
     const ix = { abertas: [], porCredor: new Map(), prodPorCredor: new Map(), vocab: new Map(), prefixos: new Map(),
-      pgBancoCents: new Map(), pgCents: new Map(), recAbertos: [], recCents: new Map() };
+      pgBancoCents: new Map(), pgCents: new Map(), recAbertos: [], recCents: new Map(),
+      /* v357: linhas conciliadas por pagamento/título — sem isto, cada
+         candidato varria o extrato inteiro (pagamentos × linhas). */
+      linhasConc: indiceLinhasConciliadas() };
     const SIT_PG = ['liquidado', 'enviado', 'autorizado', 'aguardando'];
     st.parcelas.forEach(function (p, i) {
       if (['aberto', 'parcial', 'previsto'].indexOf(p.status) < 0) return;
@@ -16932,7 +16953,7 @@ ERP.store = (function () {
            hoje. O que a data faz é ordenar e explicar, não eliminar —
            o que identifica o pagamento é o valor e o favorecido. */
         if (Math.abs(total - alvo) > 0.005) return;
-        if (linhasDoPagamento(pg).length) return;
+        if (linhasDoPagamento(pg, ix.linhasConc).length) return;
 
         /* E o nome tem de bater, como já batia no ramo das parcelas.
 
@@ -17134,11 +17155,15 @@ ERP.store = (function () {
       if (!out.some(function (c) { return c.certeza; })) {
         const alvoC = Math.round(alvo * 100);
         const porCred = {};
-        st.parcelas.forEach(function (p) {
-          if (p.origem !== 'produtividade' || ['aberto', 'parcial', 'previsto'].indexOf(p.status) < 0) return;
-          const v = Math.round((saldoDe(p) || p.valor) * 100);
-          if (!(v > 0) || v >= alvoC) return;
-          (porCred[p.credor] = porCred[p.credor] || []).push({ p: p, v: v });
+        /* v357: do índice (produtividade em aberto por credor, saldo já
+           calculado) — varrer todas as parcelas a cada linha do extrato
+           era o que travava a abertura da conciliação. */
+        ix.prodPorCredor.forEach(function (lista, cr) {
+          lista.forEach(function (e) {
+            const v = Math.round(e.v * 100);
+            if (!(v > 0) || v >= alvoC) return;
+            (porCred[cr] = porCred[cr] || []).push({ p: e.p, v: v });
+          });
         });
         Object.keys(porCred).forEach(function (cr) {
           const lista = porCred[cr].slice(0, 12);
@@ -17582,7 +17607,10 @@ ERP.store = (function () {
     precisa.forEach(function (x) {
       const c = pend.filter(function (l) {
         if (l.usada) return false;
-        const dif = Math.abs(Math.abs(l.valor) - x.saldo), sim = simDe(x.nome, l);
+        /* v357: o valor primeiro (conta barata); o nome só para quem passa. */
+        const dif = Math.abs(Math.abs(l.valor) - x.saldo);
+        if (dif > 0.05 && !(dif / (x.p.valor || 1) < 0.02)) return false;
+        const sim = simDe(x.nome, l);
         return (dif <= 0.05 && sim >= 0.4) || (sim >= 0.6 && dif / (x.p.valor || 1) < 0.02);
       }).sort(function (a, b) {
         return Math.abs(Math.abs(a.valor) - x.saldo) - Math.abs(Math.abs(b.valor) - x.saldo) ||
