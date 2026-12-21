@@ -136,6 +136,7 @@ ERP.dados = (function () {
 
   const MODULOS = [
     { id: 'financeiro',    nome: 'Financeiro' },
+    { id: 'gerencial',     nome: 'Gerencial' },
     { id: 'produtividade', nome: 'Produtividade' },
     { id: 'estoque',       nome: 'Estoque' },
     { id: 'ativos',        nome: 'Ativos' },
@@ -204,6 +205,7 @@ ERP.dados = (function () {
   /* O que "aprovar" quer dizer em cada módulo — usado na tela para
      explicar o nível em vez de deixar a letra solta. */
   const APROVACAO_POR_MODULO = {
+    gerencial:     'Nada a aprovar — o módulo só consulta',
     financeiro:    'Aprovar pagamento antes de ir ao banco',
     compras:       'Aprovar requisição e liberar o pedido ao fornecedor',
     produtividade: 'Confirmar o fechamento da produtividade do mês',

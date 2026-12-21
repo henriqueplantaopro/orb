@@ -1,0 +1,887 @@
+/* ═══════════════════════════════════════════════════════════
+   GERENCIAL (v353) — painel executivo, curva ABC, faturado x
+   recebido, consumo dos contratos, fluxo de 13 semanas e detalhe
+   de projeto, no layout aprovado em 21/12/2026.
+
+   Tudo é LEITURA: nada aqui grava lançamento. Os números saem das
+   mesmas fontes dos outros relatórios —
+     · resultado direto: o DRE gerencial por competência
+       (`ERP.dreGerencial`), SEM a linha de despesas gerais rateadas,
+       já com o pessoal por competência (v352);
+     · faturado x recebido: o contas a receber (notas, faturas e
+       avulsos), com retenção separada de glosa;
+     · contratos: o módulo de Contratos (os com cliente);
+     · fluxo: o fluxo diário do caixa (`S.fluxoDiario`), somado por
+       semana.
+   ═══════════════════════════════════════════════════════════ */
+window.ERP = window.ERP || {};
+ERP.gerencial = (function () {
+  const S = ERP.store, D = ERP.dados, U = ERP.util;
+
+  let tela = 'executivo';
+  const f = { tipo: 'mes', comp: '', empresa: '', cliente: '', projeto: '' };
+  let abc = { base: 'fat', visao: 'cliente' };
+  let contratoSel = 0;
+  let memo = { chave: '', dados: {} };
+
+  /* ── formatação ─────────────────────────────────────── */
+  const num = v => U.num(Math.round((v || 0) * 100) / 100);
+  const brl = v => 'R$ ' + num(v);
+  const pct = v => (isFinite(v) ? (Math.round(v * 10) / 10).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '0,0') + '%';
+  /* Em MILHARES, sem sufixo (o cabeçalho diz "valores em R$ mil"):
+     com " mil" em cada célula as treze colunas não cabiam. */
+  const mil = v => (Math.round((v || 0) / 100) / 10).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const esc = U.esc;
+  const proxMes = c => U.compDe(U.addMeses(c + '-01', 1));
+  const mesAnt = (c, n) => U.compDe(U.addMeses(c + '-01', -(n || 1)));
+  function meses(de, ate) {
+    const out = [];
+    let m = de;
+    while (m && m <= ate && out.length < 240) { out.push(m); m = proxMes(m); }
+    return out;
+  }
+  const curta = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(2, 4) : '—';
+  const NOME_MES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  const rotMes = c => NOME_MES[+c.slice(5) - 1] + (c.slice(5) === '01' ? '/' + c.slice(2, 4) : '');
+
+  /* ── período e recorte ───────────────────────────────── */
+  function periodo() {
+    const c = f.comp || U.mesAtual();
+    if (f.tipo === 'ano') return { de: c.slice(0, 4) + '-01', ate: c.slice(0, 4) + '-12', rot: 'Ano ' + c.slice(0, 4) };
+    if (f.tipo === 'trimestre') {
+      const t = Math.floor((+c.slice(5) - 1) / 3);
+      const de = c.slice(0, 4) + '-' + String(t * 3 + 1).padStart(2, '0');
+      return { de: de, ate: mesAnt(de, -2), rot: (t + 1) + 'º trimestre de ' + c.slice(0, 4) };
+    }
+    return { de: c, ate: c, rot: U.fComp(c) };
+  }
+  function periodoAnterior() {
+    const p = periodo();
+    const n = meses(p.de, p.ate).length;
+    return { de: mesAnt(p.de, n), ate: mesAnt(p.ate, n) };
+  }
+  const empresaDe = c => (c && c.empresa) || 'emp1';
+  function projetos() {
+    return D.centros.filter(function (c) {
+      if (c.tipo !== 'projeto') return false;
+      if (f.empresa && empresaDe(c) !== f.empresa) return false;
+      if (f.cliente && c.cliente !== f.cliente) return false;
+      if (f.projeto && c.id !== f.projeto) return false;
+      return true;
+    });
+  }
+  const nomeCentro = id => { const c = D.centro(id); return c ? (c.curto || c.nome) : '—'; };
+  const nomeCliente = id => { const c = D.clientes.find(x => x.id === id); return c ? (c.apelido || c.nome) : 'Sem cliente'; };
+
+  /* ── resultado direto (sem rateio) ───────────────────── */
+  function chaveMemo() {
+    return [S.todasParcelas().length, S.contasReceber().length, (S.todosPagamentos() || []).length, f.empresa].join('|');
+  }
+  function cache(k, fn) {
+    const ch = chaveMemo();
+    if (memo.chave !== ch) memo = { chave: ch, dados: {} };
+    if (!(k in memo.dados)) memo.dados[k] = fn();
+    return memo.dados[k];
+  }
+  function dre(de, ate, centros) {
+    return cache('dre|' + de + '|' + ate + '|' + (centros ? centros.join(',') : '*'), function () {
+      const r = ERP.dreGerencial.calcular({
+        plano: D.plano, centros: D.centros, clientes: D.clientes,
+        parcelas: S.parcelasComPessoal(S.todasParcelas(), de, ate), pagamentos: S.todosPagamentos(),
+        receber: S.contasReceber(), ativos: S.st.ativos, depreciacaoPorProjeto: S.depreciacaoPorProjeto
+      }, { de: de, ate: ate, regime: 'competencia', centros: centros || null });
+      if (r.erro) return null;
+      const l = id => r.linhas.find(x => x.id === id) || { valores: {}, total: 0 };
+      const rec = l('receita'), imp = l('imposto'), cus = l('custo'), dir = l('direta');
+      const porMes = {};
+      r.meses.forEach(function (m) {
+        const fat = rec.valores[m] || 0, i = imp.valores[m] || 0, c = cus.valores[m] || 0, d = dir.valores[m] || 0;
+        porMes[m] = { fat: fat, tax: i, prod: c, direct: d, lucro: fat - i - c - d };
+      });
+      const fat = rec.total, tax = imp.total, prod = cus.total, direct = dir.total;
+      return { fat: fat, tax: tax, prod: prod, direct: direct, lucro: fat - tax - prod - direct, porMes: porMes };
+    });
+  }
+  /* Faturamento PREVISTO (previsão confirmada que ainda não virou nota)
+     no período, por projeto — para o status previsto x confirmado. */
+  function previstoPorCentro(de, ate) {
+    return cache('prev|' + de + '|' + ate, function () {
+      const o = {};
+      S.contasReceber().forEach(function (r) {
+        if (r.origem !== 'previsao' || r.status !== 'previsto') return;
+        if (!r.competencia || r.competencia < de || r.competencia > ate) return;
+        o[r.centro] = (o[r.centro] || 0) + (r.valor_bruto || 0);
+      });
+      return o;
+    });
+  }
+  function porProjeto(de, ate) {
+    return projetos().map(function (c) {
+      const r = dre(de, ate, [c.id]) || { fat: 0, tax: 0, prod: 0, direct: 0, lucro: 0 };
+      return { id: c.id, name: c.curto || c.nome, client: nomeCliente(c.cliente), clienteId: c.cliente || '',
+        fat: r.fat, tax: r.tax, prod: r.prod, direct: r.direct, lucro: r.lucro,
+        margin: r.fat ? r.lucro / r.fat * 100 : 0, previsto: (previstoPorCentro(de, ate)[c.id] || 0) };
+    }).filter(p => Math.abs(p.fat) + Math.abs(p.prod) + Math.abs(p.direct) + p.previsto > 0.004);
+  }
+  function porCliente(lista) {
+    const g = {};
+    lista.forEach(function (p) {
+      const k = p.clienteId || '—';
+      const a = g[k] = g[k] || { id: k, name: p.client, fat: 0, tax: 0, prod: 0, direct: 0, lucro: 0, previsto: 0, projetos: [] };
+      ['fat', 'tax', 'prod', 'direct', 'lucro', 'previsto'].forEach(x => { a[x] += p[x]; });
+      a.projetos.push(p.id);
+    });
+    return Object.keys(g).map(k => Object.assign(g[k], { margin: g[k].fat ? g[k].lucro / g[k].fat * 100 : 0 }));
+  }
+  const totalEmpresa = (de, ate) => {
+    const ids = projetos().map(c => c.id);
+    return dre(de, ate, ids.length ? ids : ['__nenhum__']);
+  };
+
+  /* ── faturado x recebido ─────────────────────────────── */
+  const NOTA = r => ['nota', 'fatura', 'avulso'].indexOf(r.origem) > -1 && ['cancelado', 'substituido'].indexOf(r.status) < 0 && !r.conferir;
+  function noRecorte(r) {
+    if (f.empresa && (r.empresa || empresaDe(D.centro(r.centro))) !== f.empresa) return false;
+    if (f.projeto && r.centro !== f.projeto) return false;
+    if (f.cliente) { const c = D.centro(r.centro); if (!c || c.cliente !== f.cliente) return false; }
+    return true;
+  }
+  function quitada(r) { return r.status === 'recebido'; }
+  function linhaReceber(r) {
+    const bruto = r.valor_bruto || 0, ret = r.valor_retido || 0;
+    const liq = bruto - ret;
+    const rec = r.valor_recebido || 0;
+    let glosa = r.glosa_real || 0;
+    if (!glosa && quitada(r) && liq - rec > 0.01) glosa = liq - rec;
+    const aberto = quitada(r) ? 0 : Math.max(0, liq - rec - glosa);
+    const vencido = aberto > 0 && r.vencimento && r.vencimento < U.hoje();
+    return { bruto: bruto, ret: ret, liq: liq, rec: rec, glosa: glosa, aVencer: vencido ? 0 : aberto, vencido: vencido ? aberto : 0 };
+  }
+  function faturadoRecebido(de, ate) {
+    const g = {};
+    S.contasReceber().forEach(function (r) {
+      if (!NOTA(r) || !noRecorte(r) || !r.competencia || r.competencia < de || r.competencia > ate) return;
+      const c = D.centro(r.centro);
+      const cli = (c && c.cliente) ? nomeCliente(c.cliente) : (r.cliente_nome || 'Sem cliente');
+      const k = cli + '|' + r.competencia;
+      const a = g[k] = g[k] || { cliente: cli, comp: r.competencia, bruto: 0, ret: 0, liq: 0, rec: 0, glosa: 0, aVencer: 0, vencido: 0, centros: {} };
+      const l = linhaReceber(r);
+      Object.keys(l).forEach(x => { a[x] += l[x]; });
+      a.centros[r.centro] = 1;
+    });
+    return Object.keys(g).map(k => g[k]).sort((a, b) => b.comp.localeCompare(a.comp) || b.bruto - a.bruto);
+  }
+  function aging() {
+    const faixas = [0, 0, 0, 0, 0];
+    const hoje = U.hoje();
+    S.contasReceber().forEach(function (r) {
+      if (!NOTA(r) || !noRecorte(r) || quitada(r)) return;
+      const l = linhaReceber(r);
+      const v = l.aVencer + l.vencido;
+      if (!(v > 0.004)) return;
+      const d = r.vencimento ? U.diasEntre(r.vencimento, hoje) : 0;
+      faixas[d <= 0 ? 0 : d <= 30 ? 1 : d <= 60 ? 2 : d <= 90 ? 3 : 4] += v;
+    });
+    return faixas;
+  }
+  function prazoContratual(r) {
+    const cli = D.clientes.find(x => r.cliente_doc && String(x.documento || '').replace(/\D/g, '') === String(r.cliente_doc).replace(/\D/g, ''));
+    const c = D.centro(r.centro);
+    return (cli && cli.prazo_dias) || (c && c.prazo_dias) || 30;
+  }
+  function prazosPorCliente() {
+    const g = {};
+    const desde = U.addDias(U.hoje(), -365);
+    S.contasReceber().forEach(function (r) {
+      if (!NOTA(r) || !noRecorte(r) || !quitada(r) || !r.recebido_em || r.recebido_em < desde || !r.competencia) return;
+      const fimComp = U.addDias(proxMes(r.competencia) + '-01', -1);
+      const dias = Math.max(0, U.diasEntre(fimComp, String(r.recebido_em).slice(0, 10)));
+      const c = D.centro(r.centro);
+      const cli = (c && c.cliente) ? nomeCliente(c.cliente) : (r.cliente_nome || 'Sem cliente');
+      const a = g[cli] = g[cli] || { cliente: cli, peso: 0, soma: 0, somaPrazo: 0 };
+      const p = r.valor_bruto || 1;
+      a.peso += p; a.soma += dias * p; a.somaPrazo += prazoContratual(r) * p;
+    });
+    return Object.keys(g).map(k => ({ cliente: k, real: Math.round(g[k].soma / g[k].peso), contrato: Math.round(g[k].somaPrazo / g[k].peso), peso: g[k].peso }))
+      .sort((a, b) => b.peso - a.peso);
+  }
+  function recebidoNoPeriodo(de, ate) {
+    let s = 0;
+    S.contasReceber().forEach(function (r) {
+      if (!NOTA(r) || !noRecorte(r)) return;
+      (r.baixas || []).forEach(function (b) {
+        const m = String(b.data || '').slice(0, 7);
+        if (m >= de && m <= ate && !b.estornado) s += b.valor || 0;
+      });
+      if (!(r.baixas || []).length && r.recebido_em) {
+        const m = String(r.recebido_em).slice(0, 7);
+        if (m >= de && m <= ate) s += r.valor_recebido || 0;
+      }
+    });
+    return s;
+  }
+
+  /* ── contratos ───────────────────────────────────────── */
+  function nMeses(ini, fim) {
+    if (!ini || !fim) return 0;
+    return meses(ini.slice(0, 7), fim.slice(0, 7)).length;
+  }
+  function contratos() {
+    const hoje = U.hoje(), compHoje = U.mesAtual();
+    return (S.contratos ? S.contratos({}) : (S.st.contratos || [])).filter(function (c) {
+      if (c.encerrado || (c.parte || 'cliente') !== 'cliente') return false;
+      const centros = (c.itens || []).map(i => i.centro);
+      if (f.projeto && centros.indexOf(f.projeto) < 0) return false;
+      if (f.cliente && c.cliente !== f.cliente) return false;
+      if (f.empresa && !centros.some(id => empresaDe(D.centro(id)) === f.empresa)) return false;
+      return true;
+    }).map(function (c) {
+      const centros = (c.itens || []).map(i => i.centro);
+      const ini = c.vigencia_ini, fim = c.vigencia_fim;
+      const total = nMeses(ini, fim);
+      const valor = c.valor_global > 0 ? c.valor_global : (c.valor_mensal || 0) * total;
+      let fat = 0;
+      const porMes = {};
+      S.contasReceber().forEach(function (r) {
+        if (!NOTA(r) || centros.indexOf(r.centro) < 0 || !r.competencia) return;
+        if (ini && r.competencia < ini.slice(0, 7)) return;
+        if (fim && r.competencia > fim.slice(0, 7)) return;
+        fat += r.valor_bruto || 0;
+        porMes[r.competencia] = (porMes[r.competencia] || 0) + (r.valor_bruto || 0);
+      });
+      const decorridos = Math.max(1, nMeses(ini, hoje < (fim || hoje) ? hoje : fim));
+      const ritmo = fat / decorridos;
+      const saldo = valor - fat;
+      const restantes = fim ? Math.max(0, nMeses(compHoje + '-01', fim) - 1) : 12;
+      let esgota = '';
+      if (valor > 0 && ritmo > 0) {
+        const mesesSaldo = saldo / ritmo;
+        esgota = mesesSaldo <= 0 ? compHoje : U.compDe(U.addMeses(compHoje + '-01', Math.max(0, Math.ceil(mesesSaldo) - 1)));
+      }
+      const consumo = valor > 0 ? fat / valor * 100 : 0;
+      const dias = fim ? U.diasEntre(hoje, fim) : null;
+      const reajPend = c.reajuste_mes && c.reajuste_mes + '-01' < hoje;
+      const alertas = [];
+      if (dias !== null && dias < 0) alertas.push(['critical', 'Vigência vencida há ' + Math.abs(dias) + ' dias e o contrato segue ativo']);
+      if (valor > 0 && esgota && fim && esgota < fim.slice(0, 7)) alertas.push(['critical', 'Saldo esgota antes do fim da vigência']);
+      if (consumo > 90) alertas.push(['attention', 'Consumo acima de 90%']);
+      if (dias !== null && dias >= 0 && dias < 90 && (!c.renovacao || c.renovacao === 'nao' || c.renovacao === 'prorrogavel')) alertas.push(['attention', 'Vence em menos de 90 dias sem renovação']);
+      if (reajPend) alertas.push(['attention', 'Reajuste com data-base vencida']);
+      const nivel = alertas.some(a => a[0] === 'critical') ? 2 : alertas.length ? 1 : 0;
+      return { c: c, numero: c.numero || '—', cliente: nomeCliente(c.cliente), projeto: centros.map(nomeCentro).join(', '),
+        ini: ini, fim: fim, dias: dias, valor: valor, valorEstimado: !(c.valor_global > 0), fat: fat, saldo: saldo,
+        consumo: consumo, ritmo: ritmo, esgota: esgota, reajuste: c.reajuste_mes ? (reajPend ? 'Pendente' : U.fComp(c.reajuste_mes)) : '—',
+        reajPend: reajPend, renovacao: ({ prorrogavel: 'Prorrogável', automatica: 'Renova sozinho', nao: 'Não renova' })[c.renovacao] || '', alertas: alertas, nivel: nivel, porMes: porMes, restantes: restantes };
+    }).sort((a, b) => b.nivel - a.nivel || (a.esgota || '9999').localeCompare(b.esgota || '9999') || (a.dias || 9e9) - (b.dias || 9e9));
+  }
+
+  /* ── fluxo de 13 semanas ─────────────────────────────── */
+  function categoria(it) {
+    if (it.tipo === 'entrada') return it.previsto ? 'rec_prev' : 'rec_conf';
+    const g = String(it.conta || '').split('.')[0];
+    if (it.origem === 'produtividade' || g === '3') return 'medicos';
+    if (g === '2') return 'impostos';
+    if (g === '4') return 'folha';
+    if (g === '9' || g === '10') return 'outros';
+    return 'fornecedores';
+  }
+  function fluxo13() {
+    return cache('fluxo|' + f.empresa, function () {
+      const fl = S.fluxoDiario({ dias: 91, empresa: f.empresa || undefined });
+      const semanas = [];
+      for (let i = 0; i < 13; i++) {
+        const ls = fl.linhas.slice(i * 7, i * 7 + 7);
+        const s = { n: i + 1, ini: ls[0].data, fim: ls[ls.length - 1].data, cat: {}, prev: {},
+          saldoIni: i === 0 ? fl.saldo_inicial : semanas[i - 1].saldoFim, saldoFim: ls[ls.length - 1].saldo };
+        ls.forEach(function (l) {
+          l.itens.forEach(function (it) {
+            const k = categoria(it);
+            s.cat[k] = (s.cat[k] || 0) + it.valor;
+            if (it.previsto) s.prev[k] = (s.prev[k] || 0) + it.valor;
+          });
+        });
+        semanas.push(s);
+      }
+      return { semanas: semanas, saldoInicial: fl.saldo_inicial, minimo: (S.st.parametros || {}).saldo_minimo || 0 };
+    });
+  }
+
+  /* ── componentes visuais ─────────────────────────────── */
+  function spark(vals) {
+    if (!vals || vals.length < 2) return '';
+    const mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
+    const pts = vals.map((v, i) => (i * 60 / (vals.length - 1)).toFixed(1) + ',' + (25 - (mx === mn ? 10 : (v - mn) / (mx - mn) * 20)).toFixed(1)).join(' ');
+    return '<svg class="spark" viewBox="0 0 60 28"><polyline points="' + pts + '"/></svg>';
+  }
+  function delta(atual, antes, invertido, pontos) {
+    if (antes === null || antes === undefined || !isFinite(antes)) return { txt: 'sem base anterior', dir: 'neutral' };
+    let d, txt;
+    if (pontos) { d = atual - antes; txt = (d >= 0 ? '+' : '−') + pct(Math.abs(d)).replace('%', ' p.p.'); }
+    else { if (!antes) return { txt: 'sem base anterior', dir: 'neutral' }; d = (atual - antes) / Math.abs(antes) * 100; txt = (d >= 0 ? '+' : '−') + pct(Math.abs(d)); }
+    const bom = invertido ? d <= 0 : d >= 0;
+    return { txt: txt, dir: Math.abs(d) < 0.05 ? 'neutral' : (bom ? 'up' : 'down'), seta: d >= 0 ? '↑' : '↓' };
+  }
+  function kpi(label, valor, dl, serie, sub) {
+    dl = dl || { txt: '', dir: 'neutral' };
+    return '<div class="kpi-card">' + spark(serie) + '<div class="kpi-label">' + esc(label) + '</div>' +
+      '<div class="kpi-value' + (String(valor).length > 14 ? ' compact' : '') + '">' + valor + '</div>' +
+      '<div class="kpi-foot">' + (dl.txt ? '<span class="delta ' + dl.dir + '">' + (dl.seta || '→') + ' ' + dl.txt + '</span>' : '') +
+      '<span>' + esc(sub === undefined ? 'vs. período anterior' : sub) + '</span></div></div>';
+  }
+  function insights(lista) {
+    lista = lista.filter(Boolean);
+    if (!lista.length) return '';
+    return '<div class="insights"><div class="insights-title">✦ Destaques</div>' + lista.slice(0, 4).map(function (x) {
+      return '<div class="insight ' + x[0] + '"' + (x[2] ? ' data-gx-ir="' + x[2] + '"' : '') + '><span class="ico">' +
+        (x[0] === 'danger' ? '▲' : x[0] === 'warning' ? '◆' : '✦') + '</span><span>' + x[1] + '</span></div>';
+    }).join('') + '</div>';
+  }
+  const secao = (titulo, sub, corpo, extra, cls) =>
+    '<div class="section' + (cls ? ' ' + cls : '') + '"><div class="section-head"><div><div class="section-title">' + titulo + '</div>' +
+    (sub ? '<div class="section-sub">' + sub + '</div>' : '') + '</div>' + (extra || '') + '</div>' + corpo + '</div>';
+  const vazio = txt => '<div class="gx-vazio">' + esc(txt) + '</div>';
+  const statusLeg = '<div class="legend-status"><span class="chip confirmed">Confirmado</span><span class="chip forecast">Previsto</span></div>';
+
+  function graficoBarrasLinha(v1, v2, labels) {
+    const w = 650, h = 205, left = 38, base = 166, n = v1.length || 1, step = (w - left - 10) / n;
+    /* Escala com o NEGATIVO dentro: lucro negativo num mês desenhava a
+       linha abaixo do eixo, fora do quadro. */
+    const todos = v1.concat(v2);
+    const max = Math.max(1, Math.max.apply(null, todos)) * 1.15;
+    const min = Math.min(0, Math.min.apply(null, todos)) * 1.15;
+    const esc0 = 125 / (max - min);
+    const y = v => base - (v - min) * esc0;
+    const zero = y(0);
+    let s = [0, 1, 2, 3].map(i => '<line x1="' + left + '" x2="' + w + '" y1="' + (base - i * 40) + '" y2="' + (base - i * 40) + '" stroke="#edf0f2"/>').join('') +
+      (min < 0 ? '<line x1="' + left + '" x2="' + w + '" y1="' + zero + '" y2="' + zero + '" stroke="#b9c4cb"/>' : '');
+    v1.forEach(function (v, i) {
+      const x = left + i * step + 5, top = Math.min(y(v), zero), bh = Math.abs(y(v) - zero);
+      s += '<rect x="' + x + '" y="' + top + '" width="' + (step * 0.48) + '" height="' + bh + '" rx="3" fill="#a7bdc8"><title>' + labels[i] + ': ' + brl(v) + '</title></rect>';
+    });
+    s += '<polyline points="' + v2.map((v, i) => (left + i * step + step * 0.29) + ',' + y(v)).join(' ') + '" fill="none" stroke="#1f3a4d" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>';
+    v2.forEach(function (v, i) { s += '<circle cx="' + (left + i * step + step * 0.29) + '" cy="' + y(v) + '" r="3" fill="#1f3a4d"><title>' + labels[i] + ': ' + brl(v) + '</title></circle>'; });
+    labels.forEach(function (l, i) { s += '<text x="' + (left + i * step + step * 0.28) + '" y="185" text-anchor="middle" font-size="9" fill="#71808a">' + l + '</text>'; });
+    return '<svg class="chart-svg" viewBox="0 0 ' + w + ' ' + h + '">' + s + '</svg>';
+  }
+
+  /* ── telas ───────────────────────────────────────────── */
+  function telaExecutivo() {
+    const p = periodo(), pa = periodoAnterior();
+    const t = totalEmpresa(p.de, p.ate) || { fat: 0, lucro: 0, prod: 0 };
+    const ta = totalEmpresa(pa.de, pa.ate) || { fat: 0, lucro: 0, prod: 0 };
+    const de12 = mesAnt(p.ate, 11);
+    const t12 = totalEmpresa(de12, p.ate) || { porMes: {} };
+    const ms = meses(de12, p.ate);
+    const sFat = ms.map(m => (t12.porMes[m] || {}).fat || 0), sLuc = ms.map(m => (t12.porMes[m] || {}).lucro || 0);
+    const margem = t.fat ? t.lucro / t.fat * 100 : 0, margemA = ta.fat ? ta.lucro / ta.fat * 100 : null;
+    const cm = t.fat ? t.prod / t.fat * 100 : 0, cmA = ta.fat ? ta.prod / ta.fat * 100 : null;
+    const recebido = recebidoNoPeriodo(p.de, p.ate), recebidoA = recebidoNoPeriodo(pa.de, pa.ate);
+    const fr = faturadoRecebido(p.de, p.ate);
+    const brutoP = fr.reduce((s, r) => s + r.bruto, 0), glosaP = fr.reduce((s, r) => s + r.glosa, 0);
+    const prazos = prazosPorCliente();
+    const pesoT = prazos.reduce((s, x) => s + x.peso, 0);
+    const prazoMedio = pesoT ? Math.round(prazos.reduce((s, x) => s + x.real * x.peso, 0) / pesoT) : 0;
+    const ag = aging();
+    const lista = porProjeto(p.de, p.ate);
+    const clis = porCliente(lista).sort((a, b) => b.fat - a.fat);
+    const top5 = t.fat ? clis.slice(0, 5).reduce((s, x) => s + x.fat, 0) / clis.reduce((s, x) => s + x.fat, 0) * 100 : 0;
+    const fl = fluxo13();
+    const fimFl = fl.semanas[12].saldoFim;
+    const menor = fl.semanas.reduce((m, s) => s.saldoFim < m.saldoFim ? s : m, fl.semanas[0]);
+    const cts = contratos();
+    const ctCrit = cts.filter(c => c.alertas.some(x => /esgota/.test(x[1]))).length, ctReaj = cts.filter(c => c.reajPend).length;
+    const melhores = lista.filter(x => x.fat > 0).sort((a, b) => b.margin - a.margin);
+    const topo = melhores.slice(0, 5), fundo = melhores.length > 5 ? melhores.slice(-5).reverse() : [];
+
+    const kpis = [
+      kpi('Faturamento', brl(t.fat), delta(t.fat, ta.fat), sFat.slice(-7)),
+      kpi('Lucro direto', brl(t.lucro), delta(t.lucro, ta.lucro), sLuc.slice(-7)),
+      kpi('Margem direta', pct(margem), delta(margem, margemA, false, true)),
+      kpi('Custo médico / fat.', pct(cm), delta(cm, cmA, true, true)),
+      kpi('Recebido no período', brl(recebido), delta(recebido, recebidoA)),
+      kpi('Glosa sobre faturado', pct(brutoP ? glosaP / brutoP * 100 : 0), null, null, brl(glosaP) + ' no período'),
+      kpi('Prazo médio real', prazoMedio + ' dias', null, null, 'recebimentos dos últimos 12 meses'),
+      kpi('Inadimplência +90d', brl(ag[4]), null, null, 'em aberto há mais de 90 dias'),
+      kpi('Top 5 clientes', pct(top5), null, null, 'do faturamento do período'),
+      kpi('Caixa projetado · 13 sem.', brl(fimFl), null, null, 'saldo ao fim da 13ª semana')
+    ].join('');
+    const topCli = clis.slice().sort((a, b) => b.lucro - a.lucro)[0];
+    const ins = insights([
+      topCli && t.lucro > 0 ? ['success', esc(topCli.name) + ' concentra ' + pct(topCli.lucro / t.lucro * 100) + ' do lucro direto.', 'abc'] : null,
+      ctCrit ? ['warning', ctCrit + ' contrato(s) podem esgotar o valor antes do fim da vigência.', 'contratos'] : null,
+      fl.minimo && menor.saldoFim < fl.minimo ? ['danger', 'Semana ' + menor.n + ' fica ' + brl(fl.minimo - menor.saldoFim) + ' abaixo do saldo mínimo.', 'fluxo'] : null,
+      menor.saldoFim < 0 ? ['danger', 'Semana ' + menor.n + ' projeta saldo negativo: ' + brl(menor.saldoFim) + '.', 'fluxo'] : null,
+      ag[4] > 0 ? ['warning', brl(ag[4]) + ' em aberto há mais de 90 dias.', 'recebimentos'] : null
+    ]);
+    const margens = topo.concat(fundo).map(function (x, i) {
+      const ruim = i >= topo.length;
+      return '<div class="gx-mbar" data-gx-proj="' + x.id + '" title="' + esc(x.name + ' · ' + x.client) + '"><span>' +
+        (i === 0 ? '↑ ' : i === topo.length ? '↓ ' : '') + esc(x.name) + '</span><div class="progress' + (ruim ? ' critical' : '') + '"><span style="width:' +
+        Math.max(4, Math.min(100, Math.abs(x.margin) / 40 * 100)) + '%' + (ruim ? ';background:#c56d60' : '') + '"></span></div><b class="' +
+        (x.margin < 0 || ruim ? 'negative' : 'positive') + '">' + pct(x.margin) + '</b></div>';
+    }).join('');
+    return '<div class="kpi-grid">' + kpis + '</div>' + ins +
+      '<div class="grid-2">' +
+        secao('Faturamento x lucro direto', 'Últimos 12 meses · competência · sem rateio de despesas gerais',
+          '<div class="section-body">' + graficoBarrasLinha(sFat, sLuc, ms.map(rotMes)) +
+          '<div class="legend"><span><i class="dot" style="background:#9bb2bf"></i>Faturamento</span><span><i class="dot" style="background:#1f3a4d"></i>Lucro direto</span></div></div>',
+          '<span class="tag-note">Notas emitidas · confirmado</span>') +
+        secao('Margem direta por projeto', melhores.length > 5 ? '5 melhores e 5 menores margens' : 'Projetos do período',
+          '<div class="section-body">' + (margens || vazio('Nenhum projeto com faturamento no período.')) + '</div>', '<span class="tag-note">Clique para abrir o projeto</span>') +
+      '</div>' +
+      '<div class="grid-even">' +
+        secao('Contratos em alerta', '', '<div class="mini-summary" data-gx-ir="contratos"><span class="bubble red">!</span><div><strong>' + ctCrit +
+          ' contrato(s) podem esgotar o valor</strong><small>Projeção anterior ao fim da vigência · ver consumo</small></div><span style="margin-left:auto">→</span></div>' +
+          '<div class="mini-summary" data-gx-ir="contratos"><span class="bubble">◷</span><div><strong>' + ctReaj + ' reajuste(s) aguardam aplicação</strong><small>Data-base vencida · risco de margem</small></div><span style="margin-left:auto">→</span></div>',
+          '<span class="chip ' + (ctCrit ? 'critical' : ctReaj ? 'attention' : 'confirmed') + '">' + (ctCrit + ctReaj) + ' ações</span>') +
+        secao('Fluxo de caixa · atenção', '', '<div class="mini-summary" data-gx-ir="fluxo"><span class="bubble' + (menor.saldoFim < fl.minimo ? ' red' : '') + '">↓</span><div><strong>Menor saldo: semana ' + menor.n +
+          '</strong><small>' + brl(menor.saldoFim) + ' · ' + U.fData(menor.ini) + ' a ' + U.fData(menor.fim) + '</small></div><span style="margin-left:auto">→</span></div>' +
+          '<div class="mini-summary" data-gx-ir="fluxo"><span class="bubble">↗</span><div><strong>Saldo final em 13 semanas: ' + brl(fimFl) + '</strong><small>Inclui recebimentos e despesas previstos · ver projeção</small></div><span style="margin-left:auto">→</span></div>',
+          '<span class="chip ' + (menor.saldoFim < (fl.minimo || 0) ? 'critical' : 'confirmed') + '">' + (menor.saldoFim < (fl.minimo || 0) ? 'Crítico' : 'Regular') + '</span>') +
+      '</div>';
+  }
+
+  function telaABC() {
+    const p = periodo();
+    const lista = porProjeto(p.de, p.ate);
+    let arr = (abc.visao === 'cliente' ? porCliente(lista) : lista).slice();
+    const k = abc.base === 'fat' ? 'fat' : 'lucro';
+    arr = arr.filter(x => x[k] > 0 || abc.base === 'lucro').sort((a, b) => b[k] - a[k]);
+    const totalPos = arr.reduce((s, x) => s + Math.max(0, x[k]), 0) || 1;
+    let cum = 0;
+    arr = arr.map(function (x) {
+      const share = Math.max(0, x[k]) / totalPos * 100;
+      const antes = cum; cum += share;
+      return Object.assign({}, x, { share: share, cum: Math.min(100, cum), cls: antes < 80 ? 'A' : antes < 95 ? 'B' : 'C' });
+    });
+    const tot = { fat: 0, prod: 0, tax: 0, direct: 0, lucro: 0, previsto: 0 };
+    arr.forEach(x => Object.keys(tot).forEach(z => { tot[z] += x[z]; }));
+    const cnt = c => arr.filter(x => x.cls === c).length;
+    const somaCls = c => arr.filter(x => x.cls === c).reduce((s, x) => s + Math.max(0, x[k]), 0);
+    const alvo = arr.filter(x => x.cls === 'A' && x.fat > 0);
+    const ruins = alvo.filter(x => x.margin < (tot.fat ? tot.lucro / tot.fat * 100 : 0) - 5);
+    const kpis = [
+      kpi('Base selecionada', brl(abc.base === 'fat' ? tot.fat : tot.lucro), null, null, abc.base === 'fat' ? 'faturamento do período' : 'lucro direto do período'),
+      kpi('Classe A', cnt('A') + ' ' + (abc.visao === 'cliente' ? 'cliente(s)' : 'projeto(s)'), null, null, pct(somaCls('A') / totalPos * 100) + ' da base'),
+      kpi('Classe B', cnt('B') + ' ' + (abc.visao === 'cliente' ? 'cliente(s)' : 'projeto(s)'), null, null, pct(somaCls('B') / totalPos * 100) + ' da base'),
+      kpi('Classe C', cnt('C') + ' ' + (abc.visao === 'cliente' ? 'cliente(s)' : 'projeto(s)'), null, null, pct(somaCls('C') / totalPos * 100) + ' da base')
+    ].join('');
+    const ins = insights([
+      ruins.length ? ['warning', ruins.length + ' item(ns) da classe A têm margem mais de 5 p.p. abaixo da média: ' + ruins.slice(0, 3).map(x => esc(x.name)).join(', ') + '.', ''] : null,
+      arr.some(x => x.lucro < 0) ? ['danger', arr.filter(x => x.lucro < 0).length + ' item(ns) com lucro direto negativo no período.', ''] : null,
+      tot.previsto > 0 ? ['warning', brl(tot.previsto) + ' de faturamento ainda previsto (sem nota) no período — não entra na curva.', ''] : null
+    ]);
+    const w = 900, h = 210, left = 35, base = 170, n = arr.length || 1, step = (w - left - 20) / n;
+    const max = Math.max(1, Math.max.apply(null, arr.map(x => Math.max(0, x[k])).concat([1])));
+    let bars = '', linha = '', labs = '';
+    arr.forEach(function (x, i) {
+      const xx = left + i * step + 2, bh = Math.max(0, x[k]) / max * 105;
+      const sh = x.cls === 'A' ? '#e5f2e9' : x.cls === 'B' ? '#fff3d6' : '#edf0f2';
+      bars += '<rect x="' + xx + '" y="28" width="' + Math.max(0.5, step - 1) + '" height="142" fill="' + sh + '" opacity=".75"/>' +
+        '<rect x="' + (xx + step * 0.15) + '" y="' + (base - bh) + '" width="' + (step * 0.7) + '" height="' + bh + '" rx="2" fill="#9db6c4"><title>' + esc(x.name) + ': ' + brl(x[k]) + '</title></rect>';
+      linha += (xx + step * 0.5) + ',' + (base - x.cum / 100 * 125) + ' ';
+      if (i % Math.ceil(n / 12) === 0) labs += '<text x="' + (xx + step * 0.5) + '" y="187" text-anchor="middle" font-size="8" fill="#64717a">' + (i + 1) + '</text>';
+    });
+    const pareto = arr.length ? '<svg class="chart-svg" viewBox="0 0 ' + w + ' ' + h + '">' +
+      [0, 1, 2, 3].map(i => '<line x1="' + left + '" x2="' + w + '" y1="' + (base - i * 40) + '" y2="' + (base - i * 40) + '" stroke="#e8ecef"/>').join('') +
+      bars + '<polyline points="' + linha + '" fill="none" stroke="#1f3a4d" stroke-width="2.5" stroke-linejoin="round"/>' + labs +
+      '<text x="8" y="18" font-size="9" fill="#64717a">' + (abc.base === 'fat' ? 'Faturamento' : 'Lucro direto') + '</text>' +
+      '<text x="' + (w - 5) + '" y="18" text-anchor="end" font-size="9" fill="#64717a">% acumulado</text></svg>' : vazio('Nada faturado no período.');
+    const tg = (id, on, txt, attr) => '<button class="toggle' + (on ? ' active' : '') + '" ' + attr + '>' + txt + '</button>';
+    const linhas = arr.map(function (x, i) {
+      const prev = x.previsto > 0.004;
+      return '<tr' + (abc.visao === 'projeto' ? ' data-gx-proj="' + x.id + '"' : (x.projetos && x.projetos.length === 1 ? ' data-gx-proj="' + x.projetos[0] + '"' : '')) + '>' +
+        '<td>' + (i + 1) + '</td><td><span class="chip class-' + x.cls.toLowerCase() + '">' + x.cls + '</span></td>' +
+        '<td title="' + esc(x.name + (abc.visao === 'projeto' ? ' · ' + x.client : '')) + '">' + esc(x.name) +
+          (prev ? ' <span class="chip forecast" title="' + esc('Ainda previsto (sem nota): ' + brl(x.previsto)) + '">+prev.</span>' : '') + '</td>' +
+        '<td class="num">' + num(x.fat) + '</td><td class="num">' + num(x.prod) + '</td><td class="num">' + num(x.tax) + '</td><td class="num">' + num(x.direct) + '</td>' +
+        '<td class="num' + (x.lucro < 0 ? ' negative' : '') + '">' + (x.lucro < 0 ? '⚠ ' : '') + num(x.lucro) + '</td>' +
+        '<td class="num' + (x.margin < 0 ? ' negative' : '') + '">' + pct(x.margin) + '</td><td class="num">' + pct(x.share) + '</td><td class="num">' + pct(x.cum) + '</td></tr>';
+    }).join('');
+    return '<div class="kpi-grid">' + kpis + '</div>' + ins +
+      secao('Pareto · participação acumulada', 'A: até 80% · B: 80–95% · C: 95–100%',
+        '<div class="section-body">' + pareto + '<div class="legend"><span><i class="dot" style="background:#9db6c4"></i>Valor da base</span><span>— % acumulado</span>' +
+        '<span style="background:#e5f2e9;padding:2px 5px">Classe A</span><span style="background:#fff3d6;padding:2px 5px">Classe B</span><span style="background:#edf0f2;padding:2px 5px">Classe C</span></div></div>',
+        '<div class="abc-controls no-print"><span class="muted" style="font-size:10px">Base:</span>' +
+          tg('', abc.base === 'fat', 'Faturamento', 'data-gx-base="fat"') + tg('', abc.base === 'lucro', 'Lucro direto', 'data-gx-base="lucro"') +
+          '<span style="width:7px"></span>' + tg('', abc.visao === 'cliente', 'Por cliente', 'data-gx-visao="cliente"') + tg('', abc.visao === 'projeto', 'Por projeto', 'data-gx-visao="projeto"') + '</div>',
+        'gx-mb') +
+      secao('Composição do resultado direto', 'Lucro direto = faturamento − produtividade (custos dos serviços) − impostos − custos diretos do projeto · sem rateio de despesas gerais',
+        '<div class="table-wrap"><table class="gx-t"><colgroup><col style="width:3%"><col style="width:5%"><col style="width:20%"><col span="5" style="width:9%"><col span="3" style="width:7.33%"></colgroup>' +
+        '<thead><tr><th>#</th><th>Classe</th><th>' + (abc.visao === 'cliente' ? 'Cliente' : 'Projeto') + '</th><th class="num">Faturamento</th><th class="num">Produtividade</th><th class="num">Impostos</th><th class="num">Custos dir.</th><th class="num">Lucro direto</th><th class="num">Margem</th><th class="num">% total</th><th class="num">% acum.</th></tr></thead>' +
+        '<tbody>' + (linhas || '<tr><td colspan="11">' + vazio('Nada no período.') + '</td></tr>') + '</tbody>' +
+        '<tfoot><tr><td colspan="3">TOTAL · ' + arr.length + ' ' + (abc.visao === 'cliente' ? 'clientes' : 'projetos') + '</td><td class="num">' + num(tot.fat) + '</td><td class="num">' + num(tot.prod) +
+        '</td><td class="num">' + num(tot.tax) + '</td><td class="num">' + num(tot.direct) + '</td><td class="num">' + num(tot.lucro) + '</td><td class="num">' + pct(tot.fat ? tot.lucro / tot.fat * 100 : 0) +
+        '</td><td class="num">100,0%</td><td class="num">100,0%</td></tr></tfoot></table></div>', statusLeg);
+  }
+
+  function telaRecebimentos() {
+    const p = periodo(), pa = periodoAnterior();
+    const rows = faturadoRecebido(p.de, p.ate);
+    const soma = (lst, k) => lst.reduce((s, r) => s + r[k], 0);
+    const rowsA = faturadoRecebido(pa.de, pa.ate);
+    const ag = aging(), agT = ag.reduce((s, v) => s + v, 0);
+    const prazos = prazosPorCliente().slice(0, 6);
+    const glosaPct = soma(rows, 'bruto') ? soma(rows, 'glosa') / soma(rows, 'bruto') * 100 : 0;
+    const kpis = [
+      kpi('Faturado bruto', brl(soma(rows, 'bruto')), delta(soma(rows, 'bruto'), soma(rowsA, 'bruto'))),
+      kpi('Líquido esperado', brl(soma(rows, 'liq')), delta(soma(rows, 'liq'), soma(rowsA, 'liq')), null, 'bruto − retenções na fonte'),
+      kpi('Recebido', brl(soma(rows, 'rec')), delta(soma(rows, 'rec'), soma(rowsA, 'rec')), null, 'das competências do período'),
+      kpi('Glosa identificada', brl(soma(rows, 'glosa')), null, null, pct(glosaPct) + ' do bruto')
+    ].join('');
+    const pior = rows.filter(r => r.bruto > 0).sort((a, b) => b.glosa / b.bruto - a.glosa / a.bruto)[0];
+    const ins = insights([
+      pior && pior.glosa > 0 ? ['warning', esc(pior.cliente) + ' registra glosa de ' + pct(pior.glosa / pior.bruto * 100) + ' em ' + U.fComp(pior.comp) + '.', ''] : null,
+      ag[4] > 0 ? ['danger', brl(ag[4]) + ' permanecem em aberto há mais de 90 dias.', ''] : null,
+      prazos.find(x => x.real > x.contrato + 10) ? ['warning', esc(prazos.find(x => x.real > x.contrato + 10).cliente) + ' paga, em média, ' +
+        (prazos.find(x => x.real > x.contrato + 10).real - prazos.find(x => x.real > x.contrato + 10).contrato) + ' dias depois do prazo do contrato.', ''] : null
+    ]);
+    // empilhado dos últimos 6 meses
+    const ms = meses(mesAnt(p.ate, 5), p.ate);
+    const stk = ms.map(function (m) {
+      const r = faturadoRecebido(m, m);
+      return [soma(r, 'rec'), soma(r, 'ret'), soma(r, 'aVencer') + soma(r, 'vencido'), soma(r, 'glosa')];
+    });
+    const mx = Math.max(1, Math.max.apply(null, stk.map(v => v.reduce((s, x) => s + x, 0)))) * 1.1;
+    let svg = '';
+    const cores = ['#1c6440', '#8ba8b8', '#e0b75e', '#962d22'], nomes = ['Recebido', 'Retido', 'Em aberto', 'Glosa'];
+    stk.forEach(function (v, i) {
+      const x = 42 + i * 84; let y = 150;
+      v.forEach(function (n, j) {
+        const bh = n / mx * 125; y -= bh;
+        if (bh > 0) svg += '<rect x="' + x + '" y="' + y + '" width="42" height="' + bh + '" fill="' + cores[j] + '" rx="1"><title>' + rotMes(ms[i]) + ' · ' + nomes[j] + ': ' + brl(n) + '</title></rect>';
+      });
+      svg += '<text x="' + (x + 21) + '" y="168" text-anchor="middle" font-size="9" fill="#64717a">' + rotMes(ms[i]) + '</text>';
+    });
+    const grafico = '<svg class="chart-svg" viewBox="0 0 580 180">' + [0, 1, 2, 3].map(i => '<line x1="30" x2="560" y1="' + (150 - i * 40) + '" y2="' + (150 - i * 40) + '" stroke="#edf0f2"/>').join('') + svg + '</svg>';
+    const mxP = Math.max(60, Math.max.apply(null, prazos.map(x => Math.max(x.real, x.contrato)).concat([1])));
+    const termos = prazos.length ? prazos.map(function (x) {
+      return '<div class="gx-prazo"><span title="' + esc(x.cliente) + '">' + esc(x.cliente) + '</span><div class="gx-prazo-b"><div style="width:' + (x.real / mxP * 100) + '%;top:0;background:#1f3a4d"></div>' +
+        '<div style="width:' + (x.contrato / mxP * 100) + '%;bottom:0;background:#a9c1cd"></div></div><b class="' + (x.real > x.contrato + 5 ? 'negative' : '') + '">' + x.real + ' / ' + x.contrato + ' d</b></div>';
+    }).join('') + '<div class="note">Barra escura: prazo real (do fim da competência ao recebimento) · barra clara: prazo do cadastro.</div>' : vazio('Sem recebimentos nos últimos 12 meses.');
+    const pc = v => agT ? Math.round(v / agT * 1000) / 10 : 0;
+    const agCores = ['#537b91', '#c5a04c', '#b98237', '#b85b43', '#962d22'];
+    const agingHtml = '<div class="aging">' + ag.map((v, i) => pc(v) > 0 ? '<div style="width:' + pc(v) + '%;background:' + agCores[i] + '" title="' + brl(v) + '">' + (pc(v) >= 6 ? pct(pc(v)) : '') + '</div>' : '').join('') + '</div>' +
+      '<div class="aging-labels">' + ['A vencer', '1–30', '31–60', '61–90', '+90 dias'].map((t, i) => '<span>' + t + '<b' + (i === 4 && ag[4] > 0 ? ' class="negative"' : '') + '>' + brl(ag[i]) + '</b></span>').join('') + '</div>';
+    const linhas = rows.map(function (r) {
+      const gp = r.bruto ? r.glosa / r.bruto * 100 : 0;
+      const ids = Object.keys(r.centros);
+      return '<tr' + (ids.length === 1 ? ' data-gx-proj="' + ids[0] + '"' : '') + '><td title="' + esc(r.cliente) + '">' + esc(r.cliente) + ' <span class="muted">· ' + U.fComp(r.comp) + '</span></td>' +
+        '<td class="num">' + num(r.bruto) + '</td><td class="num">' + num(r.ret) + '</td><td class="num">' + num(r.liq) + '</td><td class="num">' + num(r.rec) + '</td>' +
+        '<td class="num">' + num(r.liq - r.rec) + '</td><td class="num">' + num(r.aVencer) + '</td><td class="num' + (r.vencido > 0 ? ' negative' : '') + '">' + num(r.vencido) + '</td>' +
+        '<td class="num' + (gp > 3 ? ' negative' : '') + '">' + num(r.glosa) + ' · ' + pct(gp) + '</td></tr>';
+    }).join('');
+    return '<div class="kpi-grid">' + kpis + '</div>' + ins +
+      '<div class="grid-2">' +
+        secao('Composição mensal do faturamento', 'Recebido, retenções, em aberto e glosa · últimos 6 meses', '<div class="section-body">' + grafico +
+          '<div class="legend">' + nomes.map((n, i) => '<span><i class="dot" style="background:' + cores[i] + '"></i>' + n + '</span>').join('') + '</div></div>') +
+        secao('Prazo médio de recebimento', 'Prazo real x prazo do cadastro · dias', '<div class="section-body">' + termos + '</div>') +
+      '</div><div class="grid-even">' +
+        secao('Aging do contas a receber', 'Saldo em aberto por faixa de vencimento · todas as competências', '<div class="section-body">' + agingHtml + '</div>', '<b class="strong">' + brl(agT) + '</b>') +
+        secao('Conceitos que não se confundem', '', '<div class="section-body"><div class="gx-conceito"><span class="chip forecast">Retenção</span><div class="note"><b>Imposto retido pelo cliente.</b> Reduz o líquido a receber, mas é recolhimento tributário — vira crédito, não perda.</div></div>' +
+          '<div class="gx-conceito"><span class="chip critical">Glosa</span><div class="note"><b>Desconto não justificado.</b> O que o cliente pagou a menos do que o líquido esperado (ou a glosa registrada na nota) — sujeito a contestação.</div></div></div>') +
+      '</div>' +
+      secao('Faturado x recebido · por cliente e competência', 'Retenções na fonte: IR, CSLL, PIS, COFINS, INSS e ISS · notas emitidas (confirmado)',
+        '<div class="table-wrap"><table class="gx-t"><colgroup><col style="width:20%"><col span="8" style="width:10%"></colgroup><thead><tr><th>Cliente · competência</th><th class="num">Faturado bruto</th><th class="num">Retenções</th>' +
+        '<th class="num">Líquido esperado</th><th class="num">Recebido</th><th class="num">Diferença</th><th class="num">Aberto a vencer</th><th class="num">Aberto vencido</th><th class="num">Glosa · %</th></tr></thead><tbody>' +
+        (linhas || '<tr><td colspan="9">' + vazio('Nenhuma nota no período.') + '</td></tr>') + '</tbody><tfoot><tr><td>TOTAL</td><td class="num">' + num(soma(rows, 'bruto')) + '</td><td class="num">' + num(soma(rows, 'ret')) +
+        '</td><td class="num">' + num(soma(rows, 'liq')) + '</td><td class="num">' + num(soma(rows, 'rec')) + '</td><td class="num">' + num(soma(rows, 'liq') - soma(rows, 'rec')) + '</td><td class="num">' + num(soma(rows, 'aVencer')) +
+        '</td><td class="num">' + num(soma(rows, 'vencido')) + '</td><td class="num">' + num(soma(rows, 'glosa')) + ' · ' + pct(glosaPct) + '</td></tr></tfoot></table></div>', statusLeg);
+  }
+
+  function graficoConsumo(ct) {
+    if (!ct) return vazio('Selecione um contrato.');
+    const ms = meses((ct.ini || U.mesAtual()).slice(0, 7), (ct.fim || U.addMeses(U.hoje(), 12)).slice(0, 7));
+    if (!ms.length || !(ct.valor > 0)) return vazio('Contrato sem valor contratado — informe o valor global no cadastro do contrato.');
+    const w = 560, h = 175, base = 145, left = 35, step = 500 / Math.max(1, ms.length - 1);
+    const y = v => base - Math.min(1.15, v / ct.valor) * 100;
+    let ac = 0;
+    const hojeC = U.mesAtual();
+    const real = [], proj = [];
+    ms.forEach(function (m, i) {
+      if (m <= hojeC) { ac += ct.porMes[m] || 0; real.push((left + i * step) + ',' + y(ac)); }
+      else { if (!proj.length && real.length) proj.push(real[real.length - 1]); ac += ct.ritmo; proj.push((left + i * step) + ',' + y(ac)); }
+    });
+    const labs = ms.map((m, i) => i % Math.ceil(ms.length / 8) === 0 ? '<text x="' + (left + i * step) + '" y="163" font-size="8" fill="#64717a" text-anchor="middle">' + rotMes(m) + '</text>' : '').join('');
+    return '<svg class="chart-svg" viewBox="0 0 ' + w + ' ' + h + '"><rect x="' + left + '" y="30" width="500" height="115" fill="#f5f7f8"/>' +
+      '<line x1="' + left + '" x2="540" y1="' + y(ct.valor) + '" y2="' + y(ct.valor) + '" stroke="#c18a24" stroke-width="2"/>' +
+      '<polyline points="' + real.join(' ') + '" fill="none" stroke="#1f3a4d" stroke-width="2.5"/>' +
+      (proj.length > 1 ? '<polyline points="' + proj.join(' ') + '" fill="none" stroke="#1f3a4d" stroke-width="2.5" stroke-dasharray="5 4"/>' : '') + labs +
+      '<text x="535" y="' + (y(ct.valor) - 6) + '" text-anchor="end" font-size="9" fill="#7f5c11">Limite contratado · ' + brl(ct.valor) + '</text></svg>';
+  }
+  function telaContratos() {
+    const cts = contratos();
+    const ativos = cts.length;
+    const valor = cts.reduce((s, c) => s + c.valor, 0), fat = cts.reduce((s, c) => s + c.fat, 0);
+    const crit = cts.filter(c => c.nivel === 2).length, aten = cts.filter(c => c.nivel === 1).length;
+    const kpis = [
+      kpi('Contratos ativos', String(ativos), null, null, 'com clientes'),
+      kpi('Valor contratado', brl(valor), null, null, cts.some(c => c.valorEstimado) ? 'parte estimada pelo valor mensal' : 'soma dos contratos'),
+      kpi('Consumo acumulado', pct(valor ? fat / valor * 100 : 0), null, null, brl(fat) + ' faturados'),
+      kpi('Contratos em alerta', String(crit + aten), null, null, crit + ' crítico(s) / ' + aten + ' atenção')
+    ].join('');
+    const ins = insights([
+      cts.filter(c => c.alertas.some(x => /esgota/.test(x[1]))).length ? ['danger', cts.filter(c => c.alertas.some(x => /esgota/.test(x[1]))).length + ' contrato(s) têm projeção de esgotamento antes do fim da vigência.', ''] : null,
+      cts.filter(c => c.dias !== null && c.dias < 0).length ? ['danger', cts.filter(c => c.dias !== null && c.dias < 0).length + ' contrato(s) com vigência vencida e ainda ativos — renove ou encerre no módulo Contratos.', ''] : null,
+      cts.filter(c => c.reajPend).length ? ['warning', cts.filter(c => c.reajPend).length + ' reajuste(s) pendentes após a data-base.', ''] : null,
+      cts.filter(c => c.dias !== null && c.dias >= 0 && c.dias < 90).length ? ['warning', cts.filter(c => c.dias !== null && c.dias >= 0 && c.dias < 90).map(c => esc(c.cliente)).slice(0, 2).join(', ') + ' vence(m) em menos de 90 dias.', ''] : null,
+      cts.some(c => c.valorEstimado) ? ['warning', 'Contrato sem valor global cadastrado usa valor mensal × meses de vigência — confira no módulo Contratos.', ''] : null
+    ]);
+    if (contratoSel >= cts.length) contratoSel = 0;
+    const sel = cts[contratoSel];
+    const linhas = cts.map(function (c, i) {
+      const al = c.alertas[0];
+      return '<tr data-gx-ct="' + i + '"' + (i === contratoSel ? ' class="gx-sel"' : '') + '><td><b>' + esc(c.numero) + '</b></td><td title="' + esc(c.cliente) + '">' + esc(c.cliente) + '</td><td title="' + esc(c.projeto) + '">' + esc(c.projeto) + '</td>' +
+        '<td title="' + (c.ini ? U.fData(c.ini) : '—') + ' a ' + (c.fim ? U.fData(c.fim) : 'indeterminado') + '">' + curta(c.ini) + ' – ' + (c.fim ? curta(c.fim) : 'indeterm.') + '</td><td class="num' + (c.dias !== null && c.dias < 90 ? ' negative' : '') + '">' + (c.dias === null ? '—' : c.dias) + '</td>' +
+        '<td class="num"' + (c.valorEstimado ? ' title="estimado: valor mensal × meses"' : '') + '>' + num(c.valor) + (c.valorEstimado ? '*' : '') + '</td><td class="num">' + num(c.fat) + '</td><td class="num' + (c.saldo < 0 ? ' negative' : '') + '">' + num(c.saldo) + '</td>' +
+        '<td><div class="gx-prog"><div class="progress ' + (c.consumo > 95 ? 'critical' : c.consumo > 90 ? 'high' : '') + '"><span style="width:' + Math.min(100, c.consumo) + '%"></span></div><b>' + pct(c.consumo) + '</b></div></td>' +
+        '<td>' + (c.esgota ? U.fComp(c.esgota) : '—') + '</td><td>' + (c.reajuste === '—' ? '<span class="muted">—</span>' : '<span class="chip ' + (c.reajPend ? 'pending' : 'applied') + '">' + esc(c.reajuste) + '</span>') + '</td>' +
+        '<td><span class="chip ' + (c.nivel === 2 ? 'critical' : c.nivel ? 'attention' : 'confirmed') + '" title="' + esc(c.alertas.map(a => a[1]).join(' · ')) + '">' +
+        esc(al ? (c.nivel === 2 ? 'Crítico' : 'Atenção') : (c.renovacao || 'Regular')) + '</span></td></tr>';
+    }).join('');
+    return '<div class="kpi-grid">' + kpis + '</div>' + ins +
+      secao('Consumo e vigência dos contratos', 'Ordenação: criticidade, esgotamento projetado e vencimento · * valor estimado pelo valor mensal',
+        '<div class="table-wrap"><table class="gx-t"><colgroup><col style="width:8%"><col style="width:11%"><col style="width:10%"><col style="width:10%"><col style="width:5%"><col span="3" style="width:9%"><col style="width:9%"><col style="width:6%"><col style="width:7%"><col style="width:7%"></colgroup>' +
+        '<thead><tr><th>Nº contrato</th><th>Cliente</th><th>Projeto</th><th>Vigência</th><th class="num">Dias</th><th class="num">Contratado</th><th class="num">Faturado</th><th class="num">Saldo</th><th>% consumido</th><th>Esgota em</th><th>Reajuste</th><th>Alerta</th></tr></thead>' +
+        '<tbody>' + (linhas || '<tr><td colspan="12">' + vazio('Nenhum contrato com cliente cadastrado. Cadastre em Contratos › Com clientes (a faturar), com vigência e valor.') + '</td></tr>') + '</tbody></table></div>',
+        '<div class="legend-status"><span class="chip critical">Crítico</span><span class="chip attention">Atenção</span><span class="chip confirmed">Regular</span></div>', 'gx-mb') +
+      '<div class="grid-even">' +
+        secao('Contrato selecionado · consumo acumulado', sel ? esc(sel.numero + ' · ' + sel.projeto + ' · ' + sel.cliente) : '', '<div class="section-body">' + graficoConsumo(sel) +
+          '<div class="legend"><span><i class="dot" style="background:#1f3a4d"></i>Faturado acumulado</span><span>┄┄ Projeção pelo ritmo médio</span><span><i class="dot" style="background:#c18a24"></i>Limite contratado</span></div></div>',
+          sel ? '<span class="chip ' + (sel.nivel === 2 ? 'critical' : sel.nivel ? 'attention' : 'confirmed') + '">' + (sel.nivel === 2 ? 'Projeção crítica' : sel.nivel ? 'Atenção' : 'Regular') + '</span>' : '') +
+        secao('Regras de alerta automático', '', '<div class="section-body note gx-regras"><div><span class="chip critical">Crítico</span> Saldo esgota antes do fim da vigência.</div><div><span class="chip attention">Atenção</span> Consumo superior a 90% do valor contratado.</div>' +
+          '<div><span class="chip attention">Atenção</span> Vencimento em menos de 90 dias sem renovação.</div><div><span class="chip attention">Atenção</span> Data-base vencida e reajuste não aplicado.</div></div>') +
+      '</div>';
+  }
+
+  function telaFluxo() {
+    const fl = fluxo13();
+    const sem = fl.semanas;
+    const minimo = fl.minimo || 0;
+    const menor = sem.reduce((m, s) => s.saldoFim < m.saldoFim ? s : m, sem[0]);
+    const kpis = [
+      kpi('Saldo inicial', brl(fl.saldoInicial), null, null, 'Posição em ' + U.fData(U.hoje())),
+      kpi('Menor saldo', brl(menor.saldoFim), null, null, 'Semana ' + menor.n),
+      kpi('Saldo final projetado', brl(sem[12].saldoFim), delta(sem[12].saldoFim, fl.saldoInicial), null, 'no horizonte de 13 semanas'),
+      kpi('Saldo mínimo', brl(minimo), null, null, S.pode('admin') ? 'clique para definir' : 'parâmetro financeiro')
+    ].join('');
+    const abaixo = sem.filter(s => s.saldoFim < minimo);
+    const ins = insights([
+      abaixo.length ? ['danger', 'Semana ' + menor.n + ' cai para ' + brl(menor.saldoFim) + (minimo ? ', abaixo do mínimo de ' + brl(minimo) : '') + '.', ''] : null,
+      sem.some(s => s.saldoFim < 0) ? ['danger', 'Saldo negativo projetado a partir da semana ' + sem.find(s => s.saldoFim < 0).n + '.', ''] : null,
+      abaixo.length ? ['warning', 'Reforce a cobrança dos recebimentos previstos para as semanas ' + abaixo.slice(0, 3).map(s => s.n).join(', ') + '.', ''] : null,
+      !minimo ? ['warning', 'Saldo mínimo não definido — os alertas de semana crítica dependem dele.', ''] : null
+    ]);
+    const cats = [['ENTRADAS', [['Recebimentos confirmados', 'rec_conf', 1], ['Recebimentos previstos', 'rec_prev', 1]]],
+      ['SAÍDAS', [['Médicos · produtividade', 'medicos', -1], ['Impostos', 'impostos', -1], ['Pessoal', 'folha', -1], ['Fornecedores', 'fornecedores', -1], ['Outros', 'outros', -1]]]];
+    let html = '<thead><tr><th>Movimentação</th>' + sem.map(s => '<th><span class="week-head">S' + s.n + '</span><span class="week-date">' + s.ini.slice(8) + '/' + s.ini.slice(5, 7) + '–' + s.fim.slice(8) + '/' + s.fim.slice(5, 7) + '</span></th>').join('') + '<th>Total</th></tr></thead><tbody>';
+    html += '<tr><td><b>Saldo inicial</b></td>' + sem.map(s => '<td title="' + brl(s.saldoIni) + '">' + mil(s.saldoIni) + '</td>').join('') + '<td title="' + brl(fl.saldoInicial) + '">' + mil(fl.saldoInicial) + '</td></tr>';
+    cats.forEach(function (g) {
+      html += '<tr class="group-row"><td colspan="15">' + g[0] + '</td></tr>';
+      g[1].forEach(function (r) {
+        const tot = sem.reduce((s, x) => s + (x.cat[r[1]] || 0), 0);
+        html += '<tr><td>' + r[0] + '</td>' + sem.map(function (x) {
+          const v = (x.cat[r[1]] || 0) * r[2], pv = x.prev[r[1]] || 0;
+          const prev = Math.abs(v) > 0 && pv >= Math.abs(v) / 2;
+          return '<td class="' + (prev ? 'forecast-cell' : '') + '" title="' + brl(v) + (pv ? ' · previsto ' + brl(pv) : '') + '"><span class="cell-val">' + (v ? mil(v) : '·') + '</span></td>';
+        }).join('') + '<td title="' + brl(tot * r[2]) + '">' + mil(tot * r[2]) + '</td></tr>';
+      });
+    });
+    html += '<tr class="total-row"><td>Saldo final</td>' + sem.map(s => '<td class="' + (s.saldoFim < minimo ? 'low' : '') + '" title="' + brl(s.saldoFim) + '">' + mil(s.saldoFim) + '</td>').join('') + '<td title="' + brl(sem[12].saldoFim) + '">' + mil(sem[12].saldoFim) + '</td></tr>';
+    if (minimo) html += '<tr><td>Saldo mínimo</td>' + sem.map(() => '<td title="' + brl(minimo) + '">' + mil(minimo) + '</td>').join('') + '<td>' + mil(minimo) + '</td></tr>';
+    html += '</tbody>';
+    const vals = sem.map(s => s.saldoFim).concat([minimo, fl.saldoInicial]);
+    const mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals), rng = (mx - mn) || 1;
+    const lo = mn - rng * 0.1, hi = mx + rng * 0.1;
+    const y = v => 155 - (v - lo) / (hi - lo) * 120;
+    const pts = sem.map((s, i) => (35 + i * 43) + ',' + y(s.saldoFim)).join(' ');
+    const grafico = '<svg class="chart-svg" viewBox="0 0 600 190">' +
+      (minimo ? '<rect x="35" y="' + y(minimo) + '" width="540" height="' + Math.max(0, 155 - y(minimo)) + '" fill="#faeae8" opacity=".65"/><line x1="35" x2="575" y1="' + y(minimo) + '" y2="' + y(minimo) + '" stroke="#962d22" stroke-dasharray="5 4" stroke-width="1.5"/>' : '') +
+      '<polyline points="' + pts + '" fill="none" stroke="#1f3a4d" stroke-width="2.5" stroke-linejoin="round"/>' +
+      sem.map((s, i) => '<circle cx="' + (35 + i * 43) + '" cy="' + y(s.saldoFim) + '" r="3.5" fill="' + (s.saldoFim < minimo ? '#962d22' : '#1f3a4d') + '"><title>S' + s.n + ': ' + brl(s.saldoFim) + '</title></circle>').join('') +
+      sem.map((s, i) => i % 2 === 0 ? '<text x="' + (35 + i * 43) + '" y="176" text-anchor="middle" font-size="8" fill="#64717a">S' + s.n + '</text>' : '').join('') + '</svg>';
+    const cob = minimo ? Math.max(0, Math.min(100, menor.saldoFim / minimo * 100)) : 100;
+    return '<div class="kpi-grid">' + kpis + '</div>' + ins +
+      secao('Fluxo de caixa projetado · 13 semanas', 'Valores em R$ mil · passe o mouse para ver o valor exato · vencidos entram na 1ª semana',
+        '<div class="table-wrap"><table class="flow-table gx-t">' + html + '</table></div>',
+        '<div class="legend-status"><span class="chip confirmed">Confirmado · normal</span><span class="chip forecast">Previsto · itálico</span></div>', 'gx-mb') +
+      '<div class="grid-even">' +
+        secao('Evolução do saldo final', minimo ? 'Linha de saldo mínimo: ' + brl(minimo) : 'Saldo mínimo não definido',
+          '<div class="section-body">' + grafico + '<div class="legend"><span><i class="dot" style="background:#1f3a4d"></i>Saldo final</span><span><i class="dot" style="background:#962d22"></i>Abaixo do mínimo</span></div></div>') +
+        secao('Semana de menor saldo', '', '<div class="section-body"><div class="gx-grande' + (menor.saldoFim < minimo ? ' negative' : '') + '">' + brl(menor.saldoFim) + '</div>' +
+          '<div class="note">' + U.fData(menor.ini) + ' a ' + U.fData(menor.fim) + (minimo ? ' · ' + (menor.saldoFim < minimo ? brl(minimo - menor.saldoFim) + ' abaixo' : brl(menor.saldoFim - minimo) + ' acima') + ' do mínimo definido.' : '.') + '</div>' +
+          (minimo ? '<div class="progress ' + (cob < 100 ? 'critical' : '') + '" style="height:9px;margin:14px 0 7px"><span style="width:' + cob + '%"></span></div><div class="note">Cobertura de ' + pct(cob) + ' do saldo mínimo.</div>' : '') +
+          (S.pode('admin') ? '<div class="gx-minimo no-print"><label>Saldo mínimo (R$)</label><input id="gx-minimo" inputmode="decimal" value="' + num(minimo) + '"><button class="btn small" id="gx-minimo-ok">Gravar</button></div>' : '') +
+          '</div>', '<span class="chip ' + (menor.saldoFim < minimo ? 'critical' : 'confirmed') + '">Semana ' + menor.n + '</span>') +
+      '</div>';
+  }
+
+  function telaProjeto() {
+    const id = f.projeto || (porProjeto(periodo().de, periodo().ate).sort((a, b) => b.fat - a.fat)[0] || {}).id;
+    if (!id) return vazio('Escolha um projeto no filtro acima.');
+    return blocoProjeto(id, false);
+  }
+  function blocoProjeto(id, gaveta) {
+    const c = D.centro(id) || {};
+    const p = periodo();
+    const de12 = mesAnt(p.ate, 11);
+    const r12 = dre(de12, p.ate, [id]) || { fat: 0, prod: 0, tax: 0, direct: 0, lucro: 0, porMes: {} };
+    const ms = meses(de12, p.ate);
+    const fat = [], rec = [];
+    ms.forEach(function (m) {
+      let a = 0, b = 0;
+      S.contasReceber().forEach(function (r) { if (NOTA(r) && r.centro === id && r.competencia === m) { const l = linhaReceber(r); a += l.bruto; b += l.rec; } });
+      fat.push(a); rec.push(b);
+    });
+    const ct = contratos().find(x => (x.c.itens || []).some(i => i.centro === id));
+    const pr = r12.fat ? r12.prod / r12.fat * 100 : 0;
+    const margem = r12.fat ? r12.lucro / r12.fat * 100 : 0;
+    const k = '<div class="kpi-grid">' + [
+      kpi('Faturamento · 12 meses', brl(r12.fat), null, ms.map(m => (r12.porMes[m] || {}).fat || 0).slice(-7), U.fComp(de12) + ' a ' + U.fComp(p.ate)),
+      kpi('Lucro direto', brl(r12.lucro), null, ms.map(m => (r12.porMes[m] || {}).lucro || 0).slice(-7), 'sem rateio'),
+      kpi('Margem direta', pct(margem), null, null, '12 meses'),
+      kpi('Custo médico / fat.', pct(pr), null, null, '12 meses')
+    ].join('') + '</div>';
+    const linhaDre = (t, v, forte) => '<tr' + (forte ? ' class="gx-forte"' : '') + '><td>' + t + '</td><td class="num' + (forte ? (v < 0 ? ' negative' : ' positive') : '') + '">' + num(v) + '</td><td class="num">' + (r12.fat ? pct(v / r12.fat * 100) : '—') + '</td></tr>';
+    const dreHtml = '<table class="gx-t"><colgroup><col style="width:52%"><col style="width:26%"><col style="width:22%"></colgroup><thead><tr><th>Indicador</th><th class="num">Valor</th><th class="num">% receita</th></tr></thead><tbody>' +
+      linhaDre('Faturamento', r12.fat) + linhaDre('(−) Produtividade médica', r12.prod) + linhaDre('(−) Impostos sobre faturamento', r12.tax) +
+      linhaDre('(−) Custos diretos', r12.direct) + linhaDre('<b>Lucro direto</b>', r12.lucro, true) + '</tbody></table><div class="note" style="margin-top:8px">Despesas gerais e administrativas não rateadas neste demonstrativo.</div>';
+    const ctHtml = ct ? '<div class="drawer-kpis"><div><b>' + brl(ct.valor) + '</b><small>Valor contratado' + (ct.valorEstimado ? ' (estimado)' : '') + '</small></div><div><b>' + brl(ct.fat) +
+      '</b><small>Faturado acumulado</small></div><div><b class="' + (ct.saldo < 0 ? 'negative' : '') + '">' + brl(ct.saldo) + '</b><small>Saldo disponível</small></div></div>' +
+      '<div class="progress ' + (ct.consumo > 90 ? 'critical' : '') + '" style="height:9px;margin:15px 0 7px"><span style="width:' + Math.min(100, ct.consumo) + '%"></span></div>' +
+      '<div class="note">' + pct(ct.consumo) + ' consumido · ritmo médio de ' + brl(ct.ritmo) + '/mês' + (ct.esgota ? ' · esgotamento estimado em ' + U.fComp(ct.esgota) : '') + '.</div>'
+      : vazio('Sem contrato com cliente cadastrado para este projeto.');
+    const alertas = [];
+    if (ct) ct.alertas.forEach(a => alertas.push(a));
+    if (margem < 0) alertas.push(['critical', 'Lucro direto negativo nos últimos 12 meses.']);
+    const aberto = S.contasReceber().filter(r => NOTA(r) && r.centro === id && !quitada(r)).reduce((s, r) => { const l = linhaReceber(r); return s + l.vencido; }, 0);
+    if (aberto > 0) alertas.push(['attention', brl(aberto) + ' vencidos a receber deste projeto.']);
+    const alHtml = alertas.length ? alertas.map(a => '<div><span class="chip ' + a[0] + '">' + (a[0] === 'critical' ? 'Crítico' : 'Atenção') + '</span> ' + esc(a[1]) + '</div>').join('') : '<div class="note">Nenhum alerta para este projeto.</div>';
+    const cab = '<div class="page-head" style="margin-top:2px"><div><div class="eyebrow">Visão analítica · unidade econômica</div><h1>Projeto · ' + esc(c.curto || c.nome || '') + '</h1>' +
+      '<div class="subtitle">' + esc(nomeCliente(c.cliente)) + (ct ? ' · Contrato ' + esc(ct.numero) : '') + ' · ' + esc(((D.empresas || []).find(e => e.id === empresaDe(c)) || {}).apelido || ((D.empresas || []).find(e => e.id === empresaDe(c)) || {}).nome || '') + '</div></div></div>';
+    return (gaveta ? '' : cab) + k +
+      '<div class="grid-even">' +
+        secao('DRE direto · últimos 12 meses', 'Sem rateio de despesas administrativas e gerais', '<div class="section-body">' + dreHtml + '</div>') +
+        secao('Faturado x recebido', 'Por competência · notas emitidas', '<div class="section-body">' + graficoBarrasLinha(fat, rec, ms.map(rotMes)) +
+          '<div class="legend"><span><i class="dot" style="background:#9bb2bf"></i>Faturado</span><span><i class="dot" style="background:#1f3a4d"></i>Recebido</span></div></div>') +
+      '</div><div class="grid-even">' +
+        secao('Contrato · consumo e vigência', ct ? 'Início: ' + (ct.ini ? U.fData(ct.ini) : '—') + ' · Fim: ' + (ct.fim ? U.fData(ct.fim) : 'indeterminado') : '', '<div class="section-body">' + ctHtml + '</div>') +
+        secao('Alertas e providências', '', '<div class="section-body note gx-regras">' + alHtml + '</div>') +
+      '</div>';
+  }
+
+  /* ── montagem ────────────────────────────────────────── */
+  const TITULOS = { executivo: 'Painel executivo', abc: 'Curva ABC · faturamento e lucro direto', recebimentos: 'Faturado x recebido',
+    contratos: 'Consumo dos contratos', fluxo: 'Fluxo de caixa projetado · 13 semanas', projeto: 'Detalhe de projeto' };
+  const NAV = [['Visão gerencial'], ['executivo', '▦', 'Painel executivo'], ['abc', '◒', 'Curva ABC'], ['recebimentos', '↗', 'Faturado x recebido'],
+    ['contratos', '▤', 'Consumo dos contratos'], ['fluxo', '⌁', 'Fluxo de caixa · 13 sem.'], ['Análise'], ['projeto', '◫', 'Detalhe de projeto']];
+
+  function filtros() {
+    const projs = D.centros.filter(c => c.tipo === 'projeto' && (!f.empresa || empresaDe(c) === f.empresa) && (!f.cliente || c.cliente === f.cliente))
+      .sort((a, b) => (a.curto || a.nome).localeCompare(b.curto || b.nome));
+    const clis = D.clientes.filter(cl => D.centros.some(c => c.tipo === 'projeto' && c.cliente === cl.id)).sort((a, b) => (a.apelido || a.nome).localeCompare(b.apelido || b.nome));
+    const emps = (D.empresas || []).filter(e => e.ativo !== false);
+    const semPeriodo = tela === 'fluxo' || tela === 'contratos';
+    return '<div class="filters no-print">' +
+      (semPeriodo ? '' :
+        '<div class="field"><label>Período</label><select id="gx-tipo" data-sem-busca><option value="mes"' + (f.tipo === 'mes' ? ' selected' : '') + '>Mês</option><option value="trimestre"' + (f.tipo === 'trimestre' ? ' selected' : '') + '>Trimestre</option><option value="ano"' + (f.tipo === 'ano' ? ' selected' : '') + '>Ano</option></select></div>' +
+        '<div class="field"><label>Competência</label><input type="month" id="gx-comp" value="' + (f.comp || U.mesAtual()) + '" style="width:140px"></div>') +
+      '<div class="field"><label>Empresa</label><select id="gx-emp" data-sem-busca><option value="">Todas</option>' + emps.map(e => '<option value="' + e.id + '"' + (f.empresa === e.id ? ' selected' : '') + '>' + esc(e.apelido || e.nome) + '</option>').join('') + '</select></div>' +
+      (tela === 'fluxo' ? '' : '<div class="field search"><label>Cliente</label><select id="gx-cli"><option value="">Todos</option>' + clis.map(c => '<option value="' + c.id + '"' + (f.cliente === c.id ? ' selected' : '') + '>' + esc(c.apelido || c.nome) + '</option>').join('') + '</select></div>' +
+      '<div class="field search"><label>Projeto</label><select id="gx-proj"><option value="">Todos</option>' + projs.map(c => '<option value="' + c.id + '"' + (f.projeto === c.id ? ' selected' : '') + '>' + esc(c.curto || c.nome) + '</option>').join('') + '</select></div>') +
+      '<div class="actions"><button class="btn" id="gx-excel">⇩ Exportar Excel</button><button class="btn primary" id="gx-pdf">⇩ Exportar PDF</button></div></div>';
+  }
+
+  function render() {
+    const box = U.el('gx-raiz');
+    if (!box) return;
+    if (!f.comp) f.comp = U.mesAtual();
+    const t0 = performance.now();
+    let corpo;
+    try {
+      corpo = tela === 'executivo' ? telaExecutivo() : tela === 'abc' ? telaABC() : tela === 'recebimentos' ? telaRecebimentos()
+        : tela === 'contratos' ? telaContratos() : tela === 'fluxo' ? telaFluxo() : telaProjeto();
+    } catch (e) {
+      console.error(e);
+      corpo = vazio('Não foi possível montar este relatório: ' + e.message);
+    }
+    const p = periodo();
+    const sub = tela === 'fluxo' ? 'Projeção semana a semana a partir de ' + U.fData(U.hoje())
+      : tela === 'contratos' ? 'Situação em ' + U.fData(U.hoje())
+      : (tela === 'executivo' ? 'Desempenho operacional e financeiro · ' : 'Análise gerencial · ') + p.rot;
+    box.innerHTML = '<div class="gx-shell"><aside class="sidebar">' + NAV.map(function (n) {
+        if (n.length === 1) return '<div class="nav-label">' + n[0] + '</div>';
+        return '<button class="nav-btn' + (tela === n[0] ? ' active' : '') + '" data-gx-ir="' + n[0] + '"><span class="nav-icon">' + n[1] + '</span>' + n[2] + '</button>';
+      }).join('') + '<div class="sidebar-foot">ORB · Sistema de Gestão Integrada<br>Dados de ' + U.fData(U.hoje()) + '</div></aside>' +
+      '<main class="gx-main">' + (tela === 'projeto' ? '' : '<div class="page-head"><div><div class="eyebrow">Inteligência financeira · visão consolidada</div><h1>' + TITULOS[tela] + '</h1><div class="subtitle">' + esc(sub) + '</div></div>' +
+        '<div class="head-meta"><span class="chip confirmed">● Dados atualizados</span><span>' + U.fData(U.hoje()) + '</span></div></div>') +
+      filtros() + '<section class="screen active">' + corpo + '</section>' +
+      '<div class="page-foot"><span>Fonte: financeiro, faturamento e produtividade médica · competência</span><span>ORB | ' + String(Object.keys(TITULOS).indexOf(tela) + 1).padStart(2, '0') + '</span></div></main></div>' +
+      '<div class="drawer-backdrop" id="gx-gaveta"><aside class="drawer"><div class="drawer-head"><div><div class="eyebrow">Análise individual</div><h2 id="gx-g-tit"></h2><div class="subtitle" id="gx-g-sub"></div></div><button class="close" id="gx-g-fecha">×</button></div><div id="gx-g-corpo"></div></aside></div>';
+    ligar();
+    const ms = performance.now() - t0;
+    if (ms > 800) console.info('[ORB desempenho] gerencial ' + tela + ': ' + Math.round(ms) + 'ms');
+  }
+
+  function abrirProjeto(id) {
+    const c = D.centro(id); if (!c) return;
+    U.el('gx-g-tit').textContent = c.curto || c.nome;
+    U.el('gx-g-sub').textContent = nomeCliente(c.cliente) + ' · últimos 12 meses até ' + U.fComp(periodo().ate);
+    U.el('gx-g-corpo').innerHTML = blocoProjeto(id, true);
+    U.el('gx-gaveta').classList.add('open');
+  }
+  function fecharGaveta() { const g = U.el('gx-gaveta'); if (g) g.classList.remove('open'); }
+
+  function exportar() {
+    let melhor = null;
+    document.querySelectorAll('#gx-raiz .screen table').forEach(function (t) {
+      const d = ERP.exportar.deTabela(t);
+      if (d && d.linhas.length && (!melhor || d.linhas.length > melhor.linhas.length)) melhor = d;
+    });
+    if (!melhor) return ERP.app.aviso('Nada para exportar nesta tela.', 'erro');
+    const e = D.empresa || {};
+    ERP.exportar.abrir(Object.assign({
+      nome: 'gerencial-' + tela, titulo: TITULOS[tela],
+      cabecalho: [[TITULOS[tela]], [e.nome || ''], [tela === 'fluxo' || tela === 'contratos' ? 'Posição em ' + U.fData(U.hoje()) : periodo().rot],
+        ['Emitido em ' + U.fData(U.hoje()) + ' por ' + ((S.usuario() || {}).nome || '')]]
+    }, melhor));
+  }
+
+  function ligar() {
+    const raiz = U.el('gx-raiz');
+    raiz.querySelectorAll('[data-gx-ir]').forEach(b => b.addEventListener('click', function () { tela = this.dataset.gxIr; render(); window.scrollTo(0, 0); }));
+    raiz.querySelectorAll('[data-gx-proj]').forEach(b => b.addEventListener('click', function () { abrirProjeto(this.dataset.gxProj); }));
+    raiz.querySelectorAll('[data-gx-base]').forEach(b => b.addEventListener('click', function () { abc.base = this.dataset.gxBase; render(); }));
+    raiz.querySelectorAll('[data-gx-visao]').forEach(b => b.addEventListener('click', function () { abc.visao = this.dataset.gxVisao; render(); }));
+    raiz.querySelectorAll('[data-gx-ct]').forEach(b => b.addEventListener('click', function () { contratoSel = +this.dataset.gxCt; render(); }));
+    const on = (id, ev, fn) => { const e = U.el(id); if (e) e.addEventListener(ev, fn); };
+    on('gx-tipo', 'change', function () { f.tipo = this.value; render(); });
+    on('gx-comp', 'change', function () { if (this.value) { f.comp = this.value; render(); } });
+    on('gx-emp', 'change', function () { f.empresa = this.value; f.projeto = ''; render(); });
+    on('gx-cli', 'change', function () { f.cliente = this.value; f.projeto = ''; render(); });
+    on('gx-proj', 'change', function () { f.projeto = this.value; render(); });
+    on('gx-excel', 'click', exportar);
+    on('gx-pdf', 'click', function () {
+      /* A4 deitado só nesta impressão: um @page fixo no CSS mudaria
+         a impressão de todo o resto do sistema. */
+      const st = document.createElement('style');
+      st.id = 'gx-pagina'; st.textContent = '@page{size:A4 landscape;margin:10mm}';
+      document.head.appendChild(st);
+      document.body.classList.add('gx-imprimindo');
+      window.print();
+      setTimeout(function () { document.body.classList.remove('gx-imprimindo'); const x = U.el('gx-pagina'); if (x) x.remove(); }, 800);
+    });
+    on('gx-g-fecha', 'click', fecharGaveta);
+    on('gx-gaveta', 'click', function (e) { if (e.target === this) fecharGaveta(); });
+    on('gx-minimo-ok', 'click', function () {
+      const r = S.salvarParametros({ saldo_minimo: U.parseValor(U.val('gx-minimo')) });
+      if (ERP.app.erroDoRetorno(r)) return;
+      memo = { chave: '', dados: {} };
+      ERP.app.aviso('Saldo mínimo gravado.', 'ok');
+      render();
+    });
+  }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') fecharGaveta(); });
+
+  return { render: render, abrirProjeto: abrirProjeto, _calc: { porProjeto: porProjeto, faturadoRecebido: faturadoRecebido, contratos: contratos, fluxo13: fluxo13, aging: aging, periodo: periodo, filtro: f } };
+})();

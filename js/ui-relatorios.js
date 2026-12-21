@@ -1491,7 +1491,10 @@ ERP.relatorios = (function () {
     if (!ERP.dreGerencial) return vazio('Módulo de cálculo não carregado.');
     const r = ERP.dreGerencial.calcular({
       plano: D.plano, centros: D.centros, clientes: D.clientes,
-      parcelas: S.todasParcelas(), pagamentos: S.todosPagamentos(),
+      /* v352: na competência, o pessoal entra pelo custo do mês com
+         provisões (folha fechada ou estimativa pelo cadastro). */
+      parcelas: ger.regime === 'caixa' ? S.todasParcelas() : S.parcelasComPessoal(S.todasParcelas(), ger.de, ger.ate),
+      pagamentos: S.todosPagamentos(),
       receber: S.contasReceber(), ativos: S.st.ativos,
       depreciacaoPorProjeto: S.depreciacaoPorProjeto
     }, { de: ger.de, ate: ger.ate, regime: ger.regime,
@@ -1613,7 +1616,7 @@ ERP.relatorios = (function () {
        (pra bater com o pagamento único da prefeitura/Receita); a parcela
        traz a composição em contas_rateio e cada parte volta pra sua
        linha da DRE. */
-    validas().forEach(p => {
+    S.parcelasComPessoal(validas(), compIni(), compFim()).forEach(p => {
       const partes = (p.contas_rateio && p.contas_rateio.length) ? p.contas_rateio : [{ conta: p.conta, valor: p.valor }];
       partes.forEach(pt => {
         const cod = pt.conta || '—';
@@ -1769,16 +1772,15 @@ ERP.relatorios = (function () {
          linhas 4.05 e 4.06 acima) continuam sendo o que entra no
          resultado de verdade; isto aqui é só pra enxergar a
          distorção. */
+      /* v352: as provisões de 13º e férias já estão DENTRO das linhas
+         4.05 e 4.06 (1/12 por mês, com encargos). Aqui só se diz de
+         onde veio o custo de cada mês: folha fechada ou estimativa. */
       if (g.cod === '4') {
-        const provDecimo = {}, provFerias = {};
-        cols.forEach(function (m) {
-          const p = S.provisaoMensalPessoal(m);
-          provDecimo[m] = p.decimo; provFerias[m] = p.ferias;
-        });
-        html += '<tr><td style="padding-left:22px" class="sub">Referência — provisão de 13º (1/12 por mês, não soma no total)</td>' +
-          cols.map(m => cel(provDecimo[m])).join('') + cel(soma(provDecimo)) + '</tr>';
-        html += '<tr><td style="padding-left:22px" class="sub">Referência — provisão de férias + 1/3 (1/12 por mês, não soma no total)</td>' +
-          cols.map(m => cel(provFerias[m])).join('') + cel(soma(provFerias)) + '</tr>';
+        const est = S.mesesPessoalEstimados(cols[0], cols[cols.length - 1]);
+        html += '<tr><td colspan="' + (cols.length + 2) + '" class="sub" style="padding-left:22px">' +
+          'Pessoal por competência: salário + encargos + 1/12 de 13º e de férias + 1/3, pague-se quando for. ' +
+          (est.length ? 'Estimado pelo cadastro (sem folha fechada): <b>' + est.map(U.fComp).join(', ') + '</b>. ' : '') +
+          'Benefícios seguem pelos títulos da operadora.</td></tr>';
       }
 
       // depois dos custos diretos, a margem de contribuição
@@ -2281,7 +2283,7 @@ ERP.relatorios = (function () {
       comp = U.compDe(U.addMeses(comp + '-01', 1));
     }
 
-    validas().forEach(function (p) {
+    S.parcelasComPessoal(validas(), compIni(), compFim()).forEach(function (p) {   // v352
       const partes = (p.contas_rateio && p.contas_rateio.length) ? p.contas_rateio : [{ conta: p.conta, valor: p.valor }];
       partes.forEach(function (pt) {
         const tipo = D.tipoDre(pt.conta);
