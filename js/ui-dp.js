@@ -1556,10 +1556,14 @@ ERP.dp = (function () {
         (calc.he50_valor ? '<tr><td class="sub">— inclui HE 50%</td><td class="num sub">' + U.brl(calc.he50_valor) + '</td></tr>' : '') +
         (calc.he100_valor ? '<tr><td class="sub">— inclui HE 100%</td><td class="num sub">' + U.brl(calc.he100_valor) + '</td></tr>' : '') +
         (calc.adicional_noturno_valor ? '<tr><td class="sub">— inclui adicional noturno</td><td class="num sub">' + U.brl(calc.adicional_noturno_valor) + '</td></tr>' : '') +
+        (calc.descanso_indenizado ? '<tr><td class="sub">— inclui descanso semanal indenizado (' + calc.dias_descanso_indenizado +
+          ' dia(s) de descanso logo após o último dia trabalhado)</td><td class="num sub">' + U.brl(calc.descanso_indenizado) + '</td></tr>' : '') +
         (calc.dsr_valor ? '<tr><td class="sub">— inclui DSR sobre as variáveis</td><td class="num sub">' + U.brl(calc.dsr_valor) + '</td></tr>' : '') +
         (calc.gratificacao_valor ? '<tr><td class="sub">— inclui gratificação</td><td class="num sub">' + U.brl(calc.gratificacao_valor) + '</td></tr>' : '') +
         (calc.decimo_proporcional ? '<tr><td>13º proporcional</td><td class="num">' + U.brl(calc.decimo_proporcional) + '</td></tr>' : '') +
-        (calc.adiantamento_13 ? '<tr><td>Adiantamento do 13º já pago (1ª parcela)</td><td class="num">−' + U.brl(calc.adiantamento_13) + '</td></tr>' : '') +
+        (calc.adiantamento_13 ? '<tr><td>13º já pago no ano <span class="sub">(' +
+          (calc.decimo_pago_segunda ? '1ª parcela ' + U.brl(calc.decimo_pago_primeira) + ' + 2ª parcela ' + U.brl(calc.decimo_pago_segunda) + ', bruto'
+            : '1ª parcela') + ')</span></td><td class="num">−' + U.brl(calc.adiantamento_13) + '</td></tr>' : '') +
         (calc.ferias_vencidas ? '<tr><td>Férias vencidas</td><td class="num">' + U.brl(calc.ferias_vencidas) + '</td></tr>' : '') +
         (calc.ferias_proporcionais ? '<tr><td>Férias proporcionais</td><td class="num">' + U.brl(calc.ferias_proporcionais) + '</td></tr>' : '') +
         (calc.terco_ferias ? '<tr><td>1/3 sobre férias</td><td class="num">' + U.brl(calc.terco_ferias) + '</td></tr>' : '') +
