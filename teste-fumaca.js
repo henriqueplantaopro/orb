@@ -13718,4 +13718,38 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   st.lotesProdutividade = st.lotesProdutividade.filter(l => l.id.indexOf('lt358') !== 0);
 })();
 
+
+// ── v359: rescisão — descanso indenizado e 13º com as duas parcelas já pagas (caso da contabilidade) ──
+(function () {
+  S.setUsuario('u8');
+  const novo = S.criarFuncionario({ nome: 'QA Rescisao Dezembro', cpf: '443.570.913-90', salario_base: 2400, cargo: 'cg01',
+    admissao: '2026-08-19', centro: 'pj01' });
+  if (novo.erro) { verificar('v359: setup', false, novo.erro); return; }
+  const f = novo.funcionario;
+  S.setUsuario('u3'); S.aprovarDadosPagamento(f.id); S.setUsuario('u8');
+  const st = S.st;
+  // 13º de 2026: 4/12 = 800 — 1ª parcela 400 paga em novembro, 2ª 400 (INSS 60) paga em 18/12
+  st.titulos.push({ id: 'tq359a', origem: 'decimo', origem_ref: 'decimo-1-2026-' + f.id, descricao: '1ª parcela QA' });
+  st.parcelas.push({ id: 'pq359a', titulo_id: 'tq359a', status: 'pago', valor: 400, venc: '2026-11-30', conta: '4.06', rateio: [{ centro: 'pj01', pct: 100 }] });
+  st.titulos.push({ id: 'tq359b', origem: 'decimo', origem_ref: 'decimo-2-2026-' + f.id, descricao: '2ª parcela QA',
+    obs: 'Total do ano R$ 800,00 (4/12) · INSS R$ 60,00 · IRRF R$ 0,00' });
+  st.parcelas.push({ id: 'pq359b', titulo_id: 'tq359b', status: 'pago', valor: 340, venc: '2026-12-18', conta: '4.06', rateio: [{ centro: 'pj01', pct: 100 }] });
+  const c = S.calcularRescisao(f.id, '2026-12-18', { tipo: 'sem_justa_causa', avisoIndenizado: true });
+  const perto = (a, b) => Math.abs(a - b) < 0.02;
+  verificar('v359: saldo 18 dias + 2 de descanso indenizado = 1.600 (sexta 18/12)', perto(c.saldo_salario, 1600) && c.dias_descanso_indenizado === 2,
+    c.saldo_salario + ' / ' + c.dias_descanso_indenizado);
+  verificar('v359: aviso prévio indenizado 2.400', perto(c.aviso_previo, 2400), c.aviso_previo);
+  verificar('v359: 13º 5/12 (com a projeção do aviso) = 1.000', perto(c.decimo_proporcional, 1000), c.decimo_proporcional);
+  verificar('v359: desconta o 13º inteiro já pago (800), não só a 1ª parcela', perto(c.adiantamento_13, 800), c.adiantamento_13);
+  verificar('v359: INSS = 120 (saldo) + 15 (13º, já retidos 60)', perto(c.valor_inss_saldo, 120) && perto(c.valor_inss_decimo, 15),
+    c.valor_inss_saldo + ' + ' + c.valor_inss_decimo);
+  verificar('v359: férias 5/12 + 1/3 = 1.333,33', perto(c.ferias_proporcionais + c.terco_ferias, 1333.34) || perto(c.ferias_proporcionais + c.terco_ferias, 1333.33),
+    c.ferias_proporcionais + ' + ' + c.terco_ferias);
+  const semVR = c.total_liquido + (c.vr_desconto || 0) + (c.vt_desconto || 0);
+  verificar('v359: líquido bate com a contabilidade (5.398,34 antes do VR)', Math.abs(semVR - 5398.34) < 0.05, semVR);
+  verificar('v359: FGTS não incide de novo sobre o 13º já lançado na 2ª parcela', perto(c.fgts_rescisao, (1600 + 200 + 2400) * 0.08), c.fgts_rescisao);
+  const c2 = S.calcularRescisao(f.id, '2026-12-16', { tipo: 'sem_justa_causa', avisoIndenizado: true });
+  verificar('v359: saída na quarta não tem descanso indenizado', c2.dias_descanso_indenizado === 0);
+})();
+
 concluir();

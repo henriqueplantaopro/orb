@@ -7821,6 +7821,47 @@ ERP.store = (function () {
      ano — soma dos títulos 'decimo-1-<ano>-<id>' não cancelados. Quem
      estava desligado quando a 1ª parcela fechou (e foi reativado
      depois) não tem título nenhum, e não pode ter nada descontado. */
+  /* v359: O 13º JÁ PAGO NO ANO, AS DUAS PARCELAS. A rescisão de
+     dezembro descontava só a 1ª parcela: quem já tinha recebido a 2ª
+     (fechada em 18/12) recebia o 13º de novo no termo — a contabilidade
+     desconta o 13º inteiro já pago. Devolve o BRUTO pago (1ª + 2ª), o
+     INSS e o IRRF já retidos na 2ª, e o total do ano sobre o qual o
+     FGTS e o INSS patronal já foram lançados. */
+  function decimoJaPagoNoAno(f, ano) {
+    const primeira = primeiraParcela13Paga(f, ano);
+    const ref2 = 'decimo-2-' + ano + '-' + f.id;
+    const t2 = st.titulos.filter(function (t) {
+      return t.origem === 'decimo' && t.origem_ref === ref2 &&
+        st.parcelas.some(function (p) { return p.titulo_id === t.id && p.status !== 'cancelado'; });
+    });
+    let segunda = 0, inss = 0, irrf = 0, totalAno = 0;
+    if (t2.length) {
+      const dec = st.decimos.find(function (d) { return d.ano === ano && d.parcela === 2 && !d.cancelado &&
+        (d.calculos || []).some(function (c) { return c.funcionario === f.id; }); });
+      const c = dec ? dec.calculos.find(function (x) { return x.funcionario === f.id; }) : null;
+      if (c) {
+        segunda = c.valor || 0; inss = c.valor_inss || 0; irrf = c.valor_irrf || 0; totalAno = c.valor_total_ano || 0;
+      } else {
+        /* Sem o fechamento gravado: o título guarda o líquido e, na
+           observação, o INSS, o IRRF e o total do ano. */
+        const num = function (txt, rot) {
+          const m = String(txt || '').match(new RegExp(rot + '\\s*R\\$\\s*([\\d.]+,\\d{2})'));
+          return m ? U.parseValor(m[1]) : 0;
+        };
+        t2.forEach(function (t) {
+          const liq = st.parcelas.filter(function (p) { return p.titulo_id === t.id && p.status !== 'cancelado'; })
+            .reduce(function (a, p) { return a + p.valor; }, 0);
+          const i1 = num(t.obs, 'INSS'), i2 = num(t.obs, 'IRRF');
+          inss += i1; irrf += i2; segunda += liq + i1 + i2;
+          totalAno = Math.max(totalAno, num(t.obs, 'Total do ano'));
+        });
+      }
+    }
+    const r2 = v => Math.round(v * 100) / 100;
+    return { primeira: r2(primeira), segunda: r2(segunda), bruto: r2(primeira + segunda),
+      inss: r2(inss), irrf: r2(irrf), total_ano_com_encargos: r2(totalAno || 0) };
+  }
+
   function primeiraParcela13Paga(f, ano) {
     const ref = 'decimo-1-' + ano + '-' + f.id;
     let total = 0;
@@ -10256,7 +10297,25 @@ ERP.store = (function () {
     const inicioSaldo = f.admissao > inicioMesDeslig ? f.admissao : inicioMesDeslig;
     const diasFeriasNoSaldo = diasFeriasEntre(f, inicioSaldo, dataDesligamento);
     const dia = Math.max(0, U.diasEntre(inicioSaldo, dataDesligamento) + 1 - diasFeriasNoSaldo);
-    let saldoSalario = Math.round(salarioMes / 30 * Math.min(30, dia) * 100) / 100;
+    /* v359: DESCANSO SEMANAL INDENIZADO. Quem sai na sexta trabalhou a
+       semana inteira e tem o descanso dela (sábado e domingo, e feriado
+       emendado) — a contabilidade paga esses dias como "descanso
+       indenizado" e o sistema parava no último dia trabalhado: saída em
+       18/12 (sexta) dava 18 dias, a contabilidade 18 + 2. Conta os dias
+       de descanso logo depois do desligamento, no mesmo mês. Jornada de
+       segunda a sexta (sábado é descanso); `descanso_indenizado: false`
+       desliga. */
+    let diasDescanso = 0;
+    if (opcoes.descanso_indenizado !== false) {
+      let d = U.addDias(dataDesligamento, 1);
+      while (d.slice(0, 7) === dataDesligamento.slice(0, 7) && diasDescanso < 4) {
+        const sem = new Date(d + 'T12:00:00Z').getUTCDay();
+        if (sem === 0 || sem === 6 || ehFeriado(d, false)) { diasDescanso++; d = U.addDias(d, 1); } else break;
+      }
+      diasDescanso = Math.max(0, Math.min(diasDescanso, 30 - Math.min(30, dia)));
+    }
+    const descansoIndenizado = Math.round(salarioMes / 30 * diasDescanso * 100) / 100;
+    let saldoSalario = Math.round((salarioMes / 30 * Math.min(30, dia) + descansoIndenizado) * 100) / 100;
 
     /* Horas extras/noturno pendentes de pagar no saldo do mês da
        rescisão, com o DSR sobre elas — mesma fórmula da folha mensal
@@ -10399,7 +10458,8 @@ ERP.store = (function () {
     /* 1ª parcela do 13º já paga no ano (rescisão em dezembro, depois de
        30/11): INSS/IRRF incidem sobre o 13º inteiro, mas o adiantamento
        é descontado do líquido — não se paga duas vezes. */
-    const adiantamento13 = regra.decimoProporcional ? primeiraParcela13Paga(f, anoDeslig) : 0;
+    const pago13 = regra.decimoProporcional ? decimoJaPagoNoAno(f, anoDeslig) : { primeira: 0, segunda: 0, bruto: 0, inss: 0, irrf: 0, total_ano_com_encargos: 0 };
+    const adiantamento13 = pago13.bruto;
 
     /* Férias VENCIDAS (período aquisitivo já fechado, ainda não
        gozado) são devidas em qualquer motivo, até em justa causa — é
@@ -10509,13 +10569,20 @@ ERP.store = (function () {
           Math.round((inssJaNoMes.base + saldoSalario) * 100) / 100) - inssJaNoMes.retido) * 100) / 100)
       : calcularINSS(saldoSalario);
     const valorIRRFSaldo = calcularIRRF(saldoSalario, valorINSSSaldo, f.dependentes_irrf, Math.max(0, pensaoValorRescisao || 0));
-    const valorINSSDecimo = calcularINSS(decimoProporcional);
+    /* v359: o INSS do 13º é sobre o 13º inteiro do ano, menos o que já
+       foi retido na 2ª parcela (a contabilidade: base 1.000, INSS 75,
+       já retido 60, desconta 15). Idem IRRF. */
+    const valorINSSDecimo = Math.max(0, Math.round((calcularINSS(decimoProporcional) - pago13.inss) * 100) / 100);
     /* Pensão sobre o 13º (se a sentença manda — opção "incide sobre o
        13º" no cadastro): proporcional aos avos, e abate do IRRF do 13º. */
     const pensaoCad = f.pensao_alimenticia && f.pensao_alimenticia.ativo ? f.pensao_alimenticia : null;
     const pensaoDecimo = (pensaoCad && pensaoCad.incide_13 !== false && decimoProporcional > 0 && opcoes.pensao_alimenticia_valor === undefined)
       ? Math.round(pensaoCad.valor * mesesAno / 12 * 100) / 100 : 0;
-    const valorIRRFDecimo = calcularIRRF(decimoProporcional, valorINSSDecimo, f.dependentes_irrf, pensaoDecimo);
+    const valorIRRFDecimo = Math.max(0, Math.round((calcularIRRF(decimoProporcional, calcularINSS(decimoProporcional),
+      f.dependentes_irrf, pensaoDecimo) - pago13.irrf) * 100) / 100);
+    /* FGTS e INSS patronal do 13º já foram lançados na 2ª parcela sobre
+       o total do ano: na rescisão, só sobre o que passar disso. */
+    const decimoBaseEncargos = Math.max(0, Math.round((decimoProporcional - pago13.total_ano_com_encargos) * 100) / 100);
     const valorINSS = Math.round((valorINSSSaldo + valorINSSDecimo) * 100) / 100;
     const valorIRRF = Math.round((valorIRRFSaldo + valorIRRFDecimo) * 100) / 100;
 
@@ -10528,7 +10595,7 @@ ERP.store = (function () {
        é paga a ele — vira depósito/guia à parte. Sem essa separação,
        o líquido pago incluía a multa de 40% E a guia gerada em
        `lancarRescisao` pagava a mesma multa de novo. */
-    const fgtsRescisao = Math.round((saldoSalario + decimoProporcional + avisoPrevio) *
+    const fgtsRescisao = Math.round((saldoSalario + decimoBaseEncargos + avisoPrevio) *
       dp.aliquota_fgts / 100 * 100) / 100;
 
     const totalBruto = Math.round((saldoSalario + decimoProporcional + totalFerias + tercoFerias +
@@ -10561,6 +10628,8 @@ ERP.store = (function () {
           '"Término de contrato de experiência" e informe a data de fim prevista — é lá que entra a indenização do art. 479.'
         : null,
       decimo_proporcional: decimoProporcional, avos_13: mesesAno, adiantamento_13: adiantamento13,
+      decimo_pago_primeira: pago13.primeira, decimo_pago_segunda: pago13.segunda,
+      dias_descanso_indenizado: diasDescanso, descanso_indenizado: descansoIndenizado,
       dias_saldo: Math.min(30, dia), dias_ferias_no_saldo: diasFeriasNoSaldo,
       ferias_vencidas: Math.round(valorFeriasVencidas * 100) / 100, ferias_proporcionais: feriasProporcionais,
       avos_ferias: mesesPeriodoFerias, terco_ferias: tercoFerias,
@@ -10573,9 +10642,9 @@ ERP.store = (function () {
       /* Encargo da empresa sobre a rescisão: INSS patronal + RAT×FAP +
          terceiros, sobre o que tem natureza salarial (saldo e 13º). Aviso
          prévio indenizado e férias indenizadas + 1/3 não entram. */
-      base_patronal_rescisao: Math.round((saldoSalario + decimoProporcional) * 100) / 100,
-      inss_patronal_rescisao: Math.round((saldoSalario + decimoProporcional) * dp.aliquota_inss_patronal / 100 * 100) / 100,
-      outros_encargos_rescisao: Math.round((saldoSalario + decimoProporcional) * (dp.aliquota_rat_fap + dp.aliquota_terceiros) / 100 * 100) / 100,
+      base_patronal_rescisao: Math.round((saldoSalario + decimoBaseEncargos) * 100) / 100,
+      inss_patronal_rescisao: Math.round((saldoSalario + decimoBaseEncargos) * dp.aliquota_inss_patronal / 100 * 100) / 100,
+      outros_encargos_rescisao: Math.round((saldoSalario + decimoBaseEncargos) * (dp.aliquota_rat_fap + dp.aliquota_terceiros) / 100 * 100) / 100,
       multa_antecipada_experiencia: multaAntecipada, dias_restantes_contrato: diasRestantesContrato,
       fgts_gerado_estimado: Math.round(fgtsGerado * 100) / 100,
       desconto_credito_trabalhador: descontoCreditoTrabalhador,
