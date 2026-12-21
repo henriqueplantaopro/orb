@@ -7355,6 +7355,62 @@ ERP.store = (function () {
     return linhas;
   }
 
+  /* v361: LÍQUIDO DA CONTABILIDADE. Quando a contabilidade fecha a folha
+     com outro valor e a empresa paga o dela, o título tem de valer o que
+     saiu do banco — senão a conciliação não acha o pagamento. Quem fecha
+     informa o líquido final do funcionário; o calculado fica guardado ao
+     lado. Encargos e guias continuam os calculados. */
+  function aplicarLiquidoContabilidade(h, ajuste) {
+    if (!h || h.erro || !ajuste) return h;
+    const v = ajuste.liquido_contabilidade;
+    if (v === undefined || v === null || v === '' || !isFinite(Number(v)) || Number(v) < 0) return h;
+    const val = Math.round(Number(v) * 100) / 100;
+    if (Math.abs(val - h.liquido) < 0.005) return h;
+    h.liquido_calculado = h.liquido;
+    h.liquido = val;
+    h.liquido_manual = true;
+    return h;
+  }
+
+  /* Folha JÁ FECHADA: corrige o líquido de um funcionário (título ainda
+     não pago). É o caso de novembro — fechada com o calculado, paga com
+     o valor da contabilidade. */
+  function corrigirLiquidoFolha(folhaId, funcionarioId, valor, motivo) {
+    if (!pode('fechar_folha') && !pode('dp')) return { erro: 'Seu perfil não corrige folha.' };
+    const fl = st.folhas.find(function (x) { return x.id === folhaId; });
+    if (!fl || fl.cancelada) return { erro: 'Folha não encontrada ou cancelada.' };
+    valor = Math.round((Number(valor) || 0) * 100) / 100;
+    if (!(valor > 0)) return { erro: 'Informe o líquido (maior que zero).' };
+    motivo = String(motivo || '').trim();
+    const h = (fl.holerites || []).find(function (x) { return x.funcionario === funcionarioId; });
+    if (!h) return { erro: 'Este funcionário não está nesta folha.' };
+    const ref = 'folha-' + fl.competencia + '-' + funcionarioId;
+    const t = st.titulos.find(function (x) {
+      return x.origem === 'folha' && x.origem_ref === ref && (fl.titulo_ids || []).indexOf(x.id) > -1;
+    }) || st.titulos.find(function (x) { return x.origem === 'folha' && x.origem_ref === ref; });
+    if (!t) return { erro: 'O título de salário deste funcionário não foi encontrado.' };
+    const ps = st.parcelas.filter(function (p) { return p.titulo_id === t.id && p.status !== 'cancelado'; });
+    if (ps.length !== 1) return { erro: 'O título de salário tem ' + ps.length + ' parcela(s) — corrija pelo contas a pagar.' };
+    const p = ps[0];
+    if (p.status === 'pago' || pagoDe(p.id) > 0.004 || emCursoDe(p.id).length) {
+      return { erro: 'O salário deste funcionário já foi pago ou está em pagamento — a diferença se acerta na conciliação.' };
+    }
+    const antes = h.liquido;
+    if (Math.abs(antes - valor) < 0.005) return { ok: true, mudou: false };
+    if (h.liquido_calculado === undefined) h.liquido_calculado = antes;
+    h.liquido = valor;
+    h.liquido_manual = Math.abs(valor - h.liquido_calculado) >= 0.005;
+    p.valor = valor;
+    t.valor_total = valor;
+    t.obs = 'Líquido corrigido para o valor da contabilidade (' + U.brl(antes) + ' → ' + U.brl(valor) + ')' +
+      (motivo ? ' · ' + motivo : '') + ' · ' + (t.obs || '');
+    fl.total_liquido = Math.round((fl.total_liquido - antes + valor) * 100) / 100;
+    logar('folha', fl.id, 'corrigiu o líquido de um funcionário',
+      U.fComp(fl.competencia) + ' · ' + ((D.funcionario(funcionarioId) || {}).nome || funcionarioId) + ' · ' +
+      U.brl(antes) + ' → ' + U.brl(valor) + (motivo ? ' — ' + motivo : ''));
+    return { ok: true, mudou: true, antes: antes };
+  }
+
   function fecharFolha(competencia, ajustesPorFuncionario, opcoes) {
     opcoes = opcoes || {};
     if (!pode('fechar_folha')) {
@@ -7436,8 +7492,8 @@ ERP.store = (function () {
     if (!opcoes.aceitar_liquido_negativo) {
       const impedidos = [];
       ativos.forEach(function (f) {
-        const prev = calcularHolerite(f.id, competencia,
-          extrasComDiasPadrao(f, competencia, (ajustesPorFuncionario || {})[f.id]));
+        const prev = aplicarLiquidoContabilidade(calcularHolerite(f.id, competencia,
+          extrasComDiasPadrao(f, competencia, (ajustesPorFuncionario || {})[f.id])), (ajustesPorFuncionario || {})[f.id]);
         if (prev.erro) { impedidos.push(f.nome + ': ' + prev.erro); return; }
         if (prev.liquido < 0) {
           impedidos.push(f.nome + ': líquido do mês deu negativo (' + U.brl(prev.liquido) + ')');
@@ -7451,7 +7507,7 @@ ERP.store = (function () {
 
     ativos.forEach(function (f) {
       const extras = extrasComDiasPadrao(f, competencia, (ajustesPorFuncionario || {})[f.id]);
-      const h = calcularHolerite(f.id, competencia, extras);
+      const h = aplicarLiquidoContabilidade(calcularHolerite(f.id, competencia, extras), (ajustesPorFuncionario || {})[f.id]);
 
       /* Líquido negativo é ERRO DE LANÇAMENTO, não pendência: alguém
          digitou falta ou desconto errado. Antes a folha fechava com
@@ -7491,7 +7547,8 @@ ERP.store = (function () {
           tipo_titulo: 'folha', credor: f.credor_id, conta: '4.01',
           centro: (f.rateio || [])[0] ? f.rateio[0].centro : f.centro, rateio: f.rateio,
           emissao: dataFolha, origem: 'folha', origem_ref: 'folha-' + competencia + '-' + f.id,
-          obs: 'Líquido da folha — proventos ' + U.brl(h.total_proventos) + ', descontos ' + U.brl(h.total_descontos)
+          obs: (h.liquido_manual ? 'Líquido informado (contabilidade) · calculado pelo sistema ' + U.brl(h.liquido_calculado) + ' · ' : '') +
+            'Líquido da folha — proventos ' + U.brl(h.total_proventos) + ', descontos ' + U.brl(h.total_descontos)
         }, [{ num: 1, venc: vencLiquido, comp: competencia, valor: h.liquido }]);
         if (!r.ok) { erros.push(f.nome + ': ' + r.erro + ' Ficou de fora desta folha (salário e encargos).'); return; }
         tituloIds.push(r.titulo.id);
@@ -28949,7 +29006,7 @@ ERP.store = (function () {
     conciliarAplicacao, invalidarClassificacao, incluirLinhaManual, desfazerLinhaManual, moverExtrato, CODIGO_BANCO,
     conferenciaConciliacao, encargosDaConciliacao, linhasDoPagamento,
     calcularINSS, inssPorFaixa, calcularIRRF, baseIRRFEfetiva, calcularFGTS, calcularHolerite, funcionariosDaFolha, extrasComDiasPadrao,
-    folhas, fecharFolha, cancelarFolha, previsaoFolha, datasDaFolha,
+    folhas, fecharFolha, aplicarLiquidoContabilidade, corrigirLiquidoFolha, cancelarFolha, previsaoFolha, datasDaFolha,
     criarFuncionario, editarFuncionario, desligarFuncionario, registrarReajusteSalarial, historicoSalarial, criarCargo,
     aprovarDadosPagamento, pagamentoLiberado,
     funcionariosForaDaFolha, calcularFerias, lancarFerias, cancelarFerias, situacaoFerias, calcularRescisao, lancarRescisao, cancelarRescisao, TIPOS_RESCISAO, alertasDP,
