@@ -2632,6 +2632,8 @@ ERP.faturamento = (function () {
     const d = S.dossieFaturamento(par[0], par[1]);
     if (d.erro) return ERP.app.aviso(d.erro, 'erro');
     const edita = d.pode_editar;
+    /* v356: a data prevista do recebimento segue editável com nota emitida. */
+    const editaVenc = edita || d.pode_editar_vencimento;
     let gravado = false, sujo = !!rascunho, ultimo = null;
     /* Quem altera o VALOR tem guarda própria (é medição, não texto):
        a mesma do store, para a tela não oferecer o que ele recusa. */
@@ -2794,10 +2796,17 @@ ERP.faturamento = (function () {
           '<div><label>Protocolo / referência do órgão</label>' +
             '<input id="rv-prot"' + (edita ? '' : ' readonly') + ' value="' + U.esc(d.protocolo) +
             '" placeholder="ex.: Ofício 55/2026 — medição agosto"></div>' +
-          '<div><label>Vencimento previsto</label>' +
-            '<input type="date" id="rv-venc"' + (edita ? '' : ' readonly') + ' value="' +
-            U.esc(d.vencimento || '') + '"></div>' +
+          '<div><label>Data prevista do recebimento <span class="sub">(opcional)</span></label>' +
+            '<input type="date" id="rv-venc"' + (editaVenc ? '' : ' readonly') + ' value="' +
+            U.esc(d.vencimento_informado ? d.vencimento : '') + '">' +
+            '<div class="ajuda">' + (d.vencimento_informado ? 'Informada — vale mais que ' +
+                (d.travado_por_nota ? 'o vencimento da nota (' + U.fData(d.vencimento_nota) + ')' : 'o prazo do cadastro (' + U.fData(d.vencimento_cadastro) + ')') +
+                '. Apague para voltar ao automático.'
+              : 'Em branco, segue ' + (d.travado_por_nota ? 'o vencimento da nota: ' + U.fData(d.vencimento_nota)
+                : 'o prazo do cadastro do projeto/cliente: ' + U.fData(d.vencimento_cadastro)) + '.') + '</div></div>' +
         '</div>' +
+        /* v355: mudou o vencimento e há repasse lançado → pergunta. */
+        '<div id="rv-venc-prod"></div>' +
 
         (d.retencoes.length
           ? '<div class="ajuda">Retenções previstas: ' + d.retencoes.map(function (r) {
@@ -2867,7 +2876,7 @@ ERP.faturamento = (function () {
           : ''),
       acoes: (S.podeMover('faturamento') || S.pode('autorizar_faturamento') ? [{ txt: 'Mudar competência', cls: 'btn-sm', fn: function () {
           mudarCompetenciaFaturamento(par[0], par[1], d);
-        } }] : []).concat(edita
+        } }] : []).concat(editaVenc
         ? [{ txt: 'Gravar alterações', cls: 'btn-aprovar', fn: function () {
             if (gravar(lerRevisao(), false)) { gravado = true; ERP.app.fecharModal(); }
           } }]
@@ -2876,13 +2885,14 @@ ERP.faturamento = (function () {
          descrição e o protocolo, fechava no X ou em "Fechar" (sem clicar
          em Gravar) e, ao abrir "Confirmar valor e autorizar", nada estava
          lá. Agora, fechar com alteração grava sozinho. */
-      aoFechar: edita ? function () {
+      aoFechar: editaVenc ? function () {
         if (gravado || !sujo) return;
         gravado = true;
         if (gravar(ultimo, true)) ERP.app.aviso('Alterações do faturamento gravadas ao fechar.', 'ok');
       } : null,
       aoAbrir: function () {
         ligarRevisao(par, d); aplicarRascunho(rascunho);
+        perguntaRepasse(par, d);
         ultimo = lerRevisao();
         const marcar = function () { sujo = true; ultimo = lerRevisao(); };
         document.querySelectorAll('#rv-disc, #rv-prot, #rv-venc, #rv-valor, #rv-global, [data-rv-setor]').forEach(function (e) {
@@ -2896,6 +2906,7 @@ ERP.faturamento = (function () {
         disc: U.el('rv-disc') ? U.val('rv-disc') : null,
         prot: U.el('rv-prot') ? U.val('rv-prot') : null,
         venc: U.el('rv-venc') ? U.val('rv-venc') : null,
+        prodJunto: (function () { const x = document.querySelector('[name="rv-prod-junto"]:checked'); return x ? x.value === 'sim' : undefined; })(),
         valor: U.el('rv-valor') ? U.val('rv-valor') : null,
         global: U.el('rv-global') ? U.val('rv-global') : null,
         setores: Array.prototype.slice.call(document.querySelectorAll('[data-rv-setor]'))
@@ -2903,6 +2914,16 @@ ERP.faturamento = (function () {
       };
     }
     function gravar(v, silencioso) {
+      /* v356: com nota emitida, só a data prevista do recebimento muda. */
+      if (!edita) {
+        const atual = d.vencimento_informado ? d.vencimento : '';
+        if (v.venc === null || (v.venc || '') === atual) { if (!silencioso) ERP.app.aviso('Nada mudou.', 'ok'); return true; }
+        const rn = S.definirPrevisaoRecebimento(par[0], par[1], v.venc || '', v.prodJunto);
+        if (rn.erro) { ERP.app.aviso((silencioso ? 'Não gravou ao fechar: ' : '') + rn.erro, 'erro'); return false; }
+        renderEsteira(); ERP.receber.render();
+        if (!silencioso) ERP.app.aviso('Gravado: ' + rn.mudou.join(', ') + '.', 'ok');
+        return true;
+      }
       const erro = function (r) {
         if (!r || !r.erro) return false;
         ERP.app.aviso((silencioso ? 'Não gravou ao fechar: ' : '') + r.erro, 'erro');
@@ -2947,7 +2968,8 @@ ERP.faturamento = (function () {
               discriminacao: v.disc === null ? undefined
                 : (String(v.disc).trim() === String(d.discriminacao_padrao).trim() ? '' : String(v.disc).trim()),
               protocolo: v.prot === null ? undefined : v.prot,
-              vencimento: v.venc === null ? undefined : v.venc
+              vencimento: v.venc === null ? undefined : v.venc,
+              produtividade_junto: v.prodJunto
             });
             if (erro(r)) return false;
             renderEsteira();
@@ -2960,6 +2982,37 @@ ERP.faturamento = (function () {
             }
             return true;
     }
+  }
+
+  /* v355: DATA DO RECEBIMENTO x REPASSE. Mudou o vencimento previsto e
+     a produtividade da competência já foi lançada: a pergunta aparece
+     logo abaixo do campo — "o repasse vai junto?". Fica na própria
+     janela (e não num aviso por cima) para valer também quando a
+     janela grava sozinha ao fechar. */
+  function perguntaRepasse(par, d) {
+    const campo = U.el('rv-venc'), box = U.el('rv-venc-prod');
+    if (!campo || !box || campo.readOnly) return;
+    const sit = S.situacaoDatasFaturamento(par[0], par[1]);
+    const desenhar = function () {
+      const nova = campo.value;
+      const efetiva = nova || (d.travado_por_nota ? d.vencimento_nota : d.vencimento_cadastro);
+      if (!sit.produtividade_aberta || efetiva === sit.recebimento) { box.innerHTML = ''; box.dataset.para = ''; return; }
+      if (box.dataset.para === efetiva) return;
+      box.dataset.para = efetiva;
+      const atual = sit.data_produtividade;
+      box.innerHTML = '<fieldset style="border:1px solid var(--line2);padding:8px 10px;margin:8px 0 0">' +
+        '<legend style="font-size:11.5px;padding:0 4px">Pagamento da produtividade</legend>' +
+        '<div class="ajuda" style="margin-top:0">A produtividade desta competência já foi lançada (' + sit.produtividade_aberta +
+          ' título(s) em aberto' + (atual ? ', previstos para ' + U.fData(atual) : '') + '). Alterar também a previsão do pagamento?</div>' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin:4px 0 2px"><input type="radio" name="rv-prod-junto" value="sim" checked style="width:auto"> ' +
+          'Sim, pagar os médicos em ' + U.fData(efetiva) + (nova ? '' : ' (prazo automático)') + '</label>' +
+        '<label style="font-weight:400;display:flex;gap:7px;align-items:center;margin:2px 0"><input type="radio" name="rv-prod-junto" value="nao" style="width:auto"> ' +
+          'Não, manter' + (atual ? ' em ' + U.fData(atual) : ' a data atual') + '</label>' +
+        '<div class="ajuda">Títulos já pagos ou em pagamento não mudam.</div></fieldset>';
+    };
+    campo.addEventListener('change', desenhar);
+    campo.addEventListener('input', desenhar);
+    desenhar();
   }
 
   function ligarRevisao(par, d) {

@@ -11249,6 +11249,14 @@ ERP.store = (function () {
         p.venc = d.vencimento; r.venc_alterados++;
       });
       if (r.venc_alterados) r.mudou.push('repasse para ' + U.fData(d.vencimento) + ' (' + r.venc_alterados + ')');
+      /* v355: o recebimento acompanha (ou não) a data do repasse. */
+      if (!compNova && !projetoNovo && (r.venc_alterados || d.faturamento_junto !== undefined)) {
+        const al = alinharRecebimentoComRepasse(l.centro, l.competencia, d.vencimento, d.faturamento_junto);
+        if (al.recebimento) r.mudou.push('data prevista do recebimento para ' + U.fData(d.vencimento) +
+          (al.automatico ? ' (ainda não havia sido informada)' : ''));
+        if (al.falhou) r.mudou.push('a data do recebimento NÃO foi junto (' + al.falhou + ')');
+        r.recebimento_junto = !!al.recebimento;
+      }
     }
     /* v340: só conta como mudança quando alguma parcela tinha outra
        natureza — o título sem `conta` gravada fazia todo salvar dizer
@@ -23452,7 +23460,13 @@ ERP.store = (function () {
       documento_dispensado_em: pvAncora ? pvAncora.documento_dispensado_em : null,
       sem_documento: faltaDocumento(centro, competencia, linha.etapa || etapaDaPrevisao(pvAncora)),
       protocolo: pvAncora ? (pvAncora.autorizacao_protocolo || '') : '',
-      vencimento: pvAncora ? pvAncora.data : vencimentoPrevistoDe(competencia, centro),
+      /* v356: com nota, a data prevista informada (se houver) ou o
+         vencimento da nota; sem nota, a previsão. */
+      vencimento: docs.length ? (docs[0].data_prevista || docs[0].vencimento || '')
+        : (pvAncora ? pvAncora.data : vencimentoPrevistoDe(competencia, centro)),
+      vencimento_informado: docs.length ? !!docs[0].data_prevista : !!(pvAncora && pvAncora.data_manual),
+      vencimento_nota: docs.length ? (docs[0].vencimento || '') : '',
+      vencimento_cadastro: vencimentoPrevistoDe(competencia, centro),
       retencoes: retencoesPrevistas(centro, valor),
       anexos: (pvAncora ? pvAncora.anexos || [] : []).slice().sort(function (x, y) {
         return String(y.em || '').localeCompare(String(x.em || ''));
@@ -23472,7 +23486,11 @@ ERP.store = (function () {
       liberado_por: pvAncora ? pvAncora.liberado_por : '',
       historico: historico,
       travado_por_nota: docs.length > 0,
-      pode_editar: (pode('autorizar_faturamento') || pode('admin')) && !docs.length
+      pode_editar: (pode('autorizar_faturamento') || pode('admin')) && !docs.length,
+      /* v356: a data prevista do recebimento continua editável depois da
+         nota, enquanto ela não foi recebida. */
+      pode_editar_vencimento: (pode('autorizar_faturamento') || pode('admin')) &&
+        (!docs.length || docs.some(function (r) { return receberAberto(r); }))
     };
   }
 
@@ -23481,6 +23499,161 @@ ERP.store = (function () {
      caminho próprio (confirmar o valor), com as travas da
      produtividade confirmada, e uma segunda porta para o mesmo
      número seria uma segunda resposta para a mesma pergunta. */
+  /* ── DATA DO RECEBIMENTO x DATA DO REPASSE (v355) ───────
+     A data prevista do recebimento (faturamento) e a do pagamento da
+     produtividade andam juntas, mas nenhuma trava a outra: quem muda
+     uma é PERGUNTADO se a outra vai junto.
+       · Mudou o recebimento e há produtividade lançada em aberto →
+         pergunta se o repasse vai junto. Sim: os títulos em aberto
+         passam para a data nova. Não: os títulos ficam na data em que
+         estavam e passam a ter data PRÓPRIA (o fluxo deixa de movê-los
+         com o recebimento).
+       · Mudou o repasse (no lançamento ou em "Editar lançamento") →
+         se a data do recebimento nunca foi informada, ela vai junto
+         sem perguntar; se já foi, pergunta. Não: o repasse fica com
+         data própria.
+     Título pago, parcialmente pago ou em pagamento (aprovação,
+     remessa) nunca muda de data. */
+  const idsDoFaturamento = centro => (grupoDe(centro) ? projetosDoGrupo(grupoDe(centro)) : [centro]);
+  function produtividadeAlteravel(centros, comp) {
+    return st.parcelas.filter(function (p) {
+      return p.origem === 'produtividade' && p.comp === comp &&
+        ['cancelado', 'substituido', 'pago'].indexOf(p.status) < 0 &&
+        rateioDaParcela(p).some(function (x) { return centros.indexOf(x.centro) > -1; }) &&
+        !(pagoDe(p.id) > 0.004) && !emCursoDe(p.id).length;
+    });
+  }
+  function notaEmitidaDe(centros, comp) {
+    return st.receber.find(function (r) {
+      return centros.some(function (c) { return cobreCentro(r, c); }) && r.competencia === comp &&
+        ['nota', 'fatura'].indexOf(r.origem) > -1 && ['cancelado', 'substituido'].indexOf(r.status) < 0;
+    }) || null;
+  }
+  const notasAbertasDe = (centros, comp) => st.receber.filter(function (r) {
+    return centros.some(function (c) { return cobreCentro(r, c); }) && r.competencia === comp &&
+      ['nota', 'fatura'].indexOf(r.origem) > -1 && receberAberto(r);
+  });
+  /* O que a tela precisa para decidir se pergunta. */
+  function situacaoDatasFaturamento(centro, comp) {
+    const ids = idsDoFaturamento(centro);
+    const ancora = previsaoDe(centroAncoraDoFaturamento(centro), comp) || previsaoDe(centro, comp);
+    const nota = notaEmitidaDe(ids, comp);
+    /* v356: a data informada pela diretoria vale mais que tudo; sem ela,
+       o vencimento da nota (emitida) ou a regra do cadastro. */
+    const recebimento = nota ? (nota.data_prevista || nota.vencimento || '') : (ancora && ancora.data) || vencimentoPrevistoDe(comp, centro);
+    const informado = !!(nota && nota.data_prevista) ||
+      (!nota && ids.some(function (id) { const p = previsaoDe(id, comp); return !!(p && p.data_manual); }));
+    const prod = produtividadeAlteravel(ids, comp);
+    /* A data em que o repasse está previsto HOJE: a própria (quem tem
+       data própria) ou a do recebimento (quem acompanha). */
+    const conta = {};
+    prod.forEach(function (p) { const d = p.venc_proprio ? p.venc : recebimento; if (d) conta[d] = (conta[d] || 0) + 1; });
+    const dataProd = Object.keys(conta).sort(function (a, b) { return conta[b] - conta[a]; })[0] || '';
+    return { recebimento: recebimento, recebimento_informado: informado, nota_emitida: !!nota,
+      produtividade_aberta: prod.length, data_produtividade: dataProd };
+  }
+  /* Repasse em aberto vai para `data` (junto) ou fica onde está com
+     data própria (separado). */
+  function moverRepasse(ids, comp, data, junto, dataAntesRecebimento) {
+    let n = 0;
+    produtividadeAlteravel(ids, comp).forEach(function (p) {
+      if (junto) {
+        if (p.venc !== data) { p.venc = data; n++; }
+        p.venc_proprio = false;
+      } else if (!p.venc_proprio) {
+        /* Acompanhava o recebimento: fica na data em que estava sendo
+           previsto (a do recebimento de antes), agora como própria. */
+        if (dataAntesRecebimento && p.venc !== dataAntesRecebimento) { p.venc = dataAntesRecebimento; n++; }
+        p.venc_proprio = true;
+      }
+    });
+    return n;
+  }
+  /* Recebimento previsto vai para `data`, no grupo inteiro (nota única). */
+  function moverRecebimento(centro, comp, data) {
+    const ids = idsDoFaturamento(centro);
+    if (notaEmitidaDe(ids, comp)) {
+      const ns = notasAbertasDe(ids, comp);
+      if (!ns.length) return { erro: 'a nota já foi recebida' };
+      ns.forEach(function (r) { r.data_prevista = data || null; });
+      return { ok: true };
+    }
+    const g = garantirPrevisaoAncora(centro, comp);
+    if (g.erro) return g;
+    ids.forEach(function (id) {
+      const p = previsaoDe(id, comp);
+      if (!p) return;
+      p.data = data; p.data_manual = true;
+      if (p.faturamento > 0) criarReceberPrevisto(p);
+    });
+    if (!g.previsao.data_manual || g.previsao.data !== data) { g.previsao.data = data; g.previsao.data_manual = true; }
+    return { ok: true };
+  }
+  /* Chamado depois que a data do repasse foi lançada/alterada. */
+  function alinharRecebimentoComRepasse(centro, comp, data, faturamentoJunto) {
+    if (!data || !comp) return { ok: true, recebimento: false };
+    const ids = idsDoFaturamento(centro);
+    const sit = situacaoDatasFaturamento(centro, comp);
+    const prod = produtividadeAlteravel(ids, comp).filter(function (p) { return p.venc === data; });
+    const vai = sit.recebimento !== data && (!sit.recebimento_informado || faturamentoJunto === true);
+    if (vai) {
+      const r = moverRecebimento(centro, comp, data);
+      if (!r.erro) {
+        prod.forEach(function (p) { p.venc_proprio = false; });
+        logar('previsao', (previsaoDe(centroAncoraDoFaturamento(centro), comp) || {}).id || null,
+          'data do recebimento acompanhou o repasse', ((D.centro(centro) || {}).curto || '') + ' · ' + U.fComp(comp) + ' · ' + U.fData(data));
+        return { ok: true, recebimento: true, automatico: !sit.recebimento_informado };
+      }
+      var falhou = r.erro;
+    }
+    /* Ficou separado: o repasse tem data própria. */
+    if (sit.recebimento !== data) prod.forEach(function (p) { p.venc_proprio = true; });
+    else prod.forEach(function (p) { p.venc_proprio = false; });
+    return { ok: true, recebimento: false, falhou: vai ? falhou || null : null };
+  }
+
+  /* v356: DATA PREVISTA DO RECEBIMENTO — opcional, e também depois da
+     nota emitida. Informada, vale mais que o vencimento da nota e que o
+     prazo do cadastro (quem informa tem notícia mais concreta). Em
+     branco, volta a valer a regra: vencimento da nota, ou o prazo do
+     cadastro do projeto/cliente. A produtividade acompanha (ou não,
+     se a pessoa responder que não). */
+  function definirPrevisaoRecebimento(centro, comp, data, produtividadeJunto) {
+    if (!pode('autorizar_faturamento') && !pode('admin')) {
+      return { erro: 'Só quem responde pelo faturamento informa a data prevista do recebimento.' };
+    }
+    data = data || '';
+    if (data && !/^\d{4}-\d{2}-\d{2}$/.test(data)) return { erro: 'Data inválida.' };
+    const ids = idsDoFaturamento(centro);
+    const antes = situacaoDatasFaturamento(centro, comp).recebimento;
+    if (notaEmitidaDe(ids, comp)) {
+      const ns = notasAbertasDe(ids, comp);
+      if (!ns.length) return { erro: 'Este faturamento já foi recebido.' };
+      if (ns.every(function (r) { return (r.data_prevista || '') === data; })) return { ok: true, mudou: [] };
+      ns.forEach(function (r) { r.data_prevista = data || null; });
+    } else {
+      const g = garantirPrevisaoAncora(centro, comp);
+      if (g.erro) return g;
+      ids.forEach(function (id) {
+        const p = previsaoDe(id, comp);
+        if (!p) return;
+        if (data) { p.data = data; p.data_manual = true; }
+        else { p.data_manual = false; p.data = vencimentoPrevistoDe(comp, id); }
+        if (p.faturamento > 0) criarReceberPrevisto(p);
+      });
+    }
+    const depois = situacaoDatasFaturamento(centro, comp).recebimento;
+    const mudou = ['data prevista do recebimento' + (data ? '' : ' (volta a seguir o cadastro)')];
+    if (produtividadeJunto === true || produtividadeJunto === false) {
+      const n = moverRepasse(ids, comp, depois, produtividadeJunto === true, antes);
+      if (produtividadeJunto === true && n) mudou.push('repasse dos médicos (' + n + ')');
+    }
+    logar('previsao', (previsaoDe(centroAncoraDoFaturamento(centro), comp) || {}).id || null,
+      data ? 'informou a data prevista do recebimento' : 'apagou a data prevista do recebimento',
+      ((D.centro(centro) || {}).curto || '') + ' · ' + U.fComp(comp) + ' · ' + (data ? U.fData(data) : 'segue o cadastro'));
+    return { ok: true, mudou: mudou, recebimento: depois };
+  }
+
   function editarFaturamento(d) {
     d = d || {};
     if (!pode('autorizar_faturamento') && !pode('admin')) {
@@ -23522,7 +23695,15 @@ ERP.store = (function () {
       pv.autorizacao_protocolo = String(d.protocolo || '').trim();
       mudou.push('protocolo');
     }
-    if (d.vencimento !== undefined && d.vencimento && d.vencimento !== pv.data) {
+    if (d.vencimento !== undefined && d.vencimento && (d.vencimento !== pv.data || !pv.data_manual)) {
+      /* v355: o repasse vai junto ou fica, como a pessoa respondeu.
+         Sem resposta (quem chama sem perguntar), nada muda nos títulos
+         e o fluxo continua projetando o repasse com o recebimento. */
+      const antes = situacaoDatasFaturamento(d.centro, d.competencia).recebimento;
+      if (d.produtividade_junto === true || d.produtividade_junto === false) {
+        const n = moverRepasse(ids, d.competencia, d.vencimento, d.produtividade_junto === true, antes);
+        if (d.produtividade_junto === true && n) mudou.push('repasse dos médicos (' + n + ')');
+      }
       /* v345: a data fica marcada como digitada — e vale para o grupo
          inteiro (nota única), não só para a especialidade-âncora. */
       ids.forEach(function (id) {
@@ -23534,6 +23715,12 @@ ERP.store = (function () {
       });
       if (!pv.data_manual) { pv.data = d.vencimento; pv.data_manual = true; }
       mudou.push('vencimento');
+    }
+    /* v356: apagar a data informada volta à regra do cadastro. */
+    if (d.vencimento === '' && pv.data_manual) {
+      const rr = definirPrevisaoRecebimento(d.centro, d.competencia, '', d.produtividade_junto);
+      if (rr.erro) return rr;
+      mudou.push('vencimento (volta a seguir o cadastro)');
     }
     if (!mudou.length) return { ok: true, previsao: pv, mudou: [] };
     pv.atualizado_em = new Date();
@@ -27812,6 +27999,145 @@ ERP.store = (function () {
      partir do saldo bancário de hoje. É a pergunta do caixa: "dá pra
      pagar tudo esta semana?". Opcionalmente ignora o que já venceu —
      útil quando o atrasado está em negociação e não vai sair agora. */
+  /* ── ITENS DO FLUXO (v354) ─────────────────────────────
+     Tudo o que entra e sai do caixa projetado, com a data em que se
+     espera que aconteça. É a fonte do fluxo diário, do fluxo de 13
+     semanas e da lista "considerar vencidos".
+
+     PRODUTIVIDADE ACOMPANHA O RECEBIMENTO. O repasse ao médico sai
+     quando o hospital paga. O título de produtividade nasce com o
+     vencimento calculado no dia do lançamento; quando a diretoria muda
+     depois a data prevista do recebimento, o título ficava na data
+     velha e o fluxo mostrava semana com R$ 2,9 milhões de entrada e
+     R$ 12 mil de médicos. Na PROJEÇÃO, a produtividade em aberto vai
+     para a data em que o recebimento daquele projeto e competência
+     está previsto — a que a diretoria digitou, sem trava. O título em
+     si não é alterado. Recebimento já quitado: vale o vencimento do
+     próprio título.
+
+     PRODUTIVIDADE PREVISTA. A previsão de faturamento entrava no
+     fluxo e o repasse previsto do mesmo mês não: o caixa ficava
+     otimista. Agora entra o resíduo de produtividade da previsão
+     (`residuoPrevisao` zera quando o lote é lançado), na mesma data
+     do recebimento. */
+  function itensDoFluxo(opcoes) {
+    opcoes = opcoes || {};
+    const empresaFiltro = opcoes.empresa || null;
+    const segue = opcoes.produtividade_segue !== false;
+    const itens = [];
+    /* Recebimentos em aberto, por projeto e competência. */
+    const porCentroComp = {};
+    const anota = function (centro, comp, rec) {
+      if (!centro || !comp) return;
+      const k = centro + '|' + comp;
+      (porCentroComp[k] = porCentroComp[k] || []).push(rec);
+    };
+    st.receber.concat(previsaoFaturamentoComoReceber()).forEach(function (r) {
+      if (!receberAberto(r)) return;
+      const saldo = saldoReceberDe(r);
+      if (saldo <= 0.004) return;
+      /* CUIDADO COM O NOME: em título de verdade `r.previsao` é um
+         campo de DATA antigo; na linha virtual é o sinalizador de
+         "isto é previsão". */
+      const ehVirtual = r.previsao === true;
+      /* v356: nota emitida com data prevista informada pela diretoria:
+         vale a informada (ela sabe mais que o vencimento da nota). */
+      const venc = r.data_prevista || r.vencimento || (ehVirtual ? '' : r.previsao);
+      if (!venc) return;
+      const chave = 'r:' + r.id;
+      const c = D.centro(r.centro) || {};
+      const it = { chave: chave, tipo: 'entrada', venc: venc, valor: saldo,
+        nome: r.cliente_nome || '', sufixo: ehVirtual ? ' (previsto)' : '', previsto: ehVirtual,
+        marca_vencida: false, centro: r.centro, comp: r.competencia || '',
+        numero: ehVirtual ? 'Previsto' : (r.numero || ''), projeto: c.curto || '', filhos: [] };
+      itens.push(it);
+      anota(r.centro, r.competencia, it);
+      (r.rateio_centros || []).forEach(function (x) { if (x.centro !== r.centro) anota(x.centro, r.competencia, it); });
+    });
+    /* O recebimento que a produtividade acompanha: o de vencimento mais
+       tarde entre os em aberto do projeto naquela competência (o
+       repasse fecha quando o último pagamento do hospital entra). */
+    const recebimentoDe = function (centros, comp) {
+      let melhor = null;
+      centros.forEach(function (c) {
+        (porCentroComp[c + '|' + comp] || []).forEach(function (rec) {
+          if (!melhor || rec.venc > melhor.venc) melhor = rec;
+        });
+      });
+      return melhor;
+    };
+
+    st.parcelas.concat(previsaoFolhaComoParcelas({})).forEach(function (p) {
+      /* 'previsto' entra: folha, guia de retenção, provisão — obrigação
+         que vai sair do caixa. */
+      if (['aberto', 'parcial', 'aguardando', 'autorizado', 'enviado', 'previsto']
+        .indexOf(p.status) < 0) return;
+      if (empresaFiltro && empresaDaParcela(p) !== empresaFiltro) return;
+      const saldo = saldoDe(p);
+      if (saldo <= 0.004) return;
+      const quem = nomeCredorVisivel(p) || descricaoVisivel(p) || p.descricao || '';
+      const jaDiz = /\(previsto\)\s*$/.test(quem);
+      const tvFluxo = p.previsao ? null : travaDaProdutividade(p);
+      let venc = p.venc, rec = null;
+      if (segue && p.origem === 'produtividade' && p.comp && !p.venc_proprio) {
+        rec = recebimentoDe(rateioDaParcela(p).map(function (x) { return x.centro; }), p.comp);
+        if (rec) venc = rec.venc;
+      }
+      if (!venc) return;
+      const it = { chave: 'p:' + p.id, tipo: 'saida', venc: venc, venc_titulo: p.venc, valor: saldo,
+        nome: quem, marca_vencida: true,
+        sufixo: (p.status === 'previsto' && !jaDiz ? ' (previsto)' : '') +
+          (tvFluxo && tvFluxo.tipo === 'bloqueado' ? ' (bloqueado pela produtividade)' : '') +
+          (rec && rec.venc !== p.venc ? ' (acompanha o recebimento)' : ''),
+        previsto: p.status === 'previsto', conta: p.conta || '', origem: p.origem || '',
+        comp: p.comp || '', centro: p.centro || (rateioDaParcela(p)[0] || {}).centro || '',
+        segue: rec ? rec.chave : null };
+      itens.push(it);
+      if (rec) rec.filhos.push(it.chave);
+    });
+
+    /* Repasse previsto (resíduo da previsão), na data do recebimento.
+       Três meses para trás: competência confirmada cujo lote ainda não
+       foi lançado continua devendo o repasse. */
+    previsoesDeProjeto({ de: U.compDe(U.addMeses(U.mesAtual() + '-01', -3)) }).forEach(function (pr) {
+      if (!(pr.produtividade > 0.004)) return;
+      const c = D.centro(pr.centro) || {};
+      if (empresaFiltro && empresaDoCentro(pr.centro) !== empresaFiltro) return;
+      const rec = recebimentoDe([pr.centro], pr.competencia);
+      const venc = rec ? rec.venc : pr.data;
+      if (!venc) return;
+      const it = { chave: 'pp:' + pr.centro + ':' + pr.competencia, tipo: 'saida', venc: venc,
+        valor: Math.round(pr.produtividade * 100) / 100,
+        nome: 'Produtividade prevista — ' + (c.curto || '') + ' ' + U.fComp(pr.competencia),
+        sufixo: '', marca_vencida: true, previsto: true, conta: '3.01', origem: 'produtividade',
+        comp: pr.competencia, centro: pr.centro, segue: rec ? rec.chave : null };
+      itens.push(it);
+      if (rec) rec.filhos.push(it.chave);
+    });
+    return itens;
+  }
+
+  /* Vencidos em aberto, para a pessoa escolher quais o fluxo considera
+     ("desconsiderar vencidos" com exceções). Cada recebimento traz a
+     produtividade que o acompanha, para ser marcada junto. */
+  function vencidosDoFluxo(opcoes) {
+    opcoes = opcoes || {};
+    const hoje = U.hoje();
+    const itens = itensDoFluxo(opcoes).filter(function (it) { return it.venc < hoje; });
+    const porChave = {};
+    itens.forEach(function (it) { porChave[it.chave] = it; });
+    const entradas = itens.filter(function (it) { return it.tipo === 'entrada'; }).map(function (it) {
+      return Object.assign({}, it, { filhos: it.filhos.filter(function (k) { return porChave[k]; }) });
+    });
+    return {
+      entradas: entradas,
+      /* Saídas soltas: as que não acompanham um recebimento vencido
+         (essas aparecem debaixo dele). */
+      saidas: itens.filter(function (it) { return it.tipo === 'saida' && !(it.segue && porChave[it.segue]); }),
+      vinculadas: itens.filter(function (it) { return it.tipo === 'saida' && it.segue && porChave[it.segue]; })
+    };
+  }
+
   function fluxoDiario(opcoes) {
     opcoes = opcoes || {};
     const dias = opcoes.dias || 10;
@@ -27854,71 +28180,22 @@ ERP.store = (function () {
         valor: valor, descricao: desc, previsto: !!previsto }, extra || {}));
     };
 
-    /* Vencido entra no primeiro dia (é o que sai assim que houver
-       dinheiro), a menos que a pessoa peça para desconsiderar. */
-    /* Idem no fluxo diario: a folha prevista e obrigacao que vai sair
-       do caixa, e era justamente ela que faltava no "primeiro dia
-       negativo". */
-    st.parcelas.concat(previsaoFolhaComoParcelas({})).forEach(function (p) {
-      /* 'previsto' entra: é obrigação que vai sair do caixa — folha
-         fechada, guia de retenção, provisão. Sem ele o fluxo diário
-         ignorava justamente os maiores desembolsos do mês, e o
-         "primeiro dia negativo" saía otimista. contasAPagarEReceber e
-         o exportar-fluxo já contavam o previsto; só este ficou de
-         fora. */
-      if (['aberto', 'parcial', 'aguardando', 'autorizado', 'enviado', 'previsto']
-        .indexOf(p.status) < 0) return;
-      /* Recortado por conta ou empresa: dívida de um CNPJ não é
-         projetada contra o caixa de outro. */
-      if (empresaFiltro && empresaDaParcela(p) !== empresaFiltro) return;
-      const saldo = saldoDe(p);
-      if (saldo <= 0.004) return;
-      const vencido = p.venc < hoje;
-      if (vencido && semVencidos) return;
-      const dia = vencido ? hoje : p.venc;
-      /* O rotulo e o CREDOR, e previsao de folha nao tem credor: as
-         linhas apareciam em branco no detalhe do dia, um valor sem
-         dono. Na falta do credor vale a descricao, que para a folha
-         ja diz "Folha — liquido 10/2026" e para o vale diz qual e. */
-      const quem = nomeCredorVisivel(p) || descricaoVisivel(p) || p.descricao || '';
-      /* A descricao da linha virtual de folha ja termina em
-         "(previsto)"; sem esta conferencia saia "(previsto)
-         (previsto)". O marcador e um so. */
-      const jaDiz = /\(previsto\)\s*$/.test(quem);
-      /* Médico bloqueado pela produtividade CONTINUA na previsão — a
-         obrigação existe, só está retida —, mas a linha diz que está
-         retida, para ninguém contar com ela no pagamento da semana. */
-      const tvFluxo = p.previsao ? null : travaDaProdutividade(p);
-      põe(saidas, dia, saldo, quem + (vencido ? ' (vencida)' : '') +
-        (p.status === 'previsto' && !jaDiz ? ' (previsto)' : '') +
-        (tvFluxo && tvFluxo.tipo === 'bloqueado' ? ' (bloqueado pela produtividade)' : ''), p.status === 'previsto',
-        /* v353: a natureza vai junto — o fluxo de 13 semanas separa as
-           saídas por categoria (médicos, impostos, pessoal…). */
-        { conta: p.conta || '', origem: p.origem || '' });
-    });
-    /* Entrada prevista entra no fluxo diário (v133). Faltava: o
-       relatório projetava as saídas previstas e nenhuma entrada
-       prevista, e o saldo do dia ficava sistematicamente pessimista.
-       `residuoPrevisao` impede contar duas vezes. */
-    st.receber.concat(previsaoFaturamentoComoReceber()).forEach(function (r) {
-      if (!receberAberto(r)) return;
-      const saldo = saldoReceberDe(r);
-      if (saldo <= 0.004) return;
-      /* CUIDADO COM O NOME: em título de verdade `r.previsao` é um
-         campo de DATA antigo (a data prevista, de antes de existir
-         `vencimento`); na linha virtual é o sinalizador booleano de
-         "isto é previsão". Ler os dois pela mesma porta funcionava
-         por acaso — só porque a linha virtual sempre tem
-         `vencimento` e o `||` nunca chegava no segundo. Explícito
-         não depende de sorte. */
-      const ehVirtual = r.previsao === true;
-      const venc = r.vencimento || (ehVirtual ? '' : r.previsao);
-      if (!venc) return;
-      const vencido = venc < hoje;
-      if (vencido && semVencidos) return;
-      põe(entradas, vencido ? hoje : venc, saldo,
-        (r.cliente_nome || '') + (ehVirtual ? ' (previsto)' : ''), ehVirtual);
-    });
+    /* v354: os itens saem de `itensDoFluxo` — a mesma lista que a
+       tela de escolha dos vencidos mostra. Duas listas dariam dois
+       números. */
+    const incluir = opcoes.vencidos_incluir ? new Set(opcoes.vencidos_incluir) : null;
+    itensDoFluxo({ empresa: empresaFiltro, produtividade_segue: opcoes.produtividade_segue })
+      .forEach(function (it) {
+        const vencido = it.venc < hoje;
+        /* Desconsiderar vencidos: some tudo o que venceu, MENOS o que a
+           pessoa marcou para considerar na lista. */
+        if (vencido && semVencidos && !(incluir && incluir.has(it.chave))) return;
+        const dia = vencido ? hoje : it.venc;
+        põe(it.tipo === 'saida' ? saidas : entradas, dia, it.valor,
+          it.nome + (vencido && it.marca_vencida ? ' (vencida)' : '') + it.sufixo, it.previsto,
+          it.tipo === 'saida' ? { conta: it.conta, origem: it.origem, chave: it.chave, segue: it.segue || null }
+            : { chave: it.chave });
+      });
 
     const linhas = [];
     let saldo = saldoInicial;
@@ -28488,7 +28765,7 @@ ERP.store = (function () {
     depreciacaoMensal, depreciacaoDoAtivo, depreciacaoPorProjeto, depreciacaoNoPeriodo,
     VIDA_UTIL_PADRAO,
     ociosidadeAtivos, resultadoDoAtivo,
-    contasAPagarEReceber, contasPagasERecebidas, fluxoDiario,
+    contasAPagarEReceber, contasPagasERecebidas, fluxoDiario, itensDoFluxo, vencidosDoFluxo, situacaoDatasFaturamento, alinharRecebimentoComRepasse, definirPrevisaoRecebimento,
     atestadosPendentes, historicoAtestado, registrarAtestado, atestadosDoCliente, prestacaoDoCliente
   };
 })();

@@ -128,7 +128,8 @@ ERP.exportarFluxo = (function () {
       const restante = S.saldoReceberDe(r);
       if (restante <= 0.004) return;
       const c = D.centro(r.centro) || {};
-      L.push({ data: r.vencimento, desc: (c.curto || '') + ' — NF ' + r.numero,
+      /* v356: a data prevista informada pela diretoria vale mais que o vencimento da nota. */
+      L.push({ data: r.data_prevista || r.vencimento, desc: (c.curto || '') + ' — NF ' + r.numero,
         entrada: n2(restante), saida: 0, pagar: '', grupo: grupoReceita(c),
         sub: c.curto || '', projeto: c.curto || '', fornecedor: r.cliente_nome,
         origem: 'A receber' });
