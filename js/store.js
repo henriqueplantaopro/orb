@@ -22119,6 +22119,8 @@ ERP.store = (function () {
            é a PENDÊNCIA, visível: confirmado, sem documento e sem
            ninguém ter dito que este caso não tem documento. */
         anexos: anexosDoFaturamento(centro, competencia).length,
+        /* v363: as notas emitidas também aparecem no botão "Doc." */
+        notas: docs.length,
         documento_dispensado: !!(previsaoAncora(centro, competencia) || {}).documento_dispensado,
         sem_documento: faltaDocumento(centro, competencia, etapa),
         /* ENVIO AO CLIENTE: emitir e enviar são dois atos, e só o
