@@ -13851,4 +13851,22 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   st.titulos = st.titulos.filter(x => x.id !== 'tq364');
 })();
 
+
+// ── v365: Resultado soma TODOS os fechamentos do mês, não só o lote em que se confirmou o valor ──
+(function () {
+  S.setUsuario('u1');
+  const st = S.st, C = 'pj03', K = '2083-10';
+  st.lotesProdutividade.push({ id: 'lq365a', centro: C, competencia: K, valor: 199800, medicos: 21, titulo_ids: [] });
+  st.lotesProdutividade.push({ id: 'lq365b', centro: C, competencia: K, valor: 14504.53, medicos: 1, titulo_ids: [] });
+  const r = S.confirmarFaturamentoProdutividade({ centro: C, competencia: K, faturamento: 276774, produtividade: 14504.53, lote: 'lq365b' });
+  const sp = S.statusProdutividade(C, K);
+  verificar('v365: custo do mês = soma dos dois fechamentos', r.ok && Math.abs(sp.valor - 214304.53) < 0.01 && sp.status === 'confirmado', JSON.stringify(sp));
+  const lin = S.resultadoFaturamento({ competencia: K }).find(l => l.centro === C);
+  verificar('v365: Resultado do faturamento usa a soma', lin && Math.abs(lin.custo - 214304.53) < 0.01, lin && lin.custo);
+  st.lotesProdutividade.push({ id: 'lq365c', centro: C, competencia: K, valor: 1000, medicos: 1, titulo_ids: [], cancelado: true });
+  verificar('v365: fechamento cancelado não entra', Math.abs(S.statusProdutividade(C, K).valor - 214304.53) < 0.01);
+  st.lotesProdutividade = st.lotesProdutividade.filter(l => !/^lq365/.test(l.id));
+  verificar('v365: sem fechamento, vale a produtividade da previsão', S.statusProdutividade(C, K).valor === 14504.53);
+})();
+
 concluir();
