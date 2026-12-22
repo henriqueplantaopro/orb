@@ -796,12 +796,33 @@ ERP.gerencial = (function () {
     }
     return ids[r.centro] ? 1 : 0;
   }
+  /* v370: NOTA ÚNICA DE GRUPO COM RATEIO A DEFINIR. Enquanto ninguém
+     reparte a nota entre os setores (Faturamento › Cobertura), ela fica
+     inteira num setor e os outros aparecem com faturamento zero. O
+     gerencial não inventa a divisão — avisa, com o caminho. */
+  function notasSemRateio(de, ate, ids) {
+    return S.contasReceber().filter(function (r) {
+      if (!NOTA(r) || !r.competencia || r.competencia < de || r.competencia > ate) return false;
+      if (!S.rateioAFazer || !S.rateioAFazer(r)) return false;
+      return D.centros.some(c => c.grupo_faturamento === r.grupo_faturamento && ids[c.id]) || ids[r.centro];
+    });
+  }
+  function avisoSemRateio(lista) {
+    if (!lista.length) return null;
+    const grupos = {};
+    lista.forEach(r => { (grupos[r.grupo_faturamento] = grupos[r.grupo_faturamento] || []).push('NF ' + (r.numero || '—') + ' (' + U.fComp(r.competencia) + ', ' + brl(r.valor_bruto) + ')'); });
+    return Object.keys(grupos).map(g => 'Nota única do grupo ' + g + ' sem o valor de cada setor: ' + grupos[g].join(', ') +
+      '. Ela está inteira em um setor e os outros aparecem com faturamento zero — reparta em Faturamento › Cobertura, na competência da nota, abrindo o grupo.');
+  }
+  const centrosSemRateio = lista => { const o = {}; lista.forEach(r => D.centros.forEach(c => { if (c.grupo_faturamento === r.grupo_faturamento) o[c.id] = true; })); return o; };
   function telaProjeto() {
     if (f.projeto) return blocoRecorte([f.projeto], { unico: f.projeto });
     const lista = projetos();
     if (!lista.length) return vazio('Nenhum projeto neste recorte.');
     const p = periodo();
     const proj = porProjeto(p.de, p.ate);
+    const idsT = {}; lista.forEach(c => { idsT[c.id] = true; });
+    const semRat = centrosSemRateio(notasSemRateio(p.de, p.ate, idsT));
     let titulo, eyebrow, sub;
     if (f.cliente) {
       eyebrow = 'Visão analítica · cliente'; titulo = 'Cliente · ' + nomeCliente(f.cliente);
@@ -829,7 +850,8 @@ ERP.gerencial = (function () {
       if (!rows.length) return '';
       const tot = rows.reduce((t, x) => { ['fat', 'prod', 'tax', 'direct', 'lucro'].forEach(c => { t[c] += x[c]; }); return t; }, { fat: 0, prod: 0, tax: 0, direct: 0, lucro: 0 });
       const linha = (x, cls, a) => '<tr' + (cls ? ' class="' + cls + '"' : '') + (a || '') + '><td title="' + esc(x.name) + '">' + esc(x.name) +
-        (x.previsto > 0.004 ? ' <span class="chip forecast" title="inclui valor confirmado ainda sem NF: ' + brl(x.previsto) + '">+ prev. sem NF</span>' : '') + '</td>' +
+        (x.previsto > 0.004 ? ' <span class="chip forecast" title="inclui valor confirmado ainda sem NF: ' + brl(x.previsto) + '">+ prev. sem NF</span>' : '') +
+        (semRat[x.id] ? ' <span class="chip critical" title="nota única do grupo sem o valor de cada setor">rateio a definir</span>' : '') + '</td>' +
         (rotN ? '<td class="num">' + (x.n === undefined ? '' : x.n) + '</td>' : '') +
         ['fat', 'prod', 'tax', 'direct', 'lucro'].map(c => '<td class="num' + (c === 'lucro' && x[c] < 0 ? ' negative' : '') + '">' + num(x[c]) + '</td>').join('') +
         '<td class="num">' + (x.fat ? pct(x.lucro / x.fat * 100) : '—') + '</td></tr>';
@@ -894,6 +916,7 @@ ERP.gerencial = (function () {
     if (margem < 0) alertas.push(['critical', 'Lucro direto negativo em ' + rotPer + '.']);
     const aberto = notas.filter(r => !quitada(r)).reduce((s, r) => s + linhaReceber(r).vencido * fracaoNota(r, ids), 0);
     if (aberto > 0) alertas.push(['attention', brl(aberto) + ' vencidos a receber ' + (unico ? 'deste projeto' : 'neste recorte') + '.']);
+    (avisoSemRateio(notasSemRateio(p.de, p.ate, ids)) || []).forEach(t => alertas.unshift(['critical', t]));
     if (!unico) {
       const neg = porProjeto(p.de, p.ate).filter(x => ids[x.id] && x.lucro < 0).sort((a, b) => a.lucro - b.lucro);
       neg.slice(0, 5).forEach(x => alertas.push(['critical', x.name + ': lucro direto de ' + brl(x.lucro) + ' em ' + rotPer + '.']));
@@ -972,6 +995,8 @@ ERP.gerencial = (function () {
     const cab = '<thead><tr><th>Recorte</th>' + COLS.map(c => '<th class="num">' + c[1] + '</th>').join('') +
       '<th class="num">Margem</th><th class="num">% do fat. global</th><th class="num">% do lucro global</th><th></th></tr></thead>';
     const cols = '<colgroup><col style="width:22%"><col style="width:9.5%"><col style="width:9.5%"><col style="width:9%"><col style="width:9%"><col style="width:9.5%"><col style="width:7%"><col style="width:8.5%"><col style="width:8.5%"><col style="width:4%"></colgroup>';
+    const idsSel = {}; uniao.forEach(x => { idsSel[x] = true; });
+    const avRat = avisoSemRateio(notasSemRateio(p.de, p.ate, idsSel)) || [];
     const empNome = f.empresa ? nomeEmpresa(f.empresa) : 'todas as empresas';
     const avisoLucro = g.lucro > 0.004 ? '' : ' · lucro direto global negativo ou zero: a participação no lucro fica "—"';
     let corpo = linha('Resultado global · ' + empNome, g, 'gx-forte', '', todos.length + ' projetos');
@@ -991,6 +1016,7 @@ ERP.gerencial = (function () {
       (cmp.sel.length ? ' <button class="btn" id="gx-cmp-limpa">Limpar seleção</button>' : '');
     return '<div class="gx-cmp-topo">' + escolher + '<span class="note">Período: ' + esc(p.rot) + ' · ' + esc(empNome) +
         ' · faturamento inclui valor confirmado ainda sem NF (marcado)' + esc(avisoLucro) + '</span></div>' +
+      (avRat.length ? '<div class="gx-regras" style="margin-bottom:10px">' + avRat.map(t => '<div><span class="chip critical">Atenção</span> ' + esc(t) + '</div>').join('') + '</div>' : '') +
       secao('Resultado direto · global x selecionados', 'Sem rateio de despesas administrativas e gerais', '<div class="section-body"><table class="gx-t gx-cmp">' + cols + cab + '<tbody>' + corpo + '</tbody></table></div>') +
       (itens.length ? secao('Quanto representam no resultado global', '', '<div class="section-body">' + graf + '</div>', '', 'gx-largo')
         : '<div class="gx-vazio" style="margin-top:14px">Escolha clientes ou projetos para comparar com o resultado global.</div>');
