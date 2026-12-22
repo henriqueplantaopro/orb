@@ -3506,10 +3506,25 @@ ERP.faturamento = (function () {
           U.brl(d.valor) + '</span></div>' +
         '<div class="resumo-linha"><span>Etapa</span><span class="v">' +
           U.esc(ETAPAS_NOME[d.etapa] || d.etapa) + '</span></div>' +
+        /* v363: A NOTA EMITIDA também aparece aqui — antes era preciso
+           abrir "Ver / editar" e descer a janela para achá-la. */
+        (d.documentos.length
+          ? '<div style="margin-top:8px"><b>Nota emitida</b></div><ul class="historico">' + d.documentos.map(function (doc) {
+              const temXml = (doc.xml && doc.xml.path) || doc.xml_texto;
+              return '<li><span class="badge b-pago">' + (doc.origem === 'fatura' ? 'Fatura ' : 'NF ') + U.esc(doc.numero || '') + '</span> ' +
+                '<span class="sub">' + U.brl(doc.valor) + (doc.emissao ? ' · ' + U.fData(doc.emissao) : '') + '</span> ' +
+                (doc.arquivo && doc.arquivo.path
+                  ? '<button class="btn-sm" data-dc-ver="' + U.esc(doc.arquivo.path) + '|' + U.esc(doc.arquivo.nome || 'nota') + '">Ver NF</button>'
+                  : '<button class="btn-sm" data-dc-espelho="' + U.esc(doc.id) + '">Ver NF</button>' +
+                    ' <span class="sub">' + (temXml ? 'PDF gerado do XML' : 'espelho — sem arquivo anexado') + '</span>') +
+                (temXml ? ' <button class="btn-sm" data-dc-xml="' + U.esc(doc.id) + '">Baixar XML</button>' : '') + '</li>';
+            }).join('') + '</ul>'
+          : '') +
         (d.anexos.length
-          ? '<ul class="historico">' + d.anexos.map(function (an) {
+          ? '<div style="margin-top:8px"><b>Documentos anexados</b></div><ul class="historico">' + d.anexos.map(function (an) {
               return '<li><span class="badge b-aguardando">' + U.esc(S.nomeTipoAnexoFat(an.tipo)) +
-                '</span> <span class="mono">' + U.esc(an.nome) + '</span></li>';
+                '</span> <span class="mono">' + U.esc(an.nome) + '</span>' +
+                (an.path ? ' <button class="btn-sm" data-dc-ver="' + U.esc(an.path) + '|' + U.esc(an.nome) + '">Ver</button>' : '') + '</li>';
             }).join('') + '</ul>'
           : '<div class="ajuda' + (dispensado ? '' : ' erro') + '">' +
             (dispensado
@@ -3523,6 +3538,22 @@ ERP.faturamento = (function () {
           ? '<label style="margin-top:8px">Motivo <span class="sub">(se for marcar que não tem documento)</span></label>' +
             '<input id="doc-motivo" placeholder="ex.: contrato por disponibilidade, sem medição do órgão">'
           : ''),
+      aposAbrir: function () {
+        const fundo = U.el('modal-fundo');
+        if (!fundo) return;
+        fundo.querySelectorAll('[data-dc-ver]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            const p = this.dataset.dcVer.split('|');
+            ERP.app.verDocumento({ bucket: BALDE_FAT, path: p[0], nome: p[1], titulo: 'Faturamento · ' + U.fComp(par[1]) });
+          });
+        });
+        fundo.querySelectorAll('[data-dc-espelho]').forEach(function (b) {
+          b.addEventListener('click', function () { ERP.espelhoNfse.abrir(this.dataset.dcEspelho); });
+        });
+        fundo.querySelectorAll('[data-dc-xml]').forEach(function (b) {
+          b.addEventListener('click', function () { ERP.espelhoNfse.baixarXml(this.dataset.dcXml); });
+        });
+      },
       acoes: (podeMexer
         ? [{ txt: d.anexos.length ? 'Anexar mais' : 'Anexar documento', cls: 'btn-aprovar',
              fn: function () { ERP.app.fecharModal(); anexarAoFaturamento(par); } }]
@@ -3679,9 +3710,10 @@ ERP.faturamento = (function () {
       ? ' <button class="btn-sm btn-nf-falta" data-est-doc="' + ref + '" ' +
         'title="confirmado sem documento — anexe a AF ou a escala, ou marque que não tem">' +
         'Falta doc.</button>'
-      : (l.anexos
+      : ((l.anexos || l.notas)
           ? ' <button class="btn-sm btn-nf-ok" data-est-doc="' + ref + '" ' +
-            'title="' + l.anexos + ' documento(s) anexado(s)">Doc. ' + l.anexos + '</button>'
+            'title="' + (l.notas ? l.notas + ' nota(s) emitida(s)' + (l.anexos ? ' e ' : '') : '') +
+              (l.anexos ? l.anexos + ' documento(s) anexado(s)' : '') + '">Doc. ' + ((l.anexos || 0) + (l.notas || 0)) + '</button>'
           : (l.documento_dispensado
               ? ' <button class="btn-sm btn-nf-na" data-est-doc="' + ref + '" ' +
                 'title="marcado como faturamento sem documento">sem doc.</button>'
@@ -5809,7 +5841,7 @@ ERP.faturamento = (function () {
     });
   }
 
-  return { montar: montar, render: render, baixar: baixar, emitirNacional: emitirNacional, renderCobertura: renderCobertura,
+  return { montar: montar, documentoDoFaturamento: documentoDoFaturamento, render: render, baixar: baixar, emitirNacional: emitirNacional, renderCobertura: renderCobertura,
     /* A aba Previsões mora em ui-previsoes.js e usa o MESMO filtro —
        uma regra, não duas. */
     noSubmodulo: noSub, marcaSemClassificacao: marcaSemClass,
