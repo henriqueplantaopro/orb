@@ -13823,4 +13823,32 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   st.linhas = st.linhas.filter(x => x.id !== 'lx362');
 })();
 
+
+// ── v364: NF e retenção do médico PJ na produtividade (sem mudar o valor a pagar) ──
+(function () {
+  S.setUsuario('u1');
+  const st = S.st;
+  st.titulos.push({ id: 'tq364', origem: 'produtividade', descricao: 'QA PJ 364', valor_total: 900 });
+  st.parcelas.push({ id: 'pq364', titulo_id: 'tq364', origem: 'produtividade', status: 'pago', comp: '2026-11', venc: '2026-12-10',
+    valor: 900, conta: '3.01', centro: 'pj01', rateio: [{ centro: 'pj01', pct: 100 }], credor: (D.credores[0] || {}).id,
+    itens: [{ setor: 'Plantão', valor: 1000 }, { setor: 'Desconto de Tributos NF', valor: -100, desconto_nf: true, ajuste: true }] });
+  const nf = S.nfRetencaoProdutividade('pq364');
+  verificar('v364: bruto e retido saem da linha de desconto da planilha', nf.bruto === 1000 && nf.retido_planilha === 100 && nf.a_pagar === 900 && nf.falta_classificar,
+    JSON.stringify(nf));
+  verificar('v364: soma diferente do retido é recusada', !!S.registrarNFProdutividade('pq364', { retencoes: [{ tributo: 'IRRF', valor: 90 }] }).erro);
+  S.setUsuario('u11');
+  verificar('v364: diretoria de produtividade não grava NF/retenção', !!S.registrarNFProdutividade('pq364', { numero: '1' }).erro && !st.parcelas.find(x => x.id === 'pq364').doc);
+  S.setUsuario('u1');
+  const r = S.registrarNFProdutividade('pq364', { numero: '4521', retencoes: [{ tributo: 'IRRF', valor: 15 }, { tributo: 'ISS', valor: 50 }, { tributo: 'PIS', valor: 35 }] });
+  const p = st.parcelas.find(x => x.id === 'pq364');
+  const regs = st.retencoesRegistradas.filter(x => x.titulo_id === 'tq364' && !x.cancelada);
+  verificar('v364: grava NF e tributos sem mudar o valor a pagar (mesmo já pago)', r.ok && p.valor === 900 && p.doc === '4521' &&
+    regs.length === 3 && Math.abs(regs.reduce((a, x) => a + x.valor, 0) - 100) < 0.01, JSON.stringify(r));
+  verificar('v364: título passa a contar a NF inteira', st.titulos.find(x => x.id === 'tq364').valor_bruto === 1000);
+  verificar('v364: depois de informado, não falta classificar', !S.nfRetencaoProdutividade('pq364').falta_classificar);
+  st.retencoesRegistradas = st.retencoesRegistradas.filter(x => x.titulo_id !== 'tq364');
+  st.parcelas = st.parcelas.filter(x => x.id !== 'pq364');
+  st.titulos = st.titulos.filter(x => x.id !== 'tq364');
+})();
+
 concluir();

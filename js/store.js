@@ -13063,6 +13063,101 @@ ERP.store = (function () {
       por_tributo: lista.reduce(function (o, r) { o[r.tributo] = Math.round(((o[r.tributo] || 0) + r.valor) * 100) / 100; return o; }, {}),
       em_guia: lista.some(function (r) { return r.guia_id; }) };
   }
+  /* ── NF E RETENÇÃO DO MÉDICO PJ, NA PRODUTIVIDADE (v364) ──
+     Quando a planilha da produtividade traz "Resto à pagar" menor que a
+     produtividade, a diferença é o imposto retido na NF do médico PJ.
+     O título já nasce LÍQUIDO (é o que vai para o médico) e o desconto
+     fica numa linha negativa dentro dele ("Desconto de Tributos NF").
+     O financeiro não via o bruto nem o retido, e o retido não entrava
+     no controle de impostos.
+
+     Aqui: o bruto e o retido saem dessa linha (vale para os lotes já
+     lançados), e o financeiro informa o número da NF e em que tributos
+     o retido se divide. NUNCA muda o valor a pagar — a soma dos
+     tributos tem de bater, ao centavo, com o retido da planilha; o
+     bruto da NF é o a pagar + o retido. */
+  function retidoDaPlanilha(p) {
+    return Math.round((p && p.itens || []).reduce(function (a, i) {
+      return a + (i && i.desconto_nf ? -Number(i.valor || 0) : 0);
+    }, 0) * 100) / 100;
+  }
+  function nfRetencaoProdutividade(parcelaId) {
+    const p = parcela(parcelaId);
+    if (!p) return null;
+    const ret = retidoDaPlanilha(p);
+    const lista = st.retencoesRegistradas.filter(function (r) { return r.titulo_id === p.titulo_id && !r.cancelada; });
+    const registrado = Math.round(lista.reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100;
+    const aPagar = Math.round(p.valor * 100) / 100;
+    return {
+      numero: p.doc || '', tem_arquivo: !!anexoDaParcela(p),
+      retido_planilha: ret, retido_registrado: registrado,
+      bruto: Math.round((aPagar + (ret > 0.004 ? ret : registrado)) * 100) / 100,
+      a_pagar: aPagar,
+      retencoes: lista.map(function (r) { return { tributo: r.tributo, valor: r.valor, em_guia: !!r.guia_id }; }),
+      falta_classificar: ret > 0.004 && Math.abs(ret - registrado) > 0.004,
+      rotulo: ((p.itens || []).find(function (i) { return i && i.desconto_nf; }) || {}).setor || ''
+    };
+  }
+  function registrarNFProdutividade(parcelaId, d) {
+    d = d || {};
+    const p = parcela(parcelaId);
+    if (!p) return { erro: 'Parcela não encontrada.' };
+    if (!pode('pagar')) return { erro: 'Só o financeiro informa a NF e a retenção na conciliação.' };  /* v364: a produtividade não vê nem mexe nisso */
+    if (p.status === 'cancelado') return { erro: 'Parcela cancelada.' };
+    const mudou = [];
+    if (d.numero !== undefined) {
+      const n = String(d.numero || '').trim();
+      if ((p.doc || '') !== n) {
+        const antes = p.doc || '';
+        p.doc = n || null;
+        mudou.push('NF ' + (antes || '—') + ' → ' + (n || '—'));
+      }
+    }
+    if (Array.isArray(d.retencoes)) {
+      const ret = retidoDaPlanilha(p);
+      const limpas = d.retencoes.map(function (r) { return { tributo: r.tributo, valor: Math.round((Number(r.valor) || 0) * 100) / 100 }; })
+        .filter(function (r) { return r.valor > 0.004; });
+      if (limpas.some(function (r) { return !isFinite(r.valor); })) return { erro: 'Valor de tributo inválido.' };
+      const soma = Math.round(limpas.reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100;
+      if (!(ret > 0.004)) {
+        return { erro: 'Este repasse não tem desconto de tributos na planilha — o valor pago é o cheio. ' +
+          'Retenção que muda o valor a pagar se informa pelo botão da NF no contas a pagar.' };
+      }
+      if (Math.abs(soma - ret) > 0.009) {
+        return { erro: 'Os tributos somam ' + U.brl(soma) + ', mas o retido da planilha é ' + U.brl(ret) +
+          '. O valor pago ao médico já saiu com esse desconto — a soma tem de bater ao centavo.' };
+      }
+      const antigas = st.retencoesRegistradas.filter(function (r) { return r.titulo_id === p.titulo_id && !r.cancelada; });
+      if (antigas.some(function (r) { return r.guia_id; })) {
+        return { erro: 'A retenção deste repasse já foi recolhida em guia — cancele a guia antes de mudar.' };
+      }
+      antigas.forEach(function (r) { r.cancelada = true; r.cancelada_em = U.hoje(); });
+      const t = st.titulos.find(function (x) { return x.id === p.titulo_id; });
+      const rat = (p.rateio && p.rateio.length) ? p.rateio : [{ centro: p.centro, pct: 100 }];
+      limpas.forEach(function (r) {
+        st.retencoesRegistradas.push({
+          id: novoId('ret'), tributo: r.tributo, valor: r.valor, titulo_id: p.titulo_id, credor: p.credor,
+          nf_documento: p.doc || '', conta: p.conta,
+          municipio: r.tributo === 'ISS' ? (d.municipio_iss || (t || {}).municipio_iss || '') : '',
+          competencia: p.comp || U.compDe(p.venc),
+          rateio: rat.map(function (x) { return { centro: x.centro, pct: x.pct }; }),
+          guia_id: null, criado_em: new Date(), origem_retencao: 'planilha_produtividade'
+        });
+      });
+      if (t) {
+        /* O título passa a contar a NF inteira; o valor da parcela (o
+           que vai para o médico) não muda. */
+        t.valor_bruto = Math.round((p.valor + soma) * 100) / 100;
+        t.valor_retido = soma;
+        t.retencoes = limpas;
+      }
+      mudou.push('retido ' + U.brl(soma) + ' (' + limpas.map(function (r) { return r.tributo + ' ' + U.brl(r.valor); }).join(', ') + ')');
+    }
+    if (!mudou.length) return { ok: true, mudou: [] };
+    logar('parcela', p.id, 'informou NF/retenção do repasse', mudou.join(' · ') + ' · a pagar ' + U.brl(p.valor) + ' (sem mudança)');
+    return { ok: true, mudou: mudou };
+  }
+
   function informarRetencao(parcelaId, d) {
     d = d || {};
     const p = parcela(parcelaId);
@@ -29000,7 +29095,7 @@ ERP.store = (function () {
     /* Cadastros são gravados direto pela tela (não passam por uma
        função de domínio). Enquanto for assim, ao menos deixam rastro. */
     logarCadastro: logar,
-    gerarParcelas, criarTitulo, podeBaixaManual, baixaManual, baixaManualLote, retencaoADiscriminar, discriminarRetencao, TRIBUTOS_DISCRIMINAVEIS, podeInformarRetencao, retencaoDoTitulo, credorAutomaticoTributo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
+    gerarParcelas, criarTitulo, podeBaixaManual, baixaManual, baixaManualLote, retencaoADiscriminar, discriminarRetencao, TRIBUTOS_DISCRIMINAVEIS, podeInformarRetencao, retencaoDoTitulo, retidoDaPlanilha, nfRetencaoProdutividade, registrarNFProdutividade, credorAutomaticoTributo, importarTitulosLote, conferirImportacaoTitulos, aprovar, reprovar, registrarPagamento, estornar, cancelar,
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,

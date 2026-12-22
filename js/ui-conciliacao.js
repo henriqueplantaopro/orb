@@ -918,6 +918,66 @@ ERP.conciliacao = (function () {
       return Object.assign({}, f, { itens: f.itens.filter(function (i) { return i.linha && naData(i.linha.data); }), soData: true });
     });
   }
+  /* v364: NF E RETENÇÃO DO MÉDICO PJ, NA CONCILIAÇÃO. O financeiro
+     digita o número da NF (sai no "Documento" do contas pagas, que vai
+     para a contabilidade) e, quando a planilha descontou tributos, em
+     quais tributos o retido se divide — vai para o controle de impostos.
+     O valor pago ao médico não muda: a soma tem de bater com o retido. */
+  function abrirNFProdutividade(parcelaId) {
+    const nf = S.nfRetencaoProdutividade(parcelaId);
+    const p = S.todasParcelas().find(function (x) { return x.id === parcelaId; });
+    if (!nf || !p) return;
+    const temRet = nf.retido_planilha > 0.004;
+    const atual = {};
+    nf.retencoes.forEach(function (r) { atual[r.tributo] = (atual[r.tributo] || 0) + r.valor; });
+    const trib = S.TRIBUTOS_DISCRIMINAVEIS || ['IRRF', 'ISS', 'INSS', 'PIS', 'COFINS', 'CSLL'];
+    const emGuia = nf.retencoes.some(function (r) { return r.em_guia; });
+    ERP.app.modal({
+      titulo: 'NF e retenção · ' + U.esc(S.nomeCredorVisivel ? S.nomeCredorVisivel(p) : (p.descricao || '')),
+      fecharTxt: 'Cancelar',
+      corpo:
+        '<label for="nfpj-num">Número da NF</label><input id="nfpj-num" value="' + U.esc(nf.numero) + '" placeholder="ex.: 1234">' +
+        '<div class="ajuda">' + (nf.tem_arquivo ? 'A NF está anexada (pela produtividade). ' : 'Nenhuma NF anexada. ') +
+          'O número sai na coluna Documento do relatório de contas pagas.</div>' +
+        (temRet
+          ? '<div style="margin-top:10px"><div class="resumo-linha"><span>Bruto da NF</span><span class="v">' + U.brl(nf.bruto) + '</span></div>' +
+            '<div class="resumo-linha"><span>Retido (' + U.esc(nf.rotulo || 'desconto da planilha') + ')</span><span class="v">' + U.brl(nf.retido_planilha) + '</span></div>' +
+            '<div class="resumo-linha"><span>A pagar ao médico</span><span class="v"><b>' + U.brl(nf.a_pagar) + '</b></span></div></div>' +
+            '<div class="ajuda">Divida o retido nos tributos da NF — vai para o controle de impostos. O valor a pagar não muda; ' +
+              'a soma tem de dar exatamente ' + U.brl(nf.retido_planilha) + '.</div>' +
+            '<div class="row3">' + trib.map(function (t) {
+              return '<div><label for="nfpj-t-' + t + '">' + t + '</label><input class="num" inputmode="decimal" id="nfpj-t-' + t +
+                '" data-nfpj-trib="' + t + '" value="' + (atual[t] ? U.num(atual[t]) : '') + '"' + (emGuia ? ' disabled' : '') + '></div>';
+            }).join('') + '</div>' +
+            '<div class="ajuda" id="nfpj-soma"></div>' +
+            (emGuia ? '<div class="ajuda erro">A retenção já foi recolhida em guia — só o número da NF pode mudar.</div>' : '')
+          : '<div class="ajuda">A planilha não descontou tributos deste médico: o valor pago é o cheio (' + U.brl(nf.a_pagar) + ').</div>'),
+      aposAbrir: function () {
+        const somar = function () {
+          const el = U.el('nfpj-soma'); if (!el) return;
+          const t = Array.from(document.querySelectorAll('[data-nfpj-trib]')).reduce(function (a, x) { return a + U.parseValor(x.value || '0'); }, 0);
+          const ok = Math.abs(t - nf.retido_planilha) < 0.01;
+          el.className = 'ajuda' + (ok || t === 0 ? '' : ' erro');
+          el.textContent = 'Soma dos tributos: ' + U.brl(t) + (ok ? ' — bate com o retido.' : t ? ' — falta(m) ' + U.brl(nf.retido_planilha - t) + '.' : '');
+        };
+        document.querySelectorAll('[data-nfpj-trib]').forEach(function (x) { x.addEventListener('input', somar); });
+        somar();
+      },
+      acoes: [{ txt: 'Gravar', cls: 'btn-aprovar', fn: function () {
+        const d = { numero: U.val('nfpj-num') };
+        const campos = Array.from(document.querySelectorAll('[data-nfpj-trib]'));
+        const preenchido = campos.some(function (x) { return String(x.value || '').trim() !== ''; });
+        if (temRet && !emGuia && preenchido) {
+          d.retencoes = campos.map(function (x) { return { tributo: x.dataset.nfpjTrib, valor: U.parseValor(x.value || '0') }; });
+        }
+        const r = S.registrarNFProdutividade(parcelaId, d);
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal(); render();
+        ERP.app.aviso(r.mudou.length ? 'Gravado: ' + r.mudou.join(' · ') + '.' : 'Nada mudou.', 'ok');
+      } }]
+    });
+  }
+
   function telaProdutividade(grupos, todosGrupos) {
     const comps = (todosGrupos || grupos).map(function (f) { return f.comp; })
       .filter(function (c, i, a) { return c && a.indexOf(c) === i; }).sort().reverse();
@@ -961,6 +1021,19 @@ ERP.conciliacao = (function () {
               (i.situacao === 'acima' ? '<div class="sub erro">' + U.brl(i.excesso) + ' acima do saldo</div>' : '') +
               (i.combo_ids ? '<div class="sub">PIX único de ' + U.brl(i.combo_total) + ' com ' + (i.combo_ids.length - 1) +
                 ' outro(s) repasse(s) do médico</div>' : '') +
+              /* v364: médico PJ — NF, bruto, retido e a pagar */
+              (function () {
+                const nf = S.nfRetencaoProdutividade(i.parcela.id);
+                if (!nf || !S.pode('pagar')) return '';
+                const pj = S.regimeExigeNota(S.regimeDoCredor(i.parcela.credor));
+                if (!pj && !(nf.retido_planilha > 0.004) && !nf.numero) return '';
+                return '<div class="sub">' + (nf.numero ? 'NF ' + U.esc(nf.numero) : '<span class="erro">NF sem número</span>') +
+                  (nf.retido_planilha > 0.004 || nf.retido_registrado > 0.004
+                    ? ' · bruto ' + U.brl(nf.bruto) + ' · retido ' + U.brl(nf.retido_planilha || nf.retido_registrado) +
+                      ' · a pagar ' + U.brl(nf.a_pagar) +
+                      (nf.falta_classificar ? ' · <span class="erro">tributos não informados</span>' : '')
+                    : '') + '</div>';
+              })() +
               (i.fora_padrao ? '<div class="sub erro">' + pctTxt(i.pct) + ' — fora do padrão de ' + pctTxt(f.padrao.pct) + '</div>'
                 : (i.situacao === 'identificado_parcial' || i.situacao === 'parcial') && i.pct ? '<div class="sub">' + pctTxt(i.pct) + ' do valor</div>' : '') +
             '</td>' +
@@ -973,7 +1046,10 @@ ERP.conciliacao = (function () {
             '<td class="num' + (i.saldo_depois > 0.004 && !i.sem_pagamento ? ' erro' : '') + '">' +
               (i.sem_pagamento ? '—' : U.num(i.saldo_depois)) + '</td>' +
             '<td class="mono sub">' + (i.pago_em ? U.fData(i.pago_em) : '—') + '</td>' +
-            '<td class="acoes">' + (i.situacao === 'acima' && i.linha && !i.conciliada
+            '<td class="acoes">' +
+              (S.pode('pagar') && (S.regimeExigeNota(S.regimeDoCredor(i.parcela.credor)) || S.retidoDaPlanilha(i.parcela) > 0.004)
+                ? '<button class="btn-sm" data-cn-nfpj="' + i.parcela.id + '">NF / retenção</button>' : '') +
+              (i.situacao === 'acima' && i.linha && !i.conciliada
               ? '<button class="btn-sm btn-cancelar" data-cn-pam="' + i.linha.id + '|' + i.parcela.id + '">Registrar pago a mais</button>' : '') +
               ((i.pago_a_mais || []).filter(function (e) { return e.status !== 'resolvido'; }).length
                 ? '<div class="sub erro">pago a mais ' + U.brl(i.pago_a_mais.reduce(function (a, e) { return a + e.resta; }, 0)) + ' em aberto</div>' : '') +
@@ -2400,6 +2476,9 @@ ERP.conciliacao = (function () {
     if (U.el('cn-lancar-lote')) {
       U.el('cn-lancar-lote').addEventListener('click', function () { lancar(Array.from(sel)); });
     }
+    box.querySelectorAll('[data-cn-nfpj]').forEach(function (b) {
+      b.addEventListener('click', function (e) { e.stopPropagation(); abrirNFProdutividade(this.dataset.cnNfpj); });
+    });
     box.querySelectorAll('[data-cn-pam]').forEach(function (b) {
       b.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -2689,5 +2768,5 @@ ERP.conciliacao = (function () {
     });
   }
 
-  return { montar: montar, render: render, buscar: buscar, perguntarRecebimento: perguntarRecebimento };
+  return { montar: montar, render: render, buscar: buscar, perguntarRecebimento: perguntarRecebimento, abrirNFProdutividade: abrirNFProdutividade };
 })();
