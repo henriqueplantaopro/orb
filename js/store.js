@@ -21808,8 +21808,13 @@ ERP.store = (function () {
     const lotes = fechamentosVivosDe(centro, competencia);
     const pv = previsaoDe(centro, competencia);
     const lancado = Math.round(lotes.reduce(function (t, l) { return t + custoDoLote(l); }, 0) * 100) / 100;
+    /* v365: COM FECHAMENTO LANÇADO, O CUSTO É A SOMA DOS FECHAMENTOS.
+       O "Confirmar valor" grava na previsão o repasse só do lote em que
+       foi clicado; com dois lotes no mês (21 médicos + 1 médico, por
+       exemplo), o Resultado mostrava só o menor. A previsão continua
+       valendo para o mês que ainda não tem fechamento. */
     if (pv && pv.status === 'confirmada_prod') {
-      return { status: 'confirmado', valor: pv.produtividade || lancado, lotes: lotes.length };
+      return { status: 'confirmado', valor: lotes.length ? lancado : (pv.produtividade || 0), lotes: lotes.length };
     }
     if (lotes.length) return { status: 'lancado', valor: lancado, lotes: lotes.length };
     return { status: 'previsto',
