@@ -111,8 +111,17 @@ ERP.gerencial = (function () {
         (r.rateio_centros || []).forEach(function (x) { comNota[x.centro + '|' + r.competencia] = true; });
       });
       return S.contasReceber().filter(function (r) {
-        return r.origem === 'previsao' && r.status === 'previsto' && r.competencia && (r.valor_bruto || 0) > 0 &&
-          !comNota[r.centro + '|' + r.competencia];
+        if (!(r.origem === 'previsao' && r.status === 'previsto' && r.competencia && (r.valor_bruto || 0) > 0 &&
+          !comNota[r.centro + '|' + r.competencia])) return false;
+        /* v369: previsão de projeto (ou cliente) INATIVO é resíduo de
+           contrato encerrado — não é faturamento a vir. Eram R$ 1,4 mi
+           em 10/2026 (HMMQ Novaped, IBD SAMU, HMTSM…), que inflavam o
+           gerencial em relação ao Resultado do faturamento. Nota emitida
+           de projeto inativo continua contando: essa é receita real. */
+        const c = D.centro(r.centro);
+        if (!c || c.ativo === false) return false;
+        const cli = D.clientes.find(x => x.id === c.cliente);
+        return !(cli && cli.ativo === false);
       });
     });
   }

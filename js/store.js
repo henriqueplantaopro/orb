@@ -21901,7 +21901,7 @@ ERP.store = (function () {
   function statusFaturamento(f) {
     f = f || {};
     const linhas = esteiraFaturamento({ competencia: f.competencia, centro: f.centro,
-      sem_agrupar: f.sem_agrupar, todos: true });
+      sem_agrupar: f.sem_agrupar, todos: true, incluir_inativos: f.incluir_inativos });
     const out = linhas.map(function (l) {
       const centros = l.eh_grupo ? l.especialidades.map(function (e) { return e.centro; }) : [l.centro];
       /* Recebido é o que o dinheiro diz, não a esteira: se as notas do
@@ -22023,7 +22023,13 @@ ERP.store = (function () {
 
   function resultadoFaturamentoBase(f) {
     f = f || {};
-    return statusFaturamento(f).map(function (l) {
+    /* v369: projeto inativo com NF EMITIDA no mês entra no Resultado —
+       é receita real (a NF 222 do HNSN Navegantes, R$ 128.525,00, em
+       10/2026, ficava fora e o total não batia com o gerencial). Sem
+       nota, o inativo continua escondido, como na esteira. */
+    const base = statusFaturamento(Object.assign({}, f, { incluir_inativos: true }))
+      .filter(function (l) { return f.centro || f.incluir_inativos || !esteiraInativa(l) || l.faturado_bruto > 0; });
+    return base.map(function (l) {
       const c = l.projeto || {};
       const centros = l.eh_grupo ? l.especialidades.map(function (e) { return e.centro; }) : [l.centro];
       const faturamento = l.faturado_bruto > 0 ? l.faturado_bruto : (l.valor || 0);
