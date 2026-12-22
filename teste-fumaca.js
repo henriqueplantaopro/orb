@@ -13901,4 +13901,23 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   c1.ativo = a1; c2.ativo = a2;
 })();
 
+
+// ── v371: ações de faturamento esperando cada pessoa ──
+(function () {
+  const K = '2087-10', C = 'pj03';
+  S.setUsuario('u5');
+  const r0 = S.confirmarFaturamentoProdutividade({ centro: C, competencia: K, faturamento: 50000, produtividade: 0 });
+  const tem = (u, etapa) => { S.setUsuario(u); return S.acoesFaturamentoDoUsuario().some(i => i.centro === C && i.competencia === K && i.etapa === etapa); };
+  verificar('v371: valor confirmado aparece para a produtividade (registrar autorização)', r0.ok && tem('u11', 'confirmado'), JSON.stringify(r0));
+  verificar('v371: valor confirmado não aparece para a assistente', !tem('u1', 'confirmado'));
+  verificar('v371: administrador vê tudo', tem('u5', 'confirmado'));
+  S.setUsuario('u11');
+  const a = S.autorizarFaturamento(C, K, {});
+  verificar('v371: autorizado (e liberado junto) sai da lista da produtividade', a.ok && !tem('u11', 'confirmado') && !tem('u11', 'liberado'), JSON.stringify(a.erro));
+  verificar('v371: liberado aparece para a diretora e a assistente (emitir NF)', tem('u2', 'liberado') && tem('u1', 'liberado'));
+  const item = (S.setUsuario('u1'), S.acoesFaturamentoDoUsuario().find(i => i.centro === C));
+  verificar('v371: item traz valor e o que fazer', item && item.valor === 50000 && /emitir a NF/.test(item.acao), JSON.stringify(item && { v: item.valor, a: item.acao }));
+  S.setUsuario('u1');
+})();
+
 concluir();

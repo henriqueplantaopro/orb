@@ -1658,3 +1658,16 @@ table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
 .gx-esc-p{padding-left:24px}
 .gx-esc-l .sub{font-size:11px;color:#7a8790}
 .gx .gx-cmp td .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* v371: ações de faturamento esperando a pessoa */
+.fa-pend{background:#fff4e5;border:1px solid #f0a030;border-left:5px solid #e67e00;border-radius:8px;padding:10px 12px;margin:0 0 12px}
+.fa-pend-t{font-weight:700;color:#a85a00;font-size:13px;margin-bottom:6px}
+.fa-pend-t .sub{font-weight:400;color:#8a5a20;margin-left:6px}
+.fa-pend-l{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fa-pend-i{background:#fff;border:1px solid #f0c080;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer;color:#3b2a10;text-align:left}
+.fa-pend-i:hover{background:#ffe8c7;border-color:#e67e00}
+.fa-pend-i .sub{color:#8a5a20}
+.fa-pend.piscando{animation:faPisca .5s ease-in-out infinite alternate}
+@keyframes faPisca{from{background:#fff4e5;box-shadow:0 0 0 0 rgba(230,126,0,0)}to{background:#ffd9a0;box-shadow:0 0 0 4px rgba(230,126,0,.35)}}
+tr.es-destaque td{background:#ffe8c7 !important;transition:background .4s}
+.modulo{position:relative}
+.modulo .mod-acao{position:absolute;top:8px;right:8px;width:22px;height:22px;border-radius:50%;background:#e67e00;color:#fff;font-weight:800;font-size:14px;line-height:22px;text-align:center;box-shadow:0 0 0 3px #fff4e5}
