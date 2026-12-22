@@ -1330,14 +1330,21 @@ ERP.conciliacao = (function () {
     document.querySelectorAll('[data-desconc]').forEach(function (b) {
       b.addEventListener('click', function () {
         const id = this.dataset.desconc;
+        /* v362: entrada conciliada com recebimento — desfazer estorna a
+           baixa junto (antes recusava e não havia onde estornar). */
+        const ln = S.st.linhas.find(function (x) { return x.id === id; }) || {};
+        const ehReceb = ln.alvo_tipo === 'receber';
         ERP.app.modal({
           titulo: 'Desfazer a conciliação',
           corpo: '<label>Por quê?</label><input id="dc-motivo" placeholder="ex.: amarrei na linha errada">' +
-            '<div class="ajuda">A linha volta para pendente e pode ser conciliada de novo. ' +
-            'Se houver pagamento liquidado atrás dela, o sistema recusa e explica — nesse caso o ' +
-            'caminho é estornar o pagamento, ou trocar a linha.</div>',
-          acoes: [{ txt: 'Desfazer', cls: 'btn-aprovar', fn: function () {
-            const r = S.desconciliar(id, U.val('dc-motivo'));
+            (ehReceb
+              ? '<div class="ajuda">A linha volta para pendente e <b>o recebimento que ela lançou é estornado</b>: o título volta a ' +
+                'ficar em aberto nesse valor. Entrada lançada pela própria conciliação (sem nota) é cancelada.</div>'
+              : '<div class="ajuda">A linha volta para pendente e pode ser conciliada de novo. ' +
+                'Se houver pagamento liquidado atrás dela, o sistema recusa e explica — nesse caso o ' +
+                'caminho é estornar o pagamento, ou trocar a linha.</div>'),
+          acoes: [{ txt: ehReceb ? 'Desfazer e estornar o recebimento' : 'Desfazer', cls: 'btn-aprovar', fn: function () {
+            const r = ehReceb ? S.estornarRecebimentoDaLinha(id, U.val('dc-motivo')) : S.desconciliar(id, U.val('dc-motivo'));
             if (ERP.app.erroDoRetorno(r)) return;
             ERP.app.fecharModal(); render();
             ERP.app.aviso('Conciliação desfeita — a linha voltou para pendente.', 'ok');

@@ -13792,4 +13792,35 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   S.setUsuario('u8');
 })();
 
+
+// ── v362: estornar recebimento conciliado errado ──
+(function () {
+  S.setUsuario('u1');
+  const st = S.st, b = (D.bancos[0] || {}).id;
+  const nova = id => ({ id: id, origem: 'nota', status: 'faturado', centro: 'pj01', competencia: '2026-11', numero: id,
+    cliente_nome: 'QA 362', vencimento: '2026-12-10', emissao: '2026-11-30', valor_bruto: 1000, valor_liquido: 1000,
+    valor_retido: 0, valor_recebido: 0, retencoes: [], baixas: [], discriminacao: 'QA' });
+  st.receber.push(nova('r362a'), nova('r362b'));
+  st.linhas.push({ id: 'lx362', banco: b, data: '2026-12-12', valor: 1000, entrada: 1000, saida: 0, memo: 'TED QA 362', situacao: 'pendente' });
+  const c = S.conciliar('lx362', { tipo: 'receber', id: 'r362a' });
+  const R = id => st.receber.find(x => x.id === id), L = () => st.linhas.find(x => x.id === 'lx362');
+  verificar('v362: setup — conciliou no título errado', !c.erro && R('r362a').status === 'recebido', JSON.stringify(c));
+  verificar('v362: a baixa guarda a linha', (R('r362a').baixas[0] || {}).linha === 'lx362');
+  verificar('v362: desfazer simples continua recusando', !!S.desconciliar('lx362', 'teste').erro);
+  const e = S.estornarRecebimentoDaLinha('lx362', 'conciliei no título errado');
+  verificar('v362: desfazer + estornar solta a linha e reabre o título', e.ok && L().situacao === 'pendente' &&
+    R('r362a').status === 'faturado' && R('r362a').valor_recebido === 0 && !R('r362a').baixas.length, JSON.stringify(e));
+  const c2 = S.conciliar('lx362', { tipo: 'receber', id: 'r362b' });
+  verificar('v362: reconcilia no título certo', !c2.erro && R('r362b').status === 'recebido');
+  // pela tela de recebidos, baixa antiga (sem linha gravada)
+  delete R('r362b').baixas[0].linha;
+  S.setUsuario('u5');
+  const e2 = S.estornarRecebimento('r362b', false, { indices: [0], motivo: 'teste' });
+  verificar('v362: estorno pelos recebidos libera a linha (baixa antiga, achada por data/conta/valor)',
+    e2.ok && e2.linhas_liberadas === 1 && L().situacao === 'pendente', JSON.stringify(e2));
+  S.setUsuario('u1');
+  st.receber = st.receber.filter(x => x.id.indexOf('r362') !== 0);
+  st.linhas = st.linhas.filter(x => x.id !== 'lx362');
+})();
+
 concluir();
