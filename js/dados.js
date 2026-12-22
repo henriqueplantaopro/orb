@@ -2148,15 +2148,25 @@ ERP.dados = (function () {
      a cada chamada — e a conciliação chama milhares de vezes. O índice
      se refaz quando a lista muda de tamanho; achado que não confere
      (id trocado) cai na varredura antiga. */
+  /* v372: o índice guarda a POSIÇÃO e confere que o cadastro ainda
+     está lá. Guardando o objeto, a lista recarregada do banco com o
+     mesmo tamanho deixava o índice apontando para o cadastro VELHO:
+     editar o fornecedor acusava "já existe cadastro com este
+     documento" (o velho contra o novo) e, quando passava, a edição
+     ia para uma cópia que ninguém mais via. */
   let idxCredor = null, idxCredorTam = -1;
+  const reindexarCredores = function () {
+    idxCredor = new Map(); credores.forEach(function (c, i) { if (c && !idxCredor.has(c.id)) idxCredor.set(c.id, i); });
+    idxCredorTam = credores.length;
+  };
   const credor = id => {
-    if (idxCredorTam !== credores.length) {
-      idxCredor = new Map(); credores.forEach(function (c) { if (c && !idxCredor.has(c.id)) idxCredor.set(c.id, c); });
-      idxCredorTam = credores.length;
-    }
-    const c = idxCredor.get(id);
-    if (c && c.id === id) return c;
-    return credores.find(x => x.id === id) || null;
+    if (idxCredorTam !== credores.length) reindexarCredores();
+    let i = idxCredor.get(id);
+    if (i === undefined) return credores.find(x => x && x.id === id) || null;   // como antes
+    if (credores[i] && credores[i].id === id) return credores[i];
+    reindexarCredores();                                                      // posição velha: refaz
+    i = idxCredor.get(id);
+    return i !== undefined && credores[i] && credores[i].id === id ? credores[i] : null;
   };
   const conta = cod => plano.find(p => p.cod === cod) || null;
   const banco = id => bancos.find(b => b.id === id) || null;

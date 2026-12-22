@@ -1553,11 +1553,14 @@ function cpfValido(seed) {
   // patronal + RAT + terceiros na rescisão
   const l = S.lancarRescisao(f.funcionario.id, a);
   const tits = l.ok ? l.titulo_ids.map(id => S.todasParcelas().find(p => p.titulo_id === id)) : [];
-  const pat = tits.find(p => /INSS patronal/.test(p.descricao));
+  /* v372: a rescisão não gera mais guia (o DP lança as emitidas) — o
+     patronal continua calculado para conferência, sem virar título */
   const esperado = Math.round((a.base_patronal_rescisao * (D.parametrosDP.aliquota_inss_patronal + D.parametrosDP.aliquota_rat_fap + D.parametrosDP.aliquota_terceiros) / 100) * 100) / 100;
-  verificar('rescisão gera INSS patronal + RAT + terceiros sobre saldo + 13º', pat && Math.abs(pat.valor - esperado) < 0.03 && pat.venc.slice(0, 7) === '2027-01', JSON.stringify([pat && pat.valor, esperado, pat && pat.venc]));
+  verificar('v372: rescisão calcula o patronal para conferência', Math.abs(((a.inss_patronal_rescisao || 0) + (a.outros_encargos_rescisao || 0)) - esperado) < 0.03, JSON.stringify([a.inss_patronal_rescisao, esperado]));
+  verificar('v372: rescisão não gera guia nenhuma (só o líquido)', l.ok && tits.every(p => p.tipo_titulo !== 'guia' && !/FGTS|INSS|IRRF/.test(p.descricao)), JSON.stringify(tits.map(p => p.descricao)));
+  const liq = tits[0];
   const cr = S.cancelarRescisao(f.funcionario.id, 'teste', true);
-  verificar('cancelar a rescisão cancela também o título patronal', cr.ok && S.parcela(pat.id).status === 'cancelado', S.parcela(pat.id).status);
+  verificar('cancelar a rescisão cancela o título do líquido', cr.ok && S.parcela(liq.id).status === 'cancelado', S.parcela(liq.id).status);
   S.setUsuario('u8');
 })();
 
@@ -13918,6 +13921,18 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   const item = (S.setUsuario('u1'), S.acoesFaturamentoDoUsuario().find(i => i.centro === C));
   verificar('v371: item traz valor e o que fazer', item && item.valor === 50000 && /emitir a NF/.test(item.acao), JSON.stringify(item && { v: item.valor, a: item.acao }));
   S.setUsuario('u1');
+})();
+
+
+// ── v372: D.credor devolve o cadastro VIVO depois de a lista ser recarregada ──
+(function () {
+  D.credores.push({ id: 'crq372', nome: 'BOLETO PAGO UAITEC', documento: '42378982000108', tipo: 'fornecedor' });
+  const antes = D.credor('crq372');
+  const i = D.credores.findIndex(x => x.id === 'crq372');
+  D.credores[i] = Object.assign({}, antes, { nome: 'UAITEC LTDA' });   // recarregado do banco, mesmo tamanho
+  verificar('v372: depois de recarregar, D.credor traz o cadastro novo (não a cópia velha)', D.credor('crq372') === D.credores[i] && D.credor('crq372').nome === 'UAITEC LTDA');
+  verificar('v372: id inexistente continua devolvendo null', D.credor('nao-existe-372') === null);
+  D.credores.splice(i, 1);
 })();
 
 concluir();
