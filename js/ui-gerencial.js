@@ -93,12 +93,40 @@ ERP.gerencial = (function () {
     if (!(k in memo.dados)) memo.dados[k] = fn();
     return memo.dados[k];
   }
+  /* v367: FATURAMENTO CONFIRMADO SEM NF ENTRA NO GERENCIAL.
+     O valor confirmado pela produtividade vira um "previsto" no a
+     receber; o gerencial só contava nota emitida, e o mês ficava com
+     o custo médico e faturamento zero (o IJF de 10/2026). Entra como
+     receita da competência, com o imposto estimado do projeto, e as
+     telas mostram à parte quanto disso ainda não tem NF. Quando a nota
+     sai, o previsto passa a "substituído" e deixa de contar. */
+  function previstosSemNota() {
+    return cache('prevsn', function () {
+      const comNota = {};
+      S.contasReceber().forEach(function (r) {
+        if (['nota', 'fatura', 'avulso'].indexOf(r.origem) < 0 || ['cancelado', 'substituido'].indexOf(r.status) > -1) return;
+        comNota[r.centro + '|' + r.competencia] = true;
+        (r.rateio_centros || []).forEach(function (x) { comNota[x.centro + '|' + r.competencia] = true; });
+      });
+      return S.contasReceber().filter(function (r) {
+        return r.origem === 'previsao' && r.status === 'previsto' && r.competencia && (r.valor_bruto || 0) > 0 &&
+          !comNota[r.centro + '|' + r.competencia];
+      });
+    });
+  }
+  function receberGerencial() {
+    return cache('recg', function () {
+      return S.contasReceber().concat(previstosSemNota().map(function (r) {
+        return Object.assign({}, r, { origem: 'nota', status: 'faturado', valor_recebido: 0, baixas: [], previsto_sem_nf: true });
+      }));
+    });
+  }
   function dre(de, ate, centros) {
     return cache('dre|' + de + '|' + ate + '|' + (centros ? centros.join(',') : '*'), function () {
       const r = ERP.dreGerencial.calcular({
         plano: D.plano, centros: D.centros, clientes: D.clientes,
         parcelas: S.parcelasComPessoal(S.todasParcelas(), de, ate), pagamentos: S.todosPagamentos(),
-        receber: S.contasReceber(), ativos: S.st.ativos, depreciacaoPorProjeto: S.depreciacaoPorProjeto
+        receber: receberGerencial(), ativos: S.st.ativos, depreciacaoPorProjeto: S.depreciacaoPorProjeto
       }, { de: de, ate: ate, regime: 'competencia', centros: centros || null });
       if (r.erro) return null;
       const l = id => r.linhas.find(x => x.id === id) || { valores: {}, total: 0 };
@@ -109,7 +137,15 @@ ERP.gerencial = (function () {
         porMes[m] = { fat: fat, tax: i, prod: c, direct: d, lucro: fat - i - c - d };
       });
       const fat = rec.total, tax = imp.total, prod = cus.total, direct = dir.total;
-      return { fat: fat, tax: tax, prod: prod, direct: direct, lucro: fat - tax - prod - direct, porMes: porMes };
+      /* quanto do faturamento ainda é previsão confirmada, sem NF */
+      const alvo = centros ? new Set(centros) : null;
+      const semNf = previstosSemNota().reduce(function (t, x) {
+        if (x.competencia < de || x.competencia > ate) return t;
+        if (alvo && !alvo.has(x.centro)) return t;
+        if (!alvo && !(D.centro(x.centro))) return t;
+        return t + (x.valor_bruto || 0);
+      }, 0);
+      return { fat: fat, tax: tax, prod: prod, direct: direct, lucro: fat - tax - prod - direct, porMes: porMes, semNf: Math.round(semNf * 100) / 100 };
     });
   }
   /* Faturamento PREVISTO (previsão confirmada que ainda não virou nota)
@@ -127,10 +163,10 @@ ERP.gerencial = (function () {
   }
   function porProjeto(de, ate) {
     return projetos().map(function (c) {
-      const r = dre(de, ate, [c.id]) || { fat: 0, tax: 0, prod: 0, direct: 0, lucro: 0 };
+      const r = dre(de, ate, [c.id]) || { fat: 0, tax: 0, prod: 0, direct: 0, lucro: 0, semNf: 0 };
       return { id: c.id, name: c.curto || c.nome, client: nomeCliente(c.cliente), clienteId: c.cliente || '',
         fat: r.fat, tax: r.tax, prod: r.prod, direct: r.direct, lucro: r.lucro,
-        margin: r.fat ? r.lucro / r.fat * 100 : 0, previsto: (previstoPorCentro(de, ate)[c.id] || 0) };
+        margin: r.fat ? r.lucro / r.fat * 100 : 0, previsto: r.semNf || 0 };
     }).filter(p => Math.abs(p.fat) + Math.abs(p.prod) + Math.abs(p.direct) + p.previsto > 0.004);
   }
   function porCliente(lista) {
@@ -480,7 +516,7 @@ ERP.gerencial = (function () {
     const ins = insights([
       ruins.length ? ['warning', ruins.length + ' item(ns) da classe A têm margem mais de 5 p.p. abaixo da média: ' + ruins.slice(0, 3).map(x => esc(x.name)).join(', ') + '.', ''] : null,
       arr.some(x => x.lucro < 0) ? ['danger', arr.filter(x => x.lucro < 0).length + ' item(ns) com lucro direto negativo no período.', ''] : null,
-      tot.previsto > 0 ? ['warning', brl(tot.previsto) + ' de faturamento ainda previsto (sem nota) no período — não entra na curva.', ''] : null
+      tot.previsto > 0 ? ['warning', brl(tot.previsto) + ' do faturamento do período é valor confirmado ainda sem NF (marcado com "+prev.").', ''] : null
     ]);
     const w = 900, h = 210, left = 35, base = 170, n = arr.length || 1, step = (w - left - 20) / n;
     const max = Math.max(1, Math.max.apply(null, arr.map(x => Math.max(0, x[k])).concat([1])));
@@ -504,7 +540,7 @@ ERP.gerencial = (function () {
       return '<tr' + (abc.visao === 'projeto' ? ' data-gx-proj="' + x.id + '"' : (x.projetos && x.projetos.length === 1 ? ' data-gx-proj="' + x.projetos[0] + '"' : '')) + '>' +
         '<td>' + (i + 1) + '</td><td><span class="chip class-' + x.cls.toLowerCase() + '">' + x.cls + '</span></td>' +
         '<td title="' + esc(x.name + (abc.visao === 'projeto' ? ' · ' + x.client : '')) + '">' + esc(x.name) +
-          (prev ? ' <span class="chip forecast" title="' + esc('Ainda previsto (sem nota): ' + brl(x.previsto)) + '">+prev.</span>' : '') + '</td>' +
+          (prev ? ' <span class="chip forecast" title="' + esc('Inclui valor confirmado ainda sem NF: ' + brl(x.previsto)) + '">+prev.</span>' : '') + '</td>' +
         '<td class="num">' + num(x.fat) + '</td><td class="num">' + num(x.prod) + '</td><td class="num">' + num(x.tax) + '</td><td class="num">' + num(x.direct) + '</td>' +
         '<td class="num' + (x.lucro < 0 ? ' negative' : '') + '">' + (x.lucro < 0 ? '⚠ ' : '') + num(x.lucro) + '</td>' +
         '<td class="num' + (x.margin < 0 ? ' negative' : '') + '">' + pct(x.margin) + '</td><td class="num">' + pct(x.share) + '</td><td class="num">' + pct(x.cum) + '</td></tr>';
@@ -731,40 +767,111 @@ ERP.gerencial = (function () {
       '</div>';
   }
 
-  function telaProjeto() {
-    const id = f.projeto || (porProjeto(periodo().de, periodo().ate).sort((a, b) => b.fat - a.fat)[0] || {}).id;
-    if (!id) return vazio('Escolha um projeto no filtro acima.');
-    return blocoProjeto(id, false);
+  /* v366: DETALHE COM VISÃO GLOBAL. Sem projeto escolhido, a tela
+     mostra o recorte inteiro (todas as empresas, um CNPJ, um cliente)
+     com o detalhamento clicável por empresa, cliente e projeto. Antes
+     abria sempre no maior projeto, e "Todos" mostrava um só. */
+  const nomeEmpresa = id => { const e = (D.empresas || []).find(x => x.id === id); return e ? (e.apelido || e.nome) : id; };
+  /* Parte da nota que cabe ao recorte: a nota única do grupo (GHC)
+     é dividida pelo valor de cada setor no rateio. */
+  function fracaoNota(r, ids) {
+    const rat = (r.rateio_centros || []).filter(x => x && x.centro);
+    if (rat.length) {
+      const tot = rat.reduce((t, x) => t + (Number(x.valor) || 0), 0);
+      const dentro = rat.filter(x => ids[x.centro]);
+      if (!dentro.length) return 0;
+      if (!(tot > 0)) return dentro.length / rat.length;
+      return dentro.reduce((t, x) => t + (Number(x.valor) || 0), 0) / tot;
+    }
+    return ids[r.centro] ? 1 : 0;
   }
-  function blocoProjeto(id, gaveta) {
-    const c = D.centro(id) || {};
+  function telaProjeto() {
+    if (f.projeto) return blocoRecorte([f.projeto], { unico: f.projeto });
+    const lista = projetos();
+    if (!lista.length) return vazio('Nenhum projeto neste recorte.');
     const p = periodo();
-    /* v354: o período é o do filtro (mês, trimestre, ano, 12 meses ou
-       de/até). O gráfico mostra ao menos 6 meses para dar contexto;
-       os números são só do período. */
+    const proj = porProjeto(p.de, p.ate);
+    let titulo, eyebrow, sub;
+    if (f.cliente) {
+      eyebrow = 'Visão analítica · cliente'; titulo = 'Cliente · ' + nomeCliente(f.cliente);
+      sub = lista.length + ' projeto(s)' + (f.empresa ? ' · ' + nomeEmpresa(f.empresa) : ' · todas as empresas');
+    } else if (f.empresa) {
+      const e = (D.empresas || []).find(x => x.id === f.empresa) || {};
+      eyebrow = 'Visão analítica · empresa'; titulo = 'Empresa · ' + nomeEmpresa(f.empresa);
+      sub = (e.cnpj ? 'CNPJ ' + e.cnpj + ' · ' : '') + lista.length + ' projeto(s)';
+    } else {
+      eyebrow = 'Visão analítica · consolidado'; titulo = 'Visão global · todas as empresas';
+      sub = lista.length + ' projetos · ' + (D.empresas || []).filter(e => e.ativo !== false).length + ' CNPJs';
+    }
+    /* Tabela de detalhamento: cada linha leva ao nível de baixo. */
+    const soma = (rows, chave, nome) => {
+      const g = {};
+      rows.forEach(function (x) {
+        const k = chave(x);
+        const a = g[k] = g[k] || { id: k, name: nome(k, x), fat: 0, tax: 0, prod: 0, direct: 0, lucro: 0, previsto: 0, n: 0 };
+        ['fat', 'tax', 'prod', 'direct', 'lucro', 'previsto'].forEach(c => { a[c] += x[c]; });
+        a.n++;
+      });
+      return Object.keys(g).map(k => g[k]).sort((a, b) => b.fat - a.fat);
+    };
+    const tabela = (tit, rows, attr, rotN) => {
+      if (!rows.length) return '';
+      const tot = rows.reduce((t, x) => { ['fat', 'prod', 'tax', 'direct', 'lucro'].forEach(c => { t[c] += x[c]; }); return t; }, { fat: 0, prod: 0, tax: 0, direct: 0, lucro: 0 });
+      const linha = (x, cls, a) => '<tr' + (cls ? ' class="' + cls + '"' : '') + (a || '') + '><td title="' + esc(x.name) + '">' + esc(x.name) +
+        (x.previsto > 0.004 ? ' <span class="chip forecast" title="inclui valor confirmado ainda sem NF: ' + brl(x.previsto) + '">+ prev. sem NF</span>' : '') + '</td>' +
+        (rotN ? '<td class="num">' + (x.n === undefined ? '' : x.n) + '</td>' : '') +
+        ['fat', 'prod', 'tax', 'direct', 'lucro'].map(c => '<td class="num' + (c === 'lucro' && x[c] < 0 ? ' negative' : '') + '">' + num(x[c]) + '</td>').join('') +
+        '<td class="num">' + (x.fat ? pct(x.lucro / x.fat * 100) : '—') + '</td></tr>';
+      return secao(tit, 'Clique na linha para abrir o detalhe', '<div class="section-body"><table class="gx-t gx-det"><colgroup><col style="width:' + (rotN ? 24 : 30) + '%">' +
+        (rotN ? '<col style="width:6%">' : '') + '<col style="width:12%"><col style="width:12%"><col style="width:11%"><col style="width:11%"><col style="width:12%"><col style="width:12%"></colgroup>' +
+        '<thead><tr><th>' + tit.split(' · ')[0].replace('Por ', '') + '</th>' + (rotN ? '<th class="num">' + rotN + '</th>' : '') +
+        '<th class="num">Faturamento</th><th class="num">Produtividade</th><th class="num">Impostos</th><th class="num">Custos diretos</th><th class="num">Lucro direto</th><th class="num">Margem</th></tr></thead><tbody>' +
+        rows.map(x => linha(x, '', ' ' + attr + '="' + esc(x.id) + '"')).join('') + '</tbody>' +
+        '<tfoot>' + linha(Object.assign({ name: 'Total', previsto: 0 }, tot, { n: undefined }), 'gx-forte') + '</tfoot></table></div>', '', 'gx-largo');
+    };
+    let det = '';
+    if (!f.empresa && !f.cliente) det += tabela('Por empresa (CNPJ)', soma(proj, x => empresaDe(D.centro(x.id)), k => nomeEmpresa(k)), 'data-gx-emp', 'Proj.');
+    if (!f.cliente) det += tabela('Por cliente', soma(proj, x => x.clienteId || '—', (k, x) => x.client), 'data-gx-cli', 'Proj.');
+    det += tabela('Por projeto', proj.slice().sort((a, b) => b.fat - a.fat), 'data-gx-proj-sel', '');
+    return blocoRecorte(lista.map(c => c.id), { titulo: titulo, eyebrow: eyebrow, sub: sub }) + det;
+  }
+  /* Gaveta (Curva ABC etc.): um projeto só. */
+  function blocoProjeto(id, gaveta) { return blocoRecorte([id], { unico: id, gaveta: gaveta }); }
+  function blocoRecorte(idsLista, o) {
+    o = o || {};
+    const unico = o.unico || null, gaveta = !!o.gaveta;
+    const id = unico;
+    const ids = {}; idsLista.forEach(x => { ids[x] = true; });
+    const c = unico ? (D.centro(unico) || {}) : {};
+    const p = periodo();
     const de12 = p.de;
-    const r12 = dre(de12, p.ate, [id]) || { fat: 0, prod: 0, tax: 0, direct: 0, lucro: 0, porMes: {} };
+    const r12 = dre(de12, p.ate, idsLista.length ? idsLista : ['__nenhum__']) || { fat: 0, prod: 0, tax: 0, direct: 0, lucro: 0, porMes: {}, semNf: 0 };
     const nMeses = meses(de12, p.ate).length;
     const ms = meses(nMeses < 6 ? mesAnt(p.ate, 5) : de12, p.ate);
     const rotPer = nMeses === 1 ? U.fComp(p.ate) : U.fComp(de12) + ' a ' + U.fComp(p.ate);
     const fat = [], rec = [];
+    const notas = S.contasReceber().filter(r => NOTA(r) && fracaoNota(r, ids) > 0);
     ms.forEach(function (m) {
       let a = 0, b = 0;
-      S.contasReceber().forEach(function (r) { if (NOTA(r) && r.centro === id && r.competencia === m) { const l = linhaReceber(r); a += l.bruto; b += l.rec; } });
+      notas.forEach(function (r) { if (r.competencia === m) { const fr = fracaoNota(r, ids); const l = linhaReceber(r); a += l.bruto * fr; b += l.rec * fr; } });
       fat.push(a); rec.push(b);
     });
-    const ct = contratos().find(x => (x.c.itens || []).some(i => i.centro === id));
+    const ct = unico ? contratos().find(x => (x.c.itens || []).some(i => i.centro === id)) : null;
     const pr = r12.fat ? r12.prod / r12.fat * 100 : 0;
     const margem = r12.fat ? r12.lucro / r12.fat * 100 : 0;
     const k = '<div class="kpi-grid">' + [
-      kpi('Faturamento · período', brl(r12.fat), null, ms.map(m => (r12.porMes[m] || {}).fat || 0).slice(-7), rotPer),
+      kpi('Faturamento · período', brl(r12.fat), null, ms.map(m => (r12.porMes[m] || {}).fat || 0).slice(-7), rotPer + (r12.semNf > 0.004 ? ' · ' + brl(r12.semNf) + ' sem NF' : '')),
       kpi('Lucro direto', brl(r12.lucro), null, ms.map(m => (r12.porMes[m] || {}).lucro || 0).slice(-7), 'sem rateio'),
       kpi('Margem direta', pct(margem), null, null, rotPer),
       kpi('Custo médico / fat.', pct(pr), null, null, rotPer)
     ].join('') + '</div>';
     const linhaDre = (t, v, forte) => '<tr' + (forte ? ' class="gx-forte"' : '') + '><td>' + t + '</td><td class="num' + (forte ? (v < 0 ? ' negative' : ' positive') : '') + '">' + num(v) + '</td><td class="num">' + (r12.fat ? pct(v / r12.fat * 100) : '—') + '</td></tr>';
     const dreHtml = '<table class="gx-t"><colgroup><col style="width:52%"><col style="width:26%"><col style="width:22%"></colgroup><thead><tr><th>Indicador</th><th class="num">Valor</th><th class="num">% receita</th></tr></thead><tbody>' +
-      linhaDre('Faturamento', r12.fat) + linhaDre('(−) Produtividade médica', r12.prod) + linhaDre('(−) Impostos sobre faturamento', r12.tax) +
+      (r12.semNf > 0.004
+        ? linhaDre('Faturamento', r12.fat) +
+          '<tr class="gx-sub"><td>&nbsp;&nbsp;↳ com NF emitida</td><td class="num">' + num(r12.fat - r12.semNf) + '</td><td class="num">' + (r12.fat ? pct((r12.fat - r12.semNf) / r12.fat * 100) : '—') + '</td></tr>' +
+          '<tr class="gx-sub gx-prev"><td>&nbsp;&nbsp;↳ confirmado, sem NF <span class="chip forecast">previsto</span></td><td class="num">' + num(r12.semNf) + '</td><td class="num">' + (r12.fat ? pct(r12.semNf / r12.fat * 100) : '—') + '</td></tr>'
+        : linhaDre('Faturamento', r12.fat)) + linhaDre('(−) Produtividade médica', r12.prod) + linhaDre('(−) Impostos sobre faturamento', r12.tax) +
       linhaDre('(−) Custos diretos', r12.direct) + linhaDre('<b>Lucro direto</b>', r12.lucro, true) + '</tbody></table><div class="note" style="margin-top:8px">Despesas gerais e administrativas não rateadas neste demonstrativo.</div>';
     const ctHtml = ct ? '<div class="drawer-kpis"><div><b>' + brl(ct.valor) + '</b><small>Valor contratado' + (ct.valorEstimado ? ' (estimado)' : '') + '</small></div><div><b>' + brl(ct.fat) +
       '</b><small>Faturado acumulado</small></div><div><b class="' + (ct.saldo < 0 ? 'negative' : '') + '">' + brl(ct.saldo) + '</b><small>Saldo disponível</small></div></div>' +
@@ -774,20 +881,35 @@ ERP.gerencial = (function () {
     const alertas = [];
     if (ct) ct.alertas.forEach(a => alertas.push(a));
     if (margem < 0) alertas.push(['critical', 'Lucro direto negativo em ' + rotPer + '.']);
-    const aberto = S.contasReceber().filter(r => NOTA(r) && r.centro === id && !quitada(r)).reduce((s, r) => { const l = linhaReceber(r); return s + l.vencido; }, 0);
-    if (aberto > 0) alertas.push(['attention', brl(aberto) + ' vencidos a receber deste projeto.']);
-    const alHtml = alertas.length ? alertas.map(a => '<div><span class="chip ' + a[0] + '">' + (a[0] === 'critical' ? 'Crítico' : 'Atenção') + '</span> ' + esc(a[1]) + '</div>').join('') : '<div class="note">Nenhum alerta para este projeto.</div>';
-    const cab = '<div class="page-head" style="margin-top:2px"><div><div class="eyebrow">Visão analítica · unidade econômica</div><h1>Projeto · ' + esc(c.curto || c.nome || '') + '</h1>' +
-      '<div class="subtitle">' + esc(nomeCliente(c.cliente)) + (ct ? ' · Contrato ' + esc(ct.numero) : '') + ' · ' + esc(((D.empresas || []).find(e => e.id === empresaDe(c)) || {}).apelido || ((D.empresas || []).find(e => e.id === empresaDe(c)) || {}).nome || '') + '</div></div></div>';
+    const aberto = notas.filter(r => !quitada(r)).reduce((s, r) => s + linhaReceber(r).vencido * fracaoNota(r, ids), 0);
+    if (aberto > 0) alertas.push(['attention', brl(aberto) + ' vencidos a receber ' + (unico ? 'deste projeto' : 'neste recorte') + '.']);
+    if (!unico) {
+      const neg = porProjeto(p.de, p.ate).filter(x => ids[x.id] && x.lucro < 0).sort((a, b) => a.lucro - b.lucro);
+      neg.slice(0, 5).forEach(x => alertas.push(['critical', x.name + ': lucro direto de ' + brl(x.lucro) + ' em ' + rotPer + '.']));
+      if (neg.length > 5) alertas.push(['critical', 'e mais ' + (neg.length - 5) + ' projeto(s) com lucro direto negativo.']);
+    }
+    const alHtml = alertas.length ? alertas.map(a => '<div><span class="chip ' + a[0] + '">' + (a[0] === 'critical' ? 'Crítico' : 'Atenção') + '</span> ' + esc(a[1]) + '</div>').join('') : '<div class="note">Nenhum alerta ' + (unico ? 'para este projeto' : 'neste recorte') + '.</div>';
+    /* Caminho de volta: global › empresa › cliente › projeto */
+    const migalha = [];
+    if (f.empresa || f.cliente || f.projeto) migalha.push('<a href="#" data-gx-subir="global">Visão global</a>');
+    if (f.empresa && (f.cliente || f.projeto)) migalha.push('<a href="#" data-gx-subir="empresa">' + esc(nomeEmpresa(f.empresa)) + '</a>');
+    if (f.cliente && f.projeto) migalha.push('<a href="#" data-gx-subir="cliente">' + esc(nomeCliente(f.cliente)) + '</a>');
+    const cab = '<div class="page-head" style="margin-top:2px"><div>' +
+      (migalha.length ? '<div class="gx-migalha">← ' + migalha.join(' › ') + '</div>' : '') +
+      (unico
+        ? '<div class="eyebrow">Visão analítica · unidade econômica</div><h1>Projeto · ' + esc(c.curto || c.nome || '') + '</h1>' +
+          '<div class="subtitle">' + esc(nomeCliente(c.cliente)) + (ct ? ' · Contrato ' + esc(ct.numero) : '') + ' · ' + esc(nomeEmpresa(empresaDe(c))) + '</div>'
+        : '<div class="eyebrow">' + esc(o.eyebrow || '') + '</div><h1>' + esc(o.titulo || '') + '</h1><div class="subtitle">' + esc(o.sub || '') + '</div>') +
+      '</div></div>';
     return (gaveta ? '' : cab) + k +
       '<div class="grid-even">' +
         secao('DRE direto · ' + rotPer, 'Sem rateio de despesas administrativas e gerais', '<div class="section-body">' + dreHtml + '</div>') +
         secao('Faturado x recebido', 'Por competência · notas emitidas' + (nMeses < 6 ? ' · últimos 6 meses para contexto' : ''), '<div class="section-body">' + graficoBarrasLinha(fat, rec, ms.map(rotMes)) +
           '<div class="legend"><span><i class="dot" style="background:#9bb2bf"></i>Faturado</span><span><i class="dot" style="background:#1f3a4d"></i>Recebido</span></div></div>') +
       '</div><div class="grid-even">' +
-        secao('Contrato · consumo e vigência', ct ? 'Início: ' + (ct.ini ? U.fData(ct.ini) : '—') + ' · Fim: ' + (ct.fim ? U.fData(ct.fim) : 'indeterminado') : '', '<div class="section-body">' + ctHtml + '</div>') +
+        (!unico ? secao('Alertas e providências', '', '<div class="section-body note gx-regras">' + alHtml + '</div>') + '</div>' : secao('Contrato · consumo e vigência', ct ? 'Início: ' + (ct.ini ? U.fData(ct.ini) : '—') + ' · Fim: ' + (ct.fim ? U.fData(ct.fim) : 'indeterminado') : '', '<div class="section-body">' + ctHtml + '</div>') +
         secao('Alertas e providências', '', '<div class="section-body note gx-regras">' + alHtml + '</div>') +
-      '</div>';
+      '</div>');
   }
 
   /* ── montagem ────────────────────────────────────────── */
@@ -934,6 +1056,17 @@ ERP.gerencial = (function () {
     const raiz = U.el('gx-raiz');
     raiz.querySelectorAll('[data-gx-ir]').forEach(b => b.addEventListener('click', function () { tela = this.dataset.gxIr; render(); window.scrollTo(0, 0); }));
     raiz.querySelectorAll('[data-gx-proj]').forEach(b => b.addEventListener('click', function () { abrirProjeto(this.dataset.gxProj); }));
+    raiz.querySelectorAll('[data-gx-emp]').forEach(b => b.addEventListener('click', function () { f.empresa = this.dataset.gxEmp; f.cliente = ''; f.projeto = ''; render(); window.scrollTo(0, 0); }));
+    raiz.querySelectorAll('[data-gx-cli]').forEach(b => b.addEventListener('click', function () { f.cliente = this.dataset.gxCli === '—' ? '' : this.dataset.gxCli; f.projeto = ''; render(); window.scrollTo(0, 0); }));
+    raiz.querySelectorAll('[data-gx-proj-sel]').forEach(b => b.addEventListener('click', function () { f.projeto = this.dataset.gxProjSel; render(); window.scrollTo(0, 0); }));
+    raiz.querySelectorAll('[data-gx-subir]').forEach(b => b.addEventListener('click', function (e) {
+      e.preventDefault();
+      const n = this.dataset.gxSubir;
+      if (n === 'global') { f.empresa = ''; f.cliente = ''; f.projeto = ''; }
+      else if (n === 'empresa') { f.cliente = ''; f.projeto = ''; }
+      else f.projeto = '';
+      render(); window.scrollTo(0, 0);
+    }));
     raiz.querySelectorAll('[data-gx-base]').forEach(b => b.addEventListener('click', function () { abc.base = this.dataset.gxBase; render(); }));
     raiz.querySelectorAll('[data-gx-visao]').forEach(b => b.addEventListener('click', function () { abc.visao = this.dataset.gxVisao; render(); }));
     raiz.querySelectorAll('[data-gx-ct]').forEach(b => b.addEventListener('click', function () { contratoSel = +this.dataset.gxCt; render(); }));
