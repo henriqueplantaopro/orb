@@ -1516,7 +1516,7 @@ ERP.dp = (function () {
       titulo: 'Cancelar rescisão — ' + f.nome,
       fecharTxt: 'Voltar',
       corpo: '<label>Motivo</label><textarea id="dp-rc-cancel-motivo" rows="2"></textarea>' +
-        '<div class="ajuda">Cancela o líquido pago e todas as guias desta rescisão (INSS/IRRF, FGTS, pensão, ' +
+        '<div class="ajuda">Cancela o líquido e os títulos que a rescisão gerou (pensão, guias de rescisões antigas, ' +
           'crédito do trabalhador) e reativa ' + U.esc(f.nome) + ' — dá pra lançar uma rescisão nova com os dados certos.</div>',
       acoes: [{ txt: 'Cancelar rescisão', cls: 'btn-recusar', fn: function () {
         const motivo = U.val('dp-rc-cancel-motivo');
@@ -1630,6 +1630,10 @@ ERP.dp = (function () {
           'fechada aqui, e 8% do salário histórico do funcionário nos demais. Corrija o campo acima pelo ' +
           'extrato de FGTS real da Caixa antes de confirmar, principalmente se o histórico salarial ' +
           'cadastrado (aba Funcionários → Reajustar) não cobrir o contrato inteiro.</div>' : '') +
+      /* v372: a rescisão não gera guia — o DP lança as guias emitidas */
+      '<div class="aviso-linha" style="margin-top:10px">Ao confirmar, vai para o contas a pagar só o <b>líquido do funcionário</b> ' +
+        '(e pensão/crédito do trabalhador, se houver). <b>As guias</b> (FGTS rescisório e multa, INSS/IRRF, patronal) ' +
+        '<b>não são geradas</b>: lance as guias emitidas em Envios › Tributos, com o PDF. Os valores acima são só para conferência.</div>' +
       (podeDP() ? '<button class="btn-linha" id="dp-rc-lancar" style="margin-top:10px">Confirmar rescisão e desligar</button>' : '');
 
     if (U.el('dp-rc-multa')) {

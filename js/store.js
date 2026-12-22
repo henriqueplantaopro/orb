@@ -10806,6 +10806,15 @@ ERP.store = (function () {
       .forEach(function (pc) { pc.status = 'previsto'; });
 
     const tituloIds = [r.titulo.id];
+    /* v372: A RESCISÃO NÃO GERA GUIA. O DP emite as guias da rescisão
+       (FGTS rescisório + multa, INSS/IRRF retidos, patronal) e as lança
+       em Pessoal › Envios › Tributos, com o PDF e o valor da guia de
+       verdade. A guia que o sistema calculava ficava AO LADO da real —
+       caso Pedro Henrique: FGTS de R$ 880,00 calculado e R$ 699,48 na
+       guia emitida — e as duas podiam ser pagas. O cálculo continua no
+       termo e no resumo da rescisão, para conferência; só não vira
+       título. (O bloco antigo fica desligado abaixo, para referência.) */
+    if (false) {
     /* INSS e IRRF retidos não são um encargo a mais — são a parte do
        bruto que não vai pro bolso do funcionário, vai pro governo.
        Mesma conta do título principal (4.07, rescisões), não 4.04
@@ -10865,6 +10874,7 @@ ERP.store = (function () {
         tituloIds.push(rpat.titulo.id);
         st.parcelas.filter(function (pc) { return pc.titulo_id === rpat.titulo.id; }).forEach(function (pc) { pc.status = 'previsto'; });
       }
+    }
     }
     /* Pensão alimentícia descontada na rescisão vira título à parte
        pro beneficiário, mesma lógica da folha mensal — sem isso o

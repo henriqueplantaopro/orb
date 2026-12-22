@@ -2042,7 +2042,12 @@ ERP.cadastros = (function () {
         const papel = function (t) { return (t || 'medico') === 'medico' ? 'medico' : 'outro'; };
         const tipoNovo = U.val('cd-tipo') || (c && c.tipo);
         const outro = D.credores.find(function (x) {
-          return x !== c && doc && papel(x.tipo) === papel(tipoNovo) &&
+          /* v372: compara pelo id, não pelo objeto. Com os dados
+             recarregados do banco depois de abrir a tela, o "c" é uma
+             cópia — e o próprio cadastro era acusado de duplicado
+             ("Já existe cadastro de fornecedor com este documento: o
+             mesmo nome"), impedindo corrigir o nome. */
+          return x !== c && !(c && x.id === c.id) && doc && papel(x.tipo) === papel(tipoNovo) &&
             String(x.documento || '').replace(/\D/g, '') === doc; });
         if (outro) return ERP.app.aviso('Já existe cadastro de ' + (papel(tipoNovo) === 'medico' ? 'médico' : 'fornecedor') +
           ' com este documento: ' + outro.nome, 'erro');
@@ -2065,9 +2070,12 @@ ERP.cadastros = (function () {
           delete dados.tipo_chave; delete dados.pix;
         }
         if (c) {
-          Object.keys(dados).forEach(function (k) { c[k] = dados[k]; });
-          S.logarCadastro('cadastro', c.id, 'editou cadastro', (c.nome || c.descricao || c.codigo || ''));
-          c.ativo = U.el('cd-ativo') ? U.el('cd-ativo').checked : true;
+          /* v372: grava no cadastro VIVO (os dados podem ter sido
+             recarregados enquanto a janela estava aberta) */
+          const vivo = D.credor(c.id) || c;
+          Object.keys(dados).forEach(function (k) { vivo[k] = dados[k]; });
+          S.logarCadastro('cadastro', vivo.id, 'editou cadastro', (vivo.nome || vivo.descricao || vivo.codigo || ''));
+          vivo.ativo = U.el('cd-ativo') ? U.el('cd-ativo').checked : true;
         } else {
           dados.id = S.proximoId('cr');
           dados.ativo = true;
