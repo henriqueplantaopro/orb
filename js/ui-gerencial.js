@@ -25,6 +25,8 @@ ERP.gerencial = (function () {
   const venc = { sem: false, sel: [] };
   let abc = { base: 'fat', visao: 'cliente' };
   let contratoSel = 0;
+  /* v368: comparativo — itens escolhidos ('c:<cliente>' ou 'p:<projeto>') */
+  const cmp = { sel: [] };
   let memo = { chave: '', dados: {} };
 
   /* ── formatação ─────────────────────────────────────── */
@@ -912,11 +914,123 @@ ERP.gerencial = (function () {
       '</div>');
   }
 
+  /* ── COMPARATIVO (v368) ──────────────────────────────────
+     O resultado global da empresa (ou do CNPJ do filtro) e, ao lado,
+     os clientes e projetos que a pessoa escolher, com quanto cada um
+     representa do global. A soma da seleção não conta duas vezes um
+     projeto escolhido junto com o cliente dele. */
+  function projetosDaEmpresa() {
+    return D.centros.filter(c => c.tipo === 'projeto' && (!f.empresa || empresaDe(c) === f.empresa));
+  }
+  function idsDoItem(k) {
+    const base = projetosDaEmpresa();
+    if (k.slice(0, 2) === 'c:') return base.filter(c => (c.cliente || '—') === k.slice(2)).map(c => c.id);
+    return base.filter(c => c.id === k.slice(2)).map(c => c.id);
+  }
+  function nomeDoItem(k) {
+    if (k.slice(0, 2) === 'c:') return 'Cliente · ' + nomeCliente(k.slice(2));
+    const c = D.centro(k.slice(2)) || {};
+    return c.curto || c.nome || k.slice(2);
+  }
+  function resultadoDe(ids, de, ate) {
+    const r = ids.length ? dre(de, ate, ids) : null;
+    return r || { fat: 0, prod: 0, direct: 0, tax: 0, lucro: 0, semNf: 0 };
+  }
+  function telaComparar() {
+    const p = periodo();
+    const todos = projetosDaEmpresa().map(c => c.id);
+    const g = resultadoDe(todos, p.de, p.ate);
+    cmp.sel = cmp.sel.filter(k => idsDoItem(k).length);
+    const itens = cmp.sel.map(k => ({ k: k, nome: nomeDoItem(k), r: resultadoDe(idsDoItem(k), p.de, p.ate), n: idsDoItem(k).length }));
+    const uniao = Array.from(new Set([].concat.apply([], cmp.sel.map(idsDoItem))));
+    const selR = resultadoDe(uniao, p.de, p.ate);
+    const resto = {}; ['fat', 'prod', 'direct', 'tax', 'lucro', 'semNf'].forEach(x => { resto[x] = (g[x] || 0) - (selR[x] || 0); });
+    /* Participação: sobre base negativa ou zero a porcentagem perde o
+       sentido (um projeto lucrativo sairia negativo) — mostra "—". */
+    const part = (v, t) => {
+      if (!(t > 0.004)) return '—';
+      const x = v / t * 100;
+      return pct(Math.abs(x) < 0.05 ? 0 : x);
+    };
+    const COLS = [['fat', 'Faturamento'], ['prod', 'Produtividade'], ['direct', 'Custos diretos'], ['tax', 'Impostos'], ['lucro', 'Lucro direto']];
+    const linha = (nome, r, cls, k, sub) => '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td title="' + esc(nome) + '">' + esc(nome) +
+        (sub ? '<div class="sub">' + sub + '</div>' : '') +
+        (r.semNf > 0.004 ? ' <span class="chip forecast" title="inclui ' + brl(r.semNf) + ' confirmado sem NF">+ prev. sem NF</span>' : '') + '</td>' +
+      COLS.map(c => '<td class="num' + (c[0] === 'lucro' && r.lucro < 0 ? ' negative' : '') + '">' + num(r[c[0]]) + '</td>').join('') +
+      '<td class="num">' + (r.fat ? pct(r.lucro / r.fat * 100) : '—') + '</td>' +
+      '<td class="num">' + part(r.fat, g.fat) + '</td><td class="num">' + part(r.lucro, g.lucro) + '</td>' +
+      '<td class="acoes">' + (k ? '<button class="btn-sm" data-gx-cmp-tira="' + esc(k) + '" title="Tirar da comparação">×</button>' : '') + '</td></tr>';
+    const cab = '<thead><tr><th>Recorte</th>' + COLS.map(c => '<th class="num">' + c[1] + '</th>').join('') +
+      '<th class="num">Margem</th><th class="num">% do fat. global</th><th class="num">% do lucro global</th><th></th></tr></thead>';
+    const cols = '<colgroup><col style="width:22%"><col style="width:9.5%"><col style="width:9.5%"><col style="width:9%"><col style="width:9%"><col style="width:9.5%"><col style="width:7%"><col style="width:8.5%"><col style="width:8.5%"><col style="width:4%"></colgroup>';
+    const empNome = f.empresa ? nomeEmpresa(f.empresa) : 'todas as empresas';
+    const avisoLucro = g.lucro > 0.004 ? '' : ' · lucro direto global negativo ou zero: a participação no lucro fica "—"';
+    let corpo = linha('Resultado global · ' + empNome, g, 'gx-forte', '', todos.length + ' projetos');
+    itens.forEach(it => { corpo += linha(it.nome, it.r, '', it.k, it.k.slice(0, 2) === 'c:' ? it.n + ' projeto(s)' : nomeCliente((D.centro(it.k.slice(2)) || {}).cliente)); });
+    if (itens.length > 1) corpo += linha('Seleção (soma, sem duplicar)', selR, 'gx-forte gx-selsoma', '', uniao.length + ' projeto(s)');
+    if (itens.length) corpo += linha('Restante da empresa', resto, 'gx-sub', '', (todos.length - uniao.length) + ' projeto(s)');
+    /* barras: participação no faturamento e no lucro */
+    const barra = (rot, v, t) => {
+      const w = t > 0.004 ? Math.max(0, Math.min(100, v / t * 100)) : 0;
+      return '<div class="gx-cmp-bar"><span class="rot">' + rot + '</span><span class="trilho"><i style="width:' + w + '%"></i></span><b>' + part(v, t) + '</b></div>';
+    };
+    const graf = itens.length ? itens.map(it => '<div class="gx-cmp-item"><div class="nome" title="' + esc(it.nome) + '">' + esc(it.nome) + '</div>' +
+        barra('Faturamento', it.r.fat, g.fat) + barra('Lucro direto', it.r.lucro, g.lucro) + '</div>').join('') +
+        (itens.length > 1 ? '<div class="gx-cmp-item gx-cmp-soma"><div class="nome">Seleção (soma)</div>' + barra('Faturamento', selR.fat, g.fat) + barra('Lucro direto', selR.lucro, g.lucro) + '</div>' : '')
+      : '';
+    const escolher = '<button class="btn primary" id="gx-cmp-add">+ Escolher clientes / projetos</button>' +
+      (cmp.sel.length ? ' <button class="btn" id="gx-cmp-limpa">Limpar seleção</button>' : '');
+    return '<div class="gx-cmp-topo">' + escolher + '<span class="note">Período: ' + esc(p.rot) + ' · ' + esc(empNome) +
+        ' · faturamento inclui valor confirmado ainda sem NF (marcado)' + esc(avisoLucro) + '</span></div>' +
+      secao('Resultado direto · global x selecionados', 'Sem rateio de despesas administrativas e gerais', '<div class="section-body"><table class="gx-t gx-cmp">' + cols + cab + '<tbody>' + corpo + '</tbody></table></div>') +
+      (itens.length ? secao('Quanto representam no resultado global', '', '<div class="section-body">' + graf + '</div>', '', 'gx-largo')
+        : '<div class="gx-vazio" style="margin-top:14px">Escolha clientes ou projetos para comparar com o resultado global.</div>');
+  }
+  function escolherComparacao() {
+    const base = projetosDaEmpresa();
+    const sel = new Set(cmp.sel);
+    const clis = {};
+    base.forEach(c => { const k = c.cliente || '—'; (clis[k] = clis[k] || []).push(c); });
+    const ordem = Object.keys(clis).sort((a, b) => nomeCliente(a).localeCompare(nomeCliente(b), 'pt-BR'));
+    let html = '';
+    ordem.forEach(function (k) {
+      const ps = clis[k].sort((a, b) => (a.curto || a.nome).localeCompare(b.curto || b.nome, 'pt-BR'));
+      const nc = nomeCliente(k);
+      html += '<div class="gx-esc-cli" data-busca="' + esc((nc + ' ' + ps.map(c => c.curto || c.nome).join(' ')).toLowerCase()) + '">' +
+        '<label class="gx-esc-l"><input type="checkbox" data-gx-esc="c:' + esc(k) + '"' + (sel.has('c:' + k) ? ' checked' : '') + '> <b>' + esc(nc) + '</b> <span class="sub">cliente inteiro · ' + ps.length + ' projeto(s)</span></label>' +
+        ps.map(c => '<label class="gx-esc-l gx-esc-p" data-busca="' + esc((nc + ' ' + (c.curto || c.nome)).toLowerCase()) + '"><input type="checkbox" data-gx-esc="p:' + esc(c.id) + '"' + (sel.has('p:' + c.id) ? ' checked' : '') + '> ' + esc(c.curto || c.nome) + '</label>').join('') +
+        '</div>';
+    });
+    ERP.app.modal({
+      titulo: 'Clientes e projetos para comparar', largo: true, fecharTxt: 'Cancelar',
+      corpo: '<input id="gx-esc-busca" placeholder="Buscar cliente ou projeto…" style="width:100%;margin-bottom:8px">' +
+        '<div class="note" style="margin-bottom:6px">Marque o cliente inteiro ou projetos soltos. A soma da seleção não conta duas vezes o mesmo projeto.</div>' +
+        '<div class="gx-esc">' + html + '</div>',
+      acoes: [{ txt: 'Comparar', cls: 'btn-aprovar', fn: function () {
+        cmp.sel = Array.from(document.querySelectorAll('#modal-fundo [data-gx-esc]')).filter(x => x.checked).map(x => x.dataset.gxEsc);
+        ERP.app.fecharModal(true);
+        render();
+      } }],
+      aposAbrir: function () {
+        U.el('gx-esc-busca').addEventListener('input', function () {
+          const q = this.value.trim().toLowerCase();
+          document.querySelectorAll('#modal-fundo .gx-esc-cli').forEach(function (b) {
+            const algum = !q || b.dataset.busca.indexOf(q) > -1;
+            b.style.display = algum ? '' : 'none';
+            b.querySelectorAll('.gx-esc-p').forEach(l => { l.style.display = !q || l.dataset.busca.indexOf(q) > -1 || nomeBate(b, q) ? '' : 'none'; });
+          });
+        });
+        const nomeBate = (b, q) => (b.querySelector('b').textContent || '').toLowerCase().indexOf(q) > -1;
+        U.el('gx-esc-busca').focus();
+      }
+    });
+  }
+
   /* ── montagem ────────────────────────────────────────── */
   const TITULOS = { executivo: 'Painel executivo', abc: 'Curva ABC · faturamento e lucro direto', recebimentos: 'Faturado x recebido',
-    contratos: 'Consumo dos contratos', fluxo: 'Fluxo de caixa projetado · 13 semanas', projeto: 'Detalhe de projeto' };
+    contratos: 'Consumo dos contratos', fluxo: 'Fluxo de caixa projetado · 13 semanas', projeto: 'Detalhe de projeto', comparar: 'Comparativo · global x clientes e projetos' };
   const NAV = [['Visão gerencial'], ['executivo', '▦', 'Painel executivo'], ['abc', '◒', 'Curva ABC'], ['recebimentos', '↗', 'Faturado x recebido'],
-    ['contratos', '▤', 'Consumo dos contratos'], ['fluxo', '⌁', 'Fluxo de caixa · 13 sem.'], ['Análise'], ['projeto', '◫', 'Detalhe de projeto']];
+    ['contratos', '▤', 'Consumo dos contratos'], ['fluxo', '⌁', 'Fluxo de caixa · 13 sem.'], ['Análise'], ['projeto', '◫', 'Detalhe de projeto'], ['comparar', '⇄', 'Comparativo']];
 
   function filtros() {
     const projs = D.centros.filter(c => c.tipo === 'projeto' && (!f.empresa || empresaDe(c) === f.empresa) && (!f.cliente || c.cliente === f.cliente))
@@ -933,7 +1047,7 @@ ERP.gerencial = (function () {
             '<div class="field"><label>Até</label><input type="month" id="gx-ate" value="' + (f.ate || f.de || f.comp || U.mesAtual()) + '" style="width:140px"></div>'
           : '<div class="field"><label>' + (f.tipo === '12m' ? 'Até a competência' : 'Competência') + '</label><input type="month" id="gx-comp" value="' + (f.comp || U.mesAtual()) + '" style="width:140px"></div>')) +
       '<div class="field"><label>Empresa</label><select id="gx-emp" data-sem-busca><option value="">Todas</option>' + emps.map(e => '<option value="' + e.id + '"' + (f.empresa === e.id ? ' selected' : '') + '>' + esc(e.apelido || e.nome) + '</option>').join('') + '</select></div>' +
-      (tela === 'fluxo' ? '' : '<div class="field search"><label>Cliente</label><select id="gx-cli"><option value="">Todos</option>' + clis.map(c => '<option value="' + c.id + '"' + (f.cliente === c.id ? ' selected' : '') + '>' + esc(c.apelido || c.nome) + '</option>').join('') + '</select></div>' +
+      (tela === 'fluxo' || tela === 'comparar' ? '' : '<div class="field search"><label>Cliente</label><select id="gx-cli"><option value="">Todos</option>' + clis.map(c => '<option value="' + c.id + '"' + (f.cliente === c.id ? ' selected' : '') + '>' + esc(c.apelido || c.nome) + '</option>').join('') + '</select></div>' +
       '<div class="field search"><label>Projeto</label><select id="gx-proj"><option value="">Todos</option>' + projs.map(c => '<option value="' + c.id + '"' + (f.projeto === c.id ? ' selected' : '') + '>' + esc(c.curto || c.nome) + '</option>').join('') + '</select></div>') +
       '<div class="actions"><button class="btn" id="gx-excel">⇩ Exportar Excel</button><button class="btn primary" id="gx-pdf">⇩ Exportar PDF</button></div></div>';
   }
@@ -946,7 +1060,7 @@ ERP.gerencial = (function () {
     let corpo;
     try {
       corpo = tela === 'executivo' ? telaExecutivo() : tela === 'abc' ? telaABC() : tela === 'recebimentos' ? telaRecebimentos()
-        : tela === 'contratos' ? telaContratos() : tela === 'fluxo' ? telaFluxo() : telaProjeto();
+        : tela === 'contratos' ? telaContratos() : tela === 'fluxo' ? telaFluxo() : tela === 'comparar' ? telaComparar() : telaProjeto();
     } catch (e) {
       console.error(e);
       corpo = vazio('Não foi possível montar este relatório: ' + e.message);
@@ -1089,6 +1203,9 @@ ERP.gerencial = (function () {
     on('gx-cli', 'change', function () { f.cliente = this.value; f.projeto = ''; render(); });
     on('gx-proj', 'change', function () { f.projeto = this.value; render(); });
     on('gx-excel', 'click', exportar);
+    on('gx-cmp-add', 'click', escolherComparacao);
+    on('gx-cmp-limpa', 'click', function () { cmp.sel = []; render(); });
+    raiz.querySelectorAll('[data-gx-cmp-tira]').forEach(b => b.addEventListener('click', function () { const k = this.dataset.gxCmpTira; cmp.sel = cmp.sel.filter(x => x !== k); render(); }));
     on('gx-pdf', 'click', function () {
       /* A4 deitado só nesta impressão: um @page fixo no CSS mudaria
          a impressão de todo o resto do sistema. */
@@ -1111,5 +1228,5 @@ ERP.gerencial = (function () {
   }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') fecharGaveta(); });
 
-  return { render: render, abrirProjeto: abrirProjeto, _calc: { venc: venc, escolherVencidos: escolherVencidos, porProjeto: porProjeto, faturadoRecebido: faturadoRecebido, contratos: contratos, fluxo13: fluxo13, aging: aging, periodo: periodo, filtro: f } };
+  return { render: render, abrirProjeto: abrirProjeto, _calc: { cmp: cmp, telaComparar: telaComparar, venc: venc, escolherVencidos: escolherVencidos, porProjeto: porProjeto, faturadoRecebido: faturadoRecebido, contratos: contratos, fluxo13: fluxo13, aging: aging, periodo: periodo, filtro: f } };
 })();
