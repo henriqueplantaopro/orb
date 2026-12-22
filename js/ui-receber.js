@@ -530,6 +530,9 @@ ERP.receber = (function () {
             ? '<button class="btn-sm btn-pagar" data-baixar="' + r.id + '">Baixar</button>' : '') +
             (S.podeEditarReceber(r)
               ? '<button class="btn-sm" data-editar-rec="' + r.id + '">' + (r.status === 'recebido' ? 'Competência' : 'Editar') + '</button>' : '') +
+            /* v362: estornar o recebimento (baixa errada, conciliação errada) */
+            ((r.baixas || []).length && S.pode('estornar')
+              ? '<button class="btn-sm" data-estornar-rec="' + r.id + '" title="desfaz a baixa e devolve a linha do extrato para pendente">Estornar recebimento</button>' : '') +
             /* v264: ver a nota — o arquivo anexado ou, sem ele (nota
                importada do TXT/XML da prefeitura), o espelho. */
             (ERP.espelhoNfse && ERP.espelhoNfse.temNota(r)
@@ -602,7 +605,40 @@ ERP.receber = (function () {
     U.el('rc-saida').querySelectorAll('[data-editar-rec]').forEach(function (b) {
       b.addEventListener('click', function () { abrirEditar(this.dataset.editarRec); });
     });
+    U.el('rc-saida').querySelectorAll('[data-estornar-rec]').forEach(function (b) {
+      b.addEventListener('click', function () { abrirEstorno(this.dataset.estornarRec); });
+    });
     ligarVinculos();
+  }
+
+  /* v362: ESTORNAR RECEBIMENTO. Mostra cada baixa (data, valor, conta)
+     para escolher qual sai; a linha do extrato que a gerou volta para
+     pendente, pronta para ser conciliada no título certo. */
+  function abrirEstorno(id) {
+    const r = S.contasReceber().find(function (x) { return x.id === id; });
+    if (!r || !(r.baixas || []).length) return;
+    const nomeBanco = function (b) { const x = D.bancos.find(function (k) { return k.id === b; }); return x ? x.nome : '—'; };
+    ERP.app.modal({
+      titulo: 'Estornar recebimento · ' + (r.numero ? 'NF ' + r.numero : '') + ' · ' + U.esc(r.cliente_nome || ''),
+      corpo: '<div class="ajuda">Escolha a baixa que sai. O título volta a ficar em aberto nesse valor e a linha do extrato ' +
+          'que deu a baixa volta para pendente na conciliação.</div>' +
+        '<table class="rel"><thead><tr><th></th><th>Data</th><th>Conta</th><th class="num">Valor (R$)</th><th>Por</th></tr></thead><tbody>' +
+        r.baixas.map(function (b, i) {
+          return '<tr><td><input type="checkbox" data-est-idx="' + i + '"' + (i === r.baixas.length - 1 ? ' checked' : '') + '></td>' +
+            '<td>' + U.fData(b.data) + '</td><td>' + U.esc(nomeBanco(b.banco)) + '</td><td class="num">' + U.num(b.valor) + '</td>' +
+            '<td class="sub">' + U.esc(b.usuario || '') + '</td></tr>';
+        }).join('') + '</tbody></table>' +
+        '<label for="rce-est-mot">Motivo</label><input id="rce-est-mot" placeholder="ex.: conciliei no título errado">',
+      acoes: [{ txt: 'Estornar', cls: 'btn-aprovar', fn: function () {
+        const idx = Array.from(document.querySelectorAll('#modal-fundo [data-est-idx]')).filter(function (x) { return x.checked; })
+          .map(function (x) { return +x.dataset.estIdx; });
+        if (!U.val('rce-est-mot')) return ERP.app.aviso('Diga o motivo do estorno.', 'erro');
+        const res = S.estornarRecebimento(id, false, { indices: idx, motivo: U.val('rce-est-mot') });
+        if (ERP.app.erroDoRetorno(res)) return;
+        ERP.app.fecharModal(); render();
+        ERP.app.aviso('Estornado ' + U.brl(res.estornado) + (res.linhas_liberadas ? ' — a linha do extrato voltou para pendente.' : '.'), 'ok');
+      } }]
+    });
   }
 
   function abrirEditar(id) {

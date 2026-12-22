@@ -18304,7 +18304,7 @@ ERP.store = (function () {
       /* A conta do extrato é a conta do crédito: é a única hora em que
          o sistema sabe com certeza onde o dinheiro entrou. */
       const r = receberBaixa(alvo.id, { data: l.data, valor: Math.abs(l.valor),
-        banco: l.banco, decisao: alvo.decisao, retencoes_reais: alvo.retencoes_reais });
+        banco: l.banco, decisao: alvo.decisao, retencoes_reais: alvo.retencoes_reais, linha: l.id });
       if (r.erro) return r;
       if (r.decidir) return r;   // devolve pra tela perguntar antes de marcar como conciliado
     } else {
@@ -24908,7 +24908,7 @@ ERP.store = (function () {
        banco, a baixa ficava sem conta e o valor não entrava em saldo
        nenhum — caía em "recebido sem conta". Os outros dois caminhos
        do extrato já gravavam. */
-    const baixa = receberBaixa(criado.receber.id, { data: l.data, valor: valor, banco: l.banco });
+    const baixa = receberBaixa(criado.receber.id, { data: l.data, valor: valor, banco: l.banco, linha: l.id });
     if (baixa.erro) return baixa;
     l.situacao = 'conciliado';
     l.alvo_tipo = 'receber';
@@ -25997,7 +25997,7 @@ ERP.store = (function () {
 
     r.baixas = r.baixas || [];
     r.baixas.push({ data: data, valor: valor, banco: d.banco || null,
-                    usuario: usuario().nome, em: U.hoje() });
+                    usuario: usuario().nome, em: U.hoje(), linha: d.linha || null });
     r.valor_recebido = Math.round((jaRecebido + valor) * 100) / 100;
     r.recebido_em = data;
     const restaLiquido = Math.round((r.valor_liquido - r.valor_recebido) * 100) / 100;
@@ -26099,13 +26099,21 @@ ERP.store = (function () {
 
   /* Estorno da baixa: desfaz a última, ou todas. Não apaga histórico —
      o log guarda o que houve. */
-  function estornarRecebimento(id, tudo) {
+  function estornarRecebimento(id, tudo, opcoes) {
+    opcoes = opcoes || {};
     const r = st.receber.find(function (x) { return x.id === id; });
     if (!r) return { erro: 'Título não encontrado.' };
-    if (!pode('estornar')) return { erro: 'Seu perfil não estorna recebimento.' };
+    if (!pode('estornar') && !(opcoes._interno && pode('pagar'))) return { erro: 'Seu perfil não estorna recebimento.' };
     const bx = r.baixas || [];
     if (!bx.length) return { erro: 'Este título não tem baixa para estornar.' };
-    const tiradas = tudo ? bx.splice(0, bx.length) : [bx.pop()];
+    /* v362: dá para escolher QUAIS baixas (índices) — a tela de
+       recebidos mostra cada uma; a conciliação estorna a da linha. */
+    let idx;
+    if (Array.isArray(opcoes.indices)) idx = opcoes.indices.filter(function (i) { return i >= 0 && i < bx.length; });
+    else idx = tudo ? bx.map(function (b, i) { return i; }) : [bx.length - 1];
+    if (!idx.length) return { erro: 'Escolha a baixa a estornar.' };
+    const tiradas = bx.filter(function (b, i) { return idx.indexOf(i) > -1; });
+    r.baixas = bx.filter(function (b, i) { return idx.indexOf(i) < 0; });
     const volta = tiradas.reduce(function (s2, b) { return s2 + b.valor; }, 0);
     r.valor_recebido = Math.round(((r.valor_recebido || 0) - volta) * 100) / 100;
     /* O ajuste de retenção é desfeito sempre que o recebido deixa de
@@ -26114,10 +26122,11 @@ ERP.store = (function () {
        segunda cobre o bruto e o sistema zera a retenção; estornando
        os 600, sobravam 400 recebidos e a retenção continuava zerada,
        e o título passava a afirmar uma retenção que não existiu. */
-    if (r.valor_recebido <= 0.004) {
-      r.valor_recebido = 0; r.recebido_em = null;
+    if (r.valor_recebido <= 0.004 || !r.baixas.length) {
+      r.valor_recebido = Math.max(0, r.valor_recebido); if (!r.baixas.length) r.valor_recebido = 0;
+      r.recebido_em = null;
     } else {
-      r.recebido_em = bx[bx.length - 1].data;
+      r.recebido_em = r.baixas[r.baixas.length - 1].data;
     }
     if (r.divergencia_retencao && r.valor_recebido < (r.valor_bruto || 0) - 0.004) {
       r.valor_retido = r.divergencia_retencao.retido_previsto;
@@ -26132,9 +26141,78 @@ ERP.store = (function () {
     }
     r.glosa_real = 0;
     r.status = 'faturado';
+    /* v362: a linha do extrato que deu a baixa volta a pendente — senão
+       ficava "conciliada" apontando para um recebimento que não existe
+       mais, e o crédito sumia das duas telas. */
+    const liberadas = [];
+    if (!opcoes.manterLinhas) {
+      tiradas.forEach(function (b) {
+        const l = linhaDaBaixa(r, b);
+        if (!l || liberadas.indexOf(l.id) > -1) return;
+        const outros = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x) { return x && x !== r.id; });
+        const outrosComBaixa = outros.some(function (oid) {
+          const o = st.receber.find(function (x) { return x.id === oid; });
+          return o && (o.baixas || []).some(function (b2) { return linhaDaBaixa(o, b2) === l; });
+        });
+        if (outrosComBaixa) return;
+        l.situacao = 'pendente'; l.alvo_tipo = null; l.alvo_id = null; l.alvo_ids = null;
+        l.observacao = ((l.observacao || '') + ' · recebimento estornado').trim();
+        logar('extrato', l.id, 'desconciliou', U.brl(l.valor) + ' — recebimento estornado');
+        liberadas.push(l.id);
+      });
+    }
     logar('conta_receber', r.id, 'estornou recebimento', U.brl(volta) +
-      (tudo ? ' (todas as baixas)' : ''));
-    return { ok: true, estornado: Math.round(volta * 100) / 100 };
+      (tiradas.length > 1 ? ' (' + tiradas.length + ' baixas)' : '') + (opcoes.motivo ? ' — ' + opcoes.motivo : ''));
+    return { ok: true, estornado: Math.round(volta * 100) / 100, linhas_liberadas: liberadas.length };
+  }
+  /* A linha do extrato que deu esta baixa: a gravada (v362) ou, nas
+     baixas antigas, a linha conciliada com este título na mesma data,
+     no mesmo banco e com o mesmo valor. */
+  function linhaDaBaixa(r, b) {
+    if (b.linha) return st.linhas.find(function (l) { return l.id === b.linha && l.situacao === 'conciliado'; }) || null;
+    return st.linhas.find(function (l) {
+      if (l.situacao !== 'conciliado' || l.alvo_tipo !== 'receber') return false;
+      const alvos = [l.alvo_id].concat(l.alvo_ids || []);
+      return alvos.indexOf(r.id) > -1 && l.data === b.data && (l.banco || null) === (b.banco || null) &&
+        (alvos.length > 1 || Math.abs(Math.abs(l.valor) - b.valor) < 0.01);
+    }) || null;
+  }
+  /* v362: DESFAZER A CONCILIAÇÃO DE UM RECEBIMENTO. A linha recusava
+     ("estorne o recebimento primeiro") e a tela de recebidos não tinha
+     estorno — sem saída. Agora estorna a(s) baixa(s) que ESTA linha
+     deu e solta a linha. O título lançado pela própria conciliação
+     (entrada sem nota) é cancelado junto. */
+  function estornarRecebimentoDaLinha(linhaId, motivo) {
+    if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
+    if (!motivo) return { erro: 'Diga por que está desfazendo a conciliação.' };
+    const l = st.linhas.find(function (x) { return x.id === linhaId; });
+    if (!l || l.situacao !== 'conciliado' || l.alvo_tipo !== 'receber') return { erro: 'Esta linha não está conciliada com recebimento.' };
+    const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+    const plano = [];
+    for (let k = 0; k < alvos.length; k++) {
+      const r = st.receber.find(function (x) { return x.id === alvos[k]; });
+      if (!r) continue;
+      const idx = [];
+      (r.baixas || []).forEach(function (b, i) { if (linhaDaBaixa(r, b) === l) idx.push(i); });
+      if (!idx.length && (r.baixas || []).length) {
+        return { erro: 'Não achei a baixa desta linha em ' + (r.numero ? 'NF ' + r.numero : 'um título') +
+          '. Estorne pela tela de recebidos (botão "Estornar recebimento").' };
+      }
+      if (idx.length) plano.push({ r: r, idx: idx });
+    }
+    plano.forEach(function (x) { estornarRecebimento(x.r.id, false, { indices: x.idx, manterLinhas: true, _interno: true, motivo: motivo }); });
+    const res = desconciliar(l.id, motivo);
+    if (res.erro) return res;
+    let cancelados = 0;
+    plano.forEach(function (x) {
+      const r = x.r;
+      if (r.origem === 'avulso' && /Lançado pela conciliação/.test(r.observacao || '') && !(r.baixas || []).length) {
+        r.status = 'cancelado'; r.motivo_cancelamento = 'conciliação desfeita: ' + motivo;
+        logar('conta_receber', r.id, 'cancelou', 'entrada lançada pela conciliação desfeita — ' + motivo);
+        cancelados++;
+      }
+    });
+    return { ok: true, estornados: plano.length, cancelados: cancelados };
   }
 
   /* ── consultas ──────────────────────────────────────────*/
@@ -28924,7 +29002,7 @@ ERP.store = (function () {
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
-    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, editarReceber,
+    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, estornarRecebimentoDaLinha, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
     vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento, parcelasHistoricoPagas, arquivosHistorico, alterarValorFaturamento,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,
