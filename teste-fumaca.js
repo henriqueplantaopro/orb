@@ -13869,4 +13869,18 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v365: sem fechamento, vale a produtividade da previsão', S.statusProdutividade(C, K).valor === 14504.53);
 })();
 
+
+// ── v366: nota única do grupo (rateio em valor, sem pct) é dividida pelo valor de cada setor ──
+(function () {
+  const DRE = sandbox.window.ERP.dreGerencial;
+  const dados = { plano: D.plano, centros: D.centros, clientes: D.clientes, parcelas: [], pagamentos: [], ativos: [],
+    receber: [{ id: 'nq366', origem: 'nota', status: 'faturado', competencia: '2083-11', centro: 'pj01', valor_bruto: 1000, valor_retido: 0,
+      rateio_centros: [{ centro: 'pj01', valor: 300, base: 300 }, { centro: 'pj02', valor: 700, base: 700 }] }] };
+  const rec = (cs) => { const r = DRE.calcular(dados, { de: '2083-11', ate: '2083-11', regime: 'competencia', centros: cs });
+    return ((r.linhas || []).find(x => x.id === 'receita') || {}).total; };
+  verificar('v366: setor 1 da nota única fica com a parte dele', Math.abs(rec(['pj01']) - 300) < 0.01, rec(['pj01']));
+  verificar('v366: setor 2 da nota única fica com a parte dele', Math.abs(rec(['pj02']) - 700) < 0.01, rec(['pj02']));
+  verificar('v366: o grupo inteiro soma a nota', Math.abs(rec(['pj01', 'pj02']) - 1000) < 0.01);
+})();
+
 concluir();

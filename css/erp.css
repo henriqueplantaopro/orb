@@ -1627,3 +1627,13 @@ table.pr-lotes tr.pr-naoconf > td { background: var(--amber-bg); }
 .gv-t .gv-nome{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gv-t tr.gv-pai td{font-weight:600;background:#f6f8f9}
 .gv-t tr.gv-filho td.gv-nome{padding-left:22px;color:#46545e}
+/* v366: detalhe com visão global — caminho de volta e linhas que abrem o nível de baixo */
+.gx .gx-migalha{font-size:12px;margin-bottom:6px;color:#596771}
+.gx .gx-migalha a{color:#1f3a4d;text-decoration:none;font-weight:600}
+.gx .gx-migalha a:hover{text-decoration:underline}
+.gx .gx-t tbody tr[data-gx-emp],.gx .gx-t tbody tr[data-gx-cli],.gx .gx-t tbody tr[data-gx-proj-sel]{cursor:pointer}
+.gx .section.gx-largo{margin-top:16px}
+.gx .gx-det tfoot td{font-weight:700;background:#f4f6f7}
+.gx .gx-det .chip{font-size:9px;padding:1px 5px}
+.gx .gx-t tr.gx-sub td{color:#596771;font-size:10px;padding-top:5px;padding-bottom:5px}
+.gx .gx-t tr.gx-prev td{font-style:italic}

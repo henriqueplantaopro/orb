@@ -226,9 +226,17 @@
 
       /* A receita pode estar rateada entre projetos (nota única do
          HGB cobrindo várias especialidades). */
-      const linhas = (r.rateio_centros && r.rateio_centros.length)
-        ? r.rateio_centros.map(function (x) {
-            return { centro: x.centro, pct: Number(x.pct) || 0 };
+      /* v366: o rateio é gravado em VALOR por setor (o faturamento não
+         grava `pct`). Lendo só `pct`, os setores ficavam com zero e o
+         último levava a nota inteira — a NF única do GHC aparecia toda
+         numa especialidade. Sem `pct`, a proporção sai dos valores. */
+      const rat = (r.rateio_centros || []).filter(function (x) { return x && x.centro; });
+      const temPct = rat.some(function (x) { return Number(x.pct) > 0; });
+      const somaV = rat.reduce(function (t, x) { return t + (Number(x.valor) || 0); }, 0);
+      const linhas = rat.length
+        ? rat.map(function (x) {
+            return { centro: x.centro, pct: temPct ? (Number(x.pct) || 0)
+              : (somaV > 0 ? (Number(x.valor) || 0) / somaV * 100 : 100 / rat.length) };
           })
         : [{ centro: r.centro, pct: 100 }];
 
