@@ -339,6 +339,8 @@ ERP.app = (function () {
     /* A home mostra só o que o perfil vê: o estoquista entra e encontra
        Estoque, Compras e Cadastros — nada financeiro. */
     const meus = MODULOS.filter(function (m) { return S.veModulo(m.id); });
+    let nAcoesFat = 0;
+    try { nAcoesFat = S.acoesFaturamentoDoUsuario ? S.acoesFaturamentoDoUsuario().length : 0; } catch (e) { nAcoesFat = 0; }
     U.el('grade-modulos').innerHTML = (meus.length ? meus : MODULOS).map(function (m) {
       const livre = m.estado === 'ativo';
       return '<button class="modulo" data-mod="' + m.id + '"' + (livre ? '' : ' disabled') + '>' +
@@ -348,6 +350,9 @@ ERP.app = (function () {
         /* Modulo cujo dado nao carregou do banco: o cartao avisa.
            Sem isto ele abria vazio, indistinguivel de "nao ha nada
            cadastrado" -- e a pessoa recadastraria tudo. */
+        /* v371: exclamação laranja onde há ação esperando a pessoa */
+        (m.id === 'faturamento' && livre && nAcoesFat > 0
+          ? '<span class="mod-acao" title="' + nAcoesFat + ' faturamento(s) esperando uma ação sua">!</span>' : '') +
         (moduloDegradado(m.id)
           ? '<span class="est" style="background:var(--red);color:#fff">sem gravar</span>' : '') +
       '</button>';
@@ -421,6 +426,8 @@ ERP.app = (function () {
         if (ERP.faturamento && ERP.faturamento.renderSub) ERP.faturamento.renderSub();
         if (ERP.previsoes) ERP.previsoes.render();
         if (ERP.faturamento && ERP.faturamento.renderStatus) ERP.faturamento.renderStatus();
+        /* v371: abriu o módulo — o alerta do que espera a pessoa pisca */
+        if (ERP.faturamento && ERP.faturamento.renderAcoesPend) ERP.faturamento.renderAcoesPend(true);
       }, 0);
     }
     /* Voltar pra "Início" tem que RECALCULAR os alertas: antes a home

@@ -22128,6 +22128,38 @@ ERP.store = (function () {
     return recebido > 0.004 || docs.some(function (r) { return r.status === 'recebido' || r.status === 'recebido_parcial'; })
       ? 'parcial' : 'aberto';
   }
+  /* v371: O QUE ESTÁ ESPERANDO ESTA PESSOA NA ESTEIRA. Cada etapa tem
+     a sua dona — quem registra a autorização do órgão (produtividade),
+     quem libera (diretora financeira), quem emite a NF (diretora e
+     assistentes) — e quem tem a ação não sabia que tinha: precisava
+     abrir mês a mês para achar. O administrador vê todas. Além do
+     perfil, a pessoa tem de ter a permissão da etapa. */
+  const ACAO_DA_ETAPA = {
+    confirmado: { perfis: ['produtividade_dir', 'produtividade_ger'], acao: 'autorizar_faturamento', texto: 'registrar a autorização do órgão' },
+    autorizado: { perfis: ['diretoria'], acao: 'liberar_faturamento', texto: 'liberar para faturar' },
+    liberado: { perfis: ['diretoria', 'assistente'], acao: 'faturar', texto: 'emitir a NF' }
+  };
+  function acoesFaturamentoDoUsuario() {
+    const u = usuario();
+    if (!u || !veModulo('faturamento')) return [];
+    const admin = u.perfil === 'admin';
+    const etapas = Object.keys(ACAO_DA_ETAPA).filter(function (e) {
+      const a = ACAO_DA_ETAPA[e];
+      return pode(a.acao) && (admin || a.perfis.indexOf(u.perfil) > -1);
+    });
+    if (!etapas.length) return [];
+    return esteiraFaturamento({}).filter(function (l) { return etapas.indexOf(l.etapa) > -1 && !l.inativo; })
+      .map(function (l) {
+        return {
+          ref: l.eh_grupo ? 'g:' + l.grupo + '|' + l.competencia : l.centro + '|' + l.competencia,
+          centro: l.centro, grupo: l.eh_grupo ? l.grupo : null, competencia: l.competencia, etapa: l.etapa,
+          nome: l.eh_grupo ? l.grupo : ((l.projeto || {}).curto || (l.projeto || {}).nome || l.centro),
+          valor: l.valor || (l.previsao && l.previsao.faturamento) || 0,
+          acao: ACAO_DA_ETAPA[l.etapa].texto, linha: l
+        };
+      })
+      .sort(function (a, b) { return a.competencia < b.competencia ? -1 : a.competencia > b.competencia ? 1 : a.nome.localeCompare(b.nome, 'pt-BR'); });
+  }
   function esteiraFaturamento(f) {
     f = f || {};
     const hoje = U.hoje();
@@ -29146,7 +29178,7 @@ ERP.store = (function () {
     confirmarLoteProdutividade, bloquearPagamentoMedico, liberarPagamentoMedico, situacaoLoteProdutividade,
     substituirFechamento, editarLoteProdutividade, confirmarMedicoProdutividade, desfazerConfirmacaoMedico,
     desconfirmarLoteProdutividade, voltarFaturamentoParaPrevisao, fechamentosVivosDe, fechamentosSemTitulos, compararFechamento,
-    coberturaProdutividade, produtividadePendente, marcarSemProdutividadeMes, desmarcarSemProdutividadeMes, coberturaFaturamento, faturamentoPendente, setoresDoGrupo, notasDoGrupo, rateioAFazer, definirRateioNota,
+    coberturaProdutividade, produtividadePendente, marcarSemProdutividadeMes, desmarcarSemProdutividadeMes, coberturaFaturamento, faturamentoPendente, setoresDoGrupo, notasDoGrupo, rateioAFazer, definirRateioNota, acoesFaturamentoDoUsuario,
     empresaDaConta, empresaDoCentro, empresaDoTitulo, empresaDaParcela, contaDoExtrato, anexoDaParcela,
     empresaEmissora, origemDaEmpresaEmissora, definirEmpresaEmissora, apelidoEmpresa,
     dadosDaEmpresaParaRps, empresaDoLoteRps, anexarNotaEmitida,

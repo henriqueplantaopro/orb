@@ -1544,7 +1544,8 @@ ERP.faturamento = (function () {
         '<th class="num col-parado">Parado</th><th class="col-acoes"></th></tr></thead><tbody>' +
         (lista.length ? lista.map(function (l) {
           const atrasado = l.etapa !== 'faturado' && l.dias > 15;
-          return '<tr' + (l.inativo ? ' class="cancelada"' : atrasado ? ' class="atrasada"' : '') +
+          return '<tr data-es-ref="' + U.esc(l.eh_grupo ? 'g:' + l.grupo + '|' + l.competencia : l.centro + '|' + l.competencia) + '"' +
+            (l.inativo ? ' class="cancelada"' : atrasado ? ' class="atrasada"' : '') +
             (l.eh_grupo ? ' data-abre-linha="' + U.esc(l.grupo + '|' + l.competencia) + '"' : '') + '>' +
             /* UMA LINHA DE APOIO, não duas. O emitente nasceu na v141
                numa linha própria embaixo do nome, e com isso TODA
@@ -5026,7 +5027,62 @@ ERP.faturamento = (function () {
     });
   }
 
+  /* v371: AÇÕES PENDENTES DE QUEM ESTÁ NA TELA. Fica entre as abas e
+     a página, em todas as abas: pisca por 5 segundos quando o módulo
+     abre e depois fica fixo em laranja. Cada item leva à linha dele
+     na esteira — sem precisar procurar competência por competência. */
+  let piscarAte = 0;
+  function renderAcoesPend(piscar) {
+    const box = U.el('fa-acoes-pend');
+    if (!box) return;
+    const itens = S.acoesFaturamentoDoUsuario ? S.acoesFaturamentoDoUsuario() : [];
+    if (!itens.length) { box.innerHTML = ''; return; }
+    if (piscar) piscarAte = Date.now() + 5000;
+    const resta = piscarAte - Date.now();
+    const MAX = 12;
+    const porAcao = {};
+    itens.forEach(function (i) { porAcao[i.acao] = (porAcao[i.acao] || 0) + 1; });
+    box.innerHTML = '<div class="fa-pend' + (resta > 0 ? ' piscando' : '') + '" role="alert">' +
+      '<div class="fa-pend-t">⚠ ' + (itens.length === 1 ? '1 faturamento esperando você' : itens.length + ' faturamentos esperando você') +
+        ' <span class="sub">' + Object.keys(porAcao).map(function (k) { return porAcao[k] + ' para ' + k; }).join(' · ') + '</span></div>' +
+      '<div class="fa-pend-l">' + itens.slice(0, MAX).map(function (i, n) {
+        return '<button class="fa-pend-i" data-fa-pend="' + n + '" title="abrir na esteira">' +
+          '<b>' + U.esc(i.nome) + '</b> · ' + U.fComp(i.competencia) + ' · ' + U.brl(i.valor) +
+          ' <span class="sub">— ' + U.esc(i.acao) + '</span></button>';
+      }).join('') +
+      (itens.length > MAX ? '<span class="sub">e mais ' + (itens.length - MAX) + '…</span>' : '') + '</div></div>';
+    if (resta > 0) {
+      clearTimeout(renderAcoesPend._t);
+      renderAcoesPend._t = setTimeout(function () {
+        const el = box.querySelector('.fa-pend'); if (el) el.classList.remove('piscando');
+      }, resta);
+    }
+    box.querySelectorAll('[data-fa-pend]').forEach(function (b) {
+      b.addEventListener('click', function () { irParaPendencia(itens[+this.dataset.faPend]); });
+    });
+  }
+  function irParaPendencia(i) {
+    if (!i) return;
+    /* o item pode ser do outro submódulo (locação x serviço médico) */
+    const s2 = D.submoduloFaturamento(D.centro(i.centro));
+    if (s2 && s2 !== sub) {
+      sub = s2;
+      try { localStorage.setItem('orb-fa-sub', sub); } catch (e) { /* sem armazenamento */ }
+      renderSub();
+    }
+    fEst.competencia = i.competencia; fEst.etapa = ''; fEst.sem_doc = false; fEst.anteriores = false;
+    fEst.falta_enviar = false; fEst.busca = ''; fEst.receb = '';
+    document.querySelector('#fa-nav [data-faaba="esteira"]').click();
+    setTimeout(function () {
+      const tr = document.querySelector('#fa-aba-esteira tr[data-es-ref="' + i.ref.replace(/"/g, '\\"') + '"]');
+      if (!tr) return;
+      tr.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      tr.classList.add('es-destaque');
+      setTimeout(function () { tr.classList.remove('es-destaque'); }, 4000);
+    }, 60);
+  }
   function atualizarAlertaFat() {
+    renderAcoesPend(false);
     /* Os contadores das abas falam do submódulo aberto: "Esteira 12"
        em Locações tem de ser a esteira das locações. */
     const nEst = S.esteiraFaturamento({ pendentes: true }).filter(noSub).length;
@@ -5841,7 +5897,7 @@ ERP.faturamento = (function () {
     });
   }
 
-  return { montar: montar, documentoDoFaturamento: documentoDoFaturamento, render: render, baixar: baixar, emitirNacional: emitirNacional, renderCobertura: renderCobertura,
+  return { montar: montar, renderAcoesPend: renderAcoesPend, documentoDoFaturamento: documentoDoFaturamento, render: render, baixar: baixar, emitirNacional: emitirNacional, renderCobertura: renderCobertura,
     /* A aba Previsões mora em ui-previsoes.js e usa o MESMO filtro —
        uma regra, não duas. */
     noSubmodulo: noSub, marcaSemClassificacao: marcaSemClass,
