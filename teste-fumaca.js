@@ -13883,4 +13883,22 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v366: o grupo inteiro soma a nota', Math.abs(rec(['pj01', 'pj02']) - 1000) < 0.01);
 })();
 
+
+// ── v369: Resultado do faturamento mostra projeto inativo que teve NF emitida no mês ──
+(function () {
+  S.setUsuario('u1');
+  const K = '2084-10';
+  const c1 = D.centros.find(c => c.id === 'pj01'), c2 = D.centros.find(c => c.id === 'pj02');
+  const a1 = c1.ativo, a2 = c2.ativo;
+  c1.ativo = false; c2.ativo = false;
+  S.st.receber.push({ id: 'nq369', origem: 'nota', status: 'faturado', centro: 'pj01', competencia: K, numero: '222',
+    valor_bruto: 128525, valor_retido: 0, valor_liquido: 128525, valor_recebido: 0, baixas: [], retencoes: [] });
+  const res = S.resultadoFaturamento({ competencia: K });
+  const l1 = res.find(l => l.centro === 'pj01'), l2 = res.find(l => l.centro === 'pj02');
+  verificar('v369: inativo com NF emitida entra no Resultado', !!l1 && Math.abs(l1.faturamento - 128525) < 0.01, l1 && l1.faturamento);
+  verificar('v369: inativo sem NF continua fora', !l2);
+  S.st.receber = S.st.receber.filter(r => r.id !== 'nq369');
+  c1.ativo = a1; c2.ativo = a2;
+})();
+
 concluir();
