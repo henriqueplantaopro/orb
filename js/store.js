@@ -4617,14 +4617,14 @@ ERP.store = (function () {
     const soltas = st.linhas.filter(function (l) {
       if (l.situacao !== 'conciliado') return false;
       if (['parcela', 'parcelas', 'pagamento', 'pagar'].indexOf(l.alvo_tipo) < 0) return false;
-      const ids = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+      const ids = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
       return ids.indexOf(pg.parcela_id) >= 0 || ids.indexOf(pg.id) >= 0;
     });
     soltas.forEach(function (l) {
       /* Linha que quitou VÁRIOS títulos só é solta quando nenhum
          pagamento dela continua vivo — senão o estorno de um soltaria
          a linha que ainda explica os outros. */
-      const ids = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+      const ids = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
       const aindaVivo = st.pagamentos.some(function (x) {
         return !x.estornado && x.id !== pg.id && x.situacao === 'liquidado' &&
           (ids.indexOf(x.parcela_id) >= 0 || ids.indexOf(x.id) >= 0);
@@ -11178,7 +11178,7 @@ ERP.store = (function () {
         const conciliado = pags.some(function (pg) {
           return st.linhas.some(function (l) {
             if (l.situacao !== 'conciliado') return false;
-            const ids = [l.alvo_id].concat(l.alvo_ids || []);
+            const ids = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
             return ids.indexOf(pg.id) > -1 || ids.indexOf(p.id) > -1;
           });
         });
@@ -16164,6 +16164,12 @@ ERP.store = (function () {
     };
     if (l.alvo_tipo === 'receber') {
       const r = st.receber.find(function (x) { return x.id === l.alvo_id; });
+      const nIds = (l.alvo_ids || []).length;
+      if (nIds > 1) {
+        const nfs = l.alvo_ids.map(function (id) { const x = st.receber.find(function (y) { return y.id === id; });
+          return x && x.numero ? 'NF ' + x.numero : ''; }).filter(Boolean);
+        return 'Recebimento de ' + nIds + ' títulos' + (nfs.length ? ' · ' + nfs.join(', ') : '') + (r ? ' · ' + (r.cliente_nome || '') : '');
+      }
       return 'Recebimento' + (r ? ' · ' + (r.numero ? 'NF ' + r.numero + ' · ' : '') + (r.cliente_nome || '') : '');
     }
     if (l.alvo_tipo === 'pagamento') {
@@ -18675,7 +18681,7 @@ ERP.store = (function () {
           .filter(Boolean);
       }
       if (l.alvo_tipo === 'receber') {
-        const ids = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+        const ids = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
         const out = [];
         ids.forEach(function (id) {
           const r = st.receber.find(function (x) { return x.id === id; });
@@ -19038,6 +19044,64 @@ ERP.store = (function () {
      fecha como pago: na previsão o valor vira o real; no título já
      efetivado, a falta vira desconto e o excesso vira acréscimo. O
      motivo é obrigatório e fica no pagamento e na trilha. */
+  /* v377: UM RECEBIMENTO, VÁRIAS NOTAS. O cliente paga duas NFs com
+     um crédito só; a linha do extrato baixa cada título pelo seu saldo
+     (ou pelo valor informado de cada um) e fica conciliada com todos.
+     Tudo ou nada: se um título recusar, nenhum recebe baixa. */
+  function conciliarVariosReceber(linhaId, ids, opcoes) {
+    opcoes = opcoes || {};
+    if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
+    const l = st.linhas.find(function (x) { return x.id === linhaId; });
+    if (!l) return { erro: 'Lançamento do extrato não encontrado.' };
+    if (l.situacao !== 'pendente') {
+      return { erro: l.situacao === 'conciliado' ? 'Esta linha já está conciliada.'
+        : 'Esta linha está como ' + l.situacao + ' — reabra antes de conciliar.' };
+    }
+    if (!(l.valor > 0 || l.entrada > 0)) return { erro: 'Só entrada do extrato baixa contas a receber.' };
+    ids = (ids || []).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+    if (ids.length < 2) return { erro: 'Marque ao menos dois títulos.' };
+    const tits = ids.map(function (id) { return st.receber.find(function (x) { return x.id === id; }); });
+    if (tits.some(function (r) { return !r; })) return { erro: 'Título não encontrado.' };
+    const alvo = Math.round(Math.abs(l.valor) * 100) / 100;
+    const valores = {};
+    tits.forEach(function (r) {
+      const v = opcoes.valores && opcoes.valores[r.id] !== undefined ? Number(opcoes.valores[r.id]) : saldoReceberDe(r);
+      valores[r.id] = Math.round(v * 100) / 100;
+    });
+    const soma = Math.round(ids.reduce(function (a, id) { return a + valores[id]; }, 0) * 100) / 100;
+    if (Math.abs(soma - alvo) >= 0.01) {
+      return { erro: 'Os títulos somam ' + U.brl(soma) + ' e a entrada é de ' + U.brl(alvo) +
+        '. Use "Vincular com diferença" e informe quanto foi recebido de cada um.' };
+    }
+    if (ids.some(function (id) { return !(valores[id] > 0); })) return { erro: 'Cada título precisa de valor maior que zero.' };
+    const decisao = ['quitar', 'residual'].indexOf(opcoes.decisao) > -1 ? opcoes.decisao : undefined;
+    const antes = tits.map(function (r) { return JSON.parse(JSON.stringify(r)); });
+    for (let i = 0; i < tits.length; i++) {
+      const r = tits[i];
+      const res = receberBaixa(r.id, { data: l.data, valor: valores[r.id], banco: l.banco, linha: l.id,
+        decisao: decisao || (valores[r.id] >= saldoReceberDe(r) - 0.004 ? undefined : 'residual') });
+      if (res.erro || res.decidir) {
+        tits.forEach(function (t, k) {
+          Object.keys(t).forEach(function (c) { delete t[c]; });
+          Object.assign(t, antes[k]);
+        });
+        return { erro: (r.numero ? 'NF ' + r.numero : 'Título') + ': ' + (res.erro || res.mensagem ||
+          'recebimento abaixo do esperado — informe se o resto fica em aberto ou se quita.') +
+          ' Nenhum título recebeu baixa.' };
+      }
+    }
+    l.situacao = 'conciliado';
+    l.alvo_tipo = 'receber';
+    l.alvo_id = ids[0];
+    l.alvo_ids = ids.slice();
+    l.conciliado_em = new Date();
+    l.conciliado_por = usuario().nome;
+    logar('extrato', l.id, 'conciliou com ' + ids.length + ' títulos a receber',
+      U.fData(l.data) + ' · ' + U.brl(alvo) + ' · ' + tits.map(function (r) {
+        return (r.numero ? 'NF ' + r.numero : r.id) + ' ' + U.brl(valores[r.id]); }).join(' + '));
+    return { ok: true, n: ids.length };
+  }
+
   function conciliarVarios(linhaId, parcelaIds, opcoes) {
     opcoes = opcoes || {};
     if (!pode('pagar')) return { erro: 'Seu perfil não faz conciliação.' };
@@ -19619,7 +19683,7 @@ ERP.store = (function () {
     if (errPam) return { erro: errPam };
     soltarPagoAMaisDaLinha(l, true);
     l.excesso = null;
-    const antes = { tipo: l.alvo_tipo, ids: [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean) };
+    const antes = { tipo: l.alvo_tipo, ids: [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; }) };
     meus.forEach(function (pg) {
       pg.estornado = true;
       pg.motivo_estorno = 'vínculo trocado na conciliação: ' + motivo;
@@ -19654,7 +19718,7 @@ ERP.store = (function () {
       if (l.situacao !== 'conciliado') return false;
       if (banco && l.banco !== banco) return false;
       if (['parcela', 'parcelas'].indexOf(l.alvo_tipo) < 0) return false;
-      const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+      const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
       if (!alvos.length) return false;
       return !alvos.some(function (id) { return temParcela.has(id) && temPagamento.has(id); });
     });
@@ -19673,7 +19737,7 @@ ERP.store = (function () {
        olhava só o singular e o alvo_id, então uma linha que quitou
        dois títulos era solta com os dois pagamentos de pé — e a mesma
        linha podia ser conciliada de novo, pagando o dobro. */
-    const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+    const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
     const pgLigado = st.pagamentos.find(function (pg) {
       return !pg.estornado && pg.situacao === 'liquidado' &&
         (alvos.indexOf(pg.parcela_id) >= 0 || alvos.indexOf(pg.id) >= 0);
@@ -26354,7 +26418,7 @@ ERP.store = (function () {
       tiradas.forEach(function (b) {
         const l = linhaDaBaixa(r, b);
         if (!l || liberadas.indexOf(l.id) > -1) return;
-        const outros = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x) { return x && x !== r.id; });
+        const outros = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && x !== r.id && a.indexOf(x) === i; });
         const outrosComBaixa = outros.some(function (oid) {
           const o = st.receber.find(function (x) { return x.id === oid; });
           return o && (o.baixas || []).some(function (b2) { return linhaDaBaixa(o, b2) === l; });
@@ -26377,7 +26441,7 @@ ERP.store = (function () {
     if (b.linha) return st.linhas.find(function (l) { return l.id === b.linha && l.situacao === 'conciliado'; }) || null;
     return st.linhas.find(function (l) {
       if (l.situacao !== 'conciliado' || l.alvo_tipo !== 'receber') return false;
-      const alvos = [l.alvo_id].concat(l.alvo_ids || []);
+      const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
       return alvos.indexOf(r.id) > -1 && l.data === b.data && (l.banco || null) === (b.banco || null) &&
         (alvos.length > 1 || Math.abs(Math.abs(l.valor) - b.valor) < 0.01);
     }) || null;
@@ -26392,7 +26456,7 @@ ERP.store = (function () {
     if (!motivo) return { erro: 'Diga por que está desfazendo a conciliação.' };
     const l = st.linhas.find(function (x) { return x.id === linhaId; });
     if (!l || l.situacao !== 'conciliado' || l.alvo_tipo !== 'receber') return { erro: 'Esta linha não está conciliada com recebimento.' };
-    const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(Boolean);
+    const alvos = [l.alvo_id].concat(l.alvo_ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
     const plano = [];
     for (let k = 0; k < alvos.length; k++) {
       const r = st.receber.find(function (x) { return x.id === alvos[k]; });
@@ -29207,7 +29271,7 @@ ERP.store = (function () {
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
-    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, estornarRecebimentoDaLinha, editarReceber,
+    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, estornarRecebimentoDaLinha, conciliarVariosReceber, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
     vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento, parcelasHistoricoPagas, arquivosHistorico, alterarValorFaturamento,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,
