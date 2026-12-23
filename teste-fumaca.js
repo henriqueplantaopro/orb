@@ -14058,7 +14058,32 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v378: projeto com retenção própria (locação sem ISS) vale antes do cliente (5,85%)',
     Math.abs(rl.total - 585) < 0.01 && rl.origem === 'projeto' && !rl.retencoes.some(r => r.tributo === 'ISS'), JSON.stringify(rl));
   verificar('v378: impostos da empresa NÃO viram retenção (IRPJ 8% da locação)', rs.total === 0, JSON.stringify(rs));
-  D.centros = D.centros.filter(c => c.id.indexOf('pjQA378') !== 0);
-  D.clientes = D.clientes.filter(c => c.id !== 'clQA378');
+  for (let k = D.centros.length - 1; k >= 0; k--) if (D.centros[k].id.indexOf('pjQA378') === 0) D.centros.splice(k, 1);
+  for (let k = D.clientes.length - 1; k >= 0; k--) if (D.clientes[k].id === 'clQA378') D.clientes.splice(k, 1);
+})();
+// ── v379: recálculo da retenção só do projeto editado ──
+(function () {
+  S.setUsuario('u1');
+  const cli = { id: 'clQA379', nome: 'CLIENTE QA 379', documento: '11222333000181', retencoes: [{ tributo: 'IRRF', aliquota: 1.5 }] };
+  D.clientes.push(cli);
+  const med = { id: 'pjQA379m', curto: 'QA379 MED', nome: 'QA379 MED', tipo: 'projeto', ativo: true, cliente: cli.id, tipo_servico: 'medico' };
+  const loc = { id: 'pjQA379l', curto: 'QA379 LOC', nome: 'QA379 LOC', tipo: 'projeto', ativo: true, cliente: cli.id, tipo_servico: 'locacao' };
+  D.centros.push(med, loc); cli.centro_padrao = med.id;
+  const tit = (id, centro) => ({ id: id, origem: 'previsao', status: 'previsto', centro: centro, competencia: '2026-12', numero: 'PREV-' + id,
+    cliente_nome: cli.nome, vencimento: '2027-01-30', valor_bruto: 10000, valor_liquido: 9850, valor_retido: 150,
+    valor_recebido: 0, retencoes: [{ tributo: 'IRRF', aliquota: 1.5, valor: 150 }], baixas: [] });
+  S.st.receber.push(tit('crQA379m', med.id), tit('crQA379l', loc.id));
+  // a locação passa a ter retenção própria; o serviço médico segue o cliente
+  loc.retencoes_nota = [{ tributo: 'IRRF', aliquota: 1.2 }, { tributo: 'CSLL', aliquota: 1 }];
+  const soLoc = S.titulosComRetencaoDivergente(cli.id, loc.id);
+  verificar('v379: pelo projeto, só o título da locação aparece', soLoc.length === 1 && soLoc[0].id === 'crQA379l', JSON.stringify(soLoc.map(x => x.id)));
+  verificar('v379: pelo projeto de serviço médico, nada a recalcular', S.titulosComRetencaoDivergente(cli.id, med.id).length === 0);
+  const r = S.recalcularRetencoesDoCliente(cli.id, loc.id);
+  const R = id => S.st.receber.find(x => x.id === id);
+  verificar('v379: recalcula a locação e não toca no serviço médico', r.ok && r.n === 1 &&
+    Math.abs(R('crQA379l').valor_retido - 220) < 0.01 && R('crQA379m').valor_retido === 150, JSON.stringify(r) + ' ' + R('crQA379l').valor_retido);
+  S.st.receber = S.st.receber.filter(x => x.id.indexOf('crQA379') !== 0);
+  for (let k = D.centros.length - 1; k >= 0; k--) if (D.centros[k].id.indexOf('pjQA379') === 0) D.centros.splice(k, 1);
+  for (let k = D.clientes.length - 1; k >= 0; k--) if (D.clientes[k].id === 'clQA379') D.clientes.splice(k, 1);
 })();
 concluir();

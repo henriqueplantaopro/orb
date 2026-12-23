@@ -1162,13 +1162,17 @@ ERP.cadastros = (function () {
       'placeholder="vazio = município do tomador" value="' + U.esc(c && c.codigo_ibge ? c.codigo_ibge : '') + '">';
   }
 
-  function oferecerRecalculoRetencao(clienteId) {
-    const lista = S.titulosComRetencaoDivergente(clienteId);
+  /* v379: chamada do cadastro do PROJETO → só os títulos daquele projeto */
+  function oferecerRecalculoRetencao(clienteId, centroId) {
+    const lista = S.titulosComRetencaoDivergente(clienteId, centroId);
     if (!lista.length) return;
+    const pj = centroId ? D.centro(centroId) : null;
     ERP.app.modal({
       titulo: 'Recalcular a retenção dos títulos em aberto?',
       fecharTxt: 'Agora não',
-      corpo: '<div class="ajuda">' + lista.length + ' título(s) deste cliente no contas a receber foram calculados ' +
+      corpo: '<div class="ajuda">' + lista.length + ' título(s) ' +
+        (pj ? 'do projeto <b>' + U.esc(pj.curto || pj.nome) + '</b> (só deste projeto — os outros projetos do cliente não mudam)'
+          : 'deste cliente') + ' no contas a receber foram calculados ' +
         'com a retenção anterior. Recalculando, o líquido passa a seguir o cadastro novo. Título com recebimento ' +
         'não entra — ali vale o que o banco pagou.</div>' +
         '<table style="margin-top:8px"><thead><tr><th>Título</th><th>Projeto</th><th>Comp.</th><th class="num">Bruto</th>' +
@@ -1180,7 +1184,7 @@ ERP.cadastros = (function () {
             '<td class="num">' + U.brl(x.retido_novo) + '</td></tr>';
         }).join('') + '</tbody></table>',
       acoes: [{ txt: 'Recalcular ' + lista.length, cls: 'btn-aprovar', fn: function () {
-        const r = S.recalcularRetencoesDoCliente(clienteId);
+        const r = S.recalcularRetencoesDoCliente(clienteId, centroId);
         if (ERP.app.erroDoRetorno(r)) return;
         ERP.app.fecharModal();
         ERP.app.atualizarContadores();
@@ -1486,7 +1490,7 @@ ERP.cadastros = (function () {
           if (aoFechar) aoFechar(c ? c.id : dados.id);
           else render();
           /* v378: retenção da nota mudou — oferece recalcular os títulos em aberto */
-          if (clienteEsc && !aoFechar) oferecerRecalculoRetencao(clienteEsc);
+          if (clienteEsc && !aoFechar) oferecerRecalculoRetencao(clienteEsc, c ? c.id : dados.id);
         };
         if (c && !mesmosImpostos(c.impostos, novosImp)) {
           return perguntarVigencia([c.curto || c.nome], !Object.keys(c.impostos || {}).some(function (k) { return c.impostos[k] > 0; }), concluir);

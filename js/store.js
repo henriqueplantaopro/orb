@@ -23898,9 +23898,14 @@ ERP.store = (function () {
 
   /* Títulos em aberto de um cliente cuja retenção não bate mais com o
      cadastro — é a lista que a tela oferece recalcular ao salvar. */
-  function titulosComRetencaoDivergente(clienteId) {
+  /* v379: com centroId, só os títulos DAQUELE projeto. O mesmo cliente
+     pode ter locação e serviço médico com retenções diferentes; mexer
+     num projeto não pode oferecer recalcular o outro. */
+  function titulosComRetencaoDivergente(clienteId, centroId) {
     return st.receber.filter(function (r) {
-      const cc = D.clienteDoCentro(r.grupo_faturamento ? (principalDoGrupo(r.grupo_faturamento) || r.centro) : r.centro);
+      const ref = r.grupo_faturamento ? (principalDoGrupo(r.grupo_faturamento) || r.centro) : r.centro;
+      if (centroId && r.centro !== centroId && ref !== centroId) return false;
+      const cc = D.clienteDoCentro(ref);
       return cc && cc.id === clienteId && retencaoSugerida(r) !== null;
     }).map(function (r) {
       return { id: r.id, numero: r.numero, competencia: r.competencia, status: r.status,
@@ -23908,9 +23913,9 @@ ERP.store = (function () {
         retido_atual: r.valor_retido || 0, retido_novo: retencaoSugerida(r) };
     });
   }
-  function recalcularRetencoesDoCliente(clienteId) {
+  function recalcularRetencoesDoCliente(clienteId, centroId) {
     if (!pode('faturar')) return { erro: 'Seu perfil não altera o contas a receber.' };
-    const lista = titulosComRetencaoDivergente(clienteId);
+    const lista = titulosComRetencaoDivergente(clienteId, centroId);
     let n = 0;
     lista.forEach(function (x) { if (aplicarRetencaoDoCadastro(x.id).ok) n++; });
     return { ok: true, n: n };
