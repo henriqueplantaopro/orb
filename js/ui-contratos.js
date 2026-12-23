@@ -1301,6 +1301,9 @@ ERP.contratos = (function () {
        faria o caso comum dar trabalho e o raro dar sossego. */
     const quitadas = {};
     linhas.forEach(function (l) { if (l.venc < hoje) quitadas[l.venc] = true; });
+    /* já efetivadas/pagas no sistema: o store nunca relança, e a tela
+       mostra marcadas para o "vai lançar" bater */
+    S.vencimentosFirmesDoContrato(id).forEach(function (v) { quitadas[v] = true; });
     const temVencida = linhas.some(function (l) { return l.venc < hoje; });
 
     function corpo() {

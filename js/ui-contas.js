@@ -405,7 +405,9 @@ ERP.contas = (function () {
   function render() {
     preencherFiltroCredor();
     const lista = listarFiltrado();
-    if (mostrando > PAGINA && mostrando > lista.length) mostrando = PAGINA;
+    /* Não volta para a 1ª página quando o "Mostrar mais" passa do total
+       (ex.: 1.112 lançamentos → o último clique pede 1.200). Trocar de
+       filtro ou de aba já zera a paginação. */
     U.el('chk-todas').disabled = false;   // nunca desabilita: marca o que dá
     if (!selecionadas.size) U.el('chk-todas').checked = false;
     const hoje = U.hoje();

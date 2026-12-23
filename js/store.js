@@ -927,10 +927,33 @@ ERP.store = (function () {
         if (docCr && String(c.documento || '').replace(/\D/g, '') === docCr) return true;
         return !!nomeCr && semAcento(c.nome || '') === nomeCr;
       };
-      const numNovo = soDig(dados.documento);
+      /* v374: O MESMO NÚMERO ESCRITO DE OUTRO JEITO. A Vertek entrou
+         duas vezes: "54918/1" (o /1 é a parcela) e "54918". Tirando a
+         barra, "549181" não batia com "54918". Agora o número vale de
+         três jeitos — inteiro, antes da barra, e o que está DENTRO da
+         chave da NF-e (posições 26 a 34) — e basta um coincidir. Só
+         entra na comparação número com 3 dígitos ou mais. */
+      const numerosDe = function (doc, chaves) {
+        const out = [];
+        const add = function (x) { if (x && x.length >= 3 && out.indexOf(x) < 0) out.push(x); };
+        /* com barra, vale o número ANTES dela: "54918/1" sem a barra
+           viraria "549181" — outra nota */
+        if (/\//.test(String(doc || ''))) add(soDig(String(doc).split('/')[0]));
+        else add(soDig(doc));
+        (chaves || []).forEach(function (ch) {
+          const d = String(ch || '').replace(/\D/g, '');
+          if (d.length === 44) add(d.substr(25, 9).replace(/^0+/, '') || '0');
+        });
+        return out;
+      };
+      const numsNovo = numerosDe(dados.documento, [dados.chave]);
+      const chavesDe = function (t) {
+        return st.parcelas.filter(function (p) { return p.titulo_id === t.id && p.chave; }).map(function (p) { return p.chave; });
+      };
       const iguais = st.titulos.filter(function (t) {
-        return mesmoCredor(t.credor) && numNovo && soDig(t.doc || t.documento) === numNovo &&
-          tituloNaoCancelado(t) && (!dados.id || t.id !== dados.id);
+        if (!mesmoCredor(t.credor) || !tituloNaoCancelado(t) || (dados.id && t.id === dados.id)) return false;
+        const numsT = numerosDe(t.doc || t.documento, chavesDe(t));
+        return numsNovo.some(function (n) { return numsT.indexOf(n) > -1; });
       });
       if (iguais.length) {
         const t0 = iguais[0];
@@ -1062,7 +1085,7 @@ ERP.store = (function () {
     const novas = [];
     linhas.forEach(l => {
       novas.push({
-        id: novoId('p'), titulo_id: t.id, num: l.num, total: linhas.length,
+        id: novoId('p'), titulo_id: t.id, num: l.num, total: l.total || linhas.length,
         descricao: t.descricao, credor: dados.credor, conta: dados.conta,
         centro: rat[0].centro, rateio: rat.map(function (r) { return { centro: r.centro, pct: r.pct }; }),
         tipo_titulo: dados.tipo_titulo, emissao: dados.emissao,
@@ -20628,6 +20651,14 @@ ERP.store = (function () {
     });
   }
 
+  /* vencimentos do contrato que já viraram título firme (v375) */
+  function vencimentosFirmesDoContrato(contratoId) {
+    const ids = titulosDoContrato(contratoId).map(function (t) { return t.id; });
+    return st.parcelas.filter(function (p) {
+      return ids.indexOf(p.titulo_id) >= 0 && ['previsto', 'cancelado'].indexOf(p.status) < 0;
+    }).map(function (p) { return String(p.venc); });
+  }
+
   function gerarTitulosContrato(contratoId, opcoes) {
     opcoes = opcoes || {};
     if (!podeMover('contratos') && !pode('lancar') && !pode('admin')) {
@@ -20667,8 +20698,18 @@ ERP.store = (function () {
        contrato (não somem), para o contrato não parecer que começa
        no meio quando alguém for conferir depois. */
     const pular = (opcoes.pular || []).map(String);
+    /* v375: parcela que já virou título firme (efetivada ou paga NO
+       sistema) nunca é relançada pelo "Refazer previsões", mesmo que
+       o vencimento ainda não tenha chegado e ninguém a tenha marcado. */
+    vencimentosFirmesDoContrato(contratoId).forEach(function (v) {
+      if (pular.indexOf(v) < 0) pular.push(v);
+    });
+    /* v375: cada parcela guarda a POSIÇÃO no cronograma inteiro.
+       Contrato de 60 parcelas com 11 pagas fora do sistema gerava as
+       49 restantes como 1/49 … 49/49 — a primeira paga no sistema saía
+       no relatório como "1/49" quando era a "12/60". */
     const linhas = todas.filter(function (l) { return pular.indexOf(l.venc) < 0; })
-      .map(function (l, i) { return Object.assign({}, l, { num: i + 1 }); });
+      .map(function (l) { return Object.assign({}, l, { total: todas.length }); });
     const quitadas = todas.filter(function (l) { return pular.indexOf(l.venc) >= 0; });
 
     if (!linhas.length) {
@@ -20735,7 +20776,10 @@ ERP.store = (function () {
     const r = criarTitulo({
       _interno: true,
       descricao: 'Contrato ' + c.numero + (c.objeto ? ' — ' + c.objeto : ''),
-      documento: c.numero,
+      /* v376: sem número. O nº do contrato (ex.: "25") ia no campo da
+         NF e parecia número de nota; a origem já mostra "Contrato 25".
+         A NF de cada mês entra quando a parcela for efetivada. */
+      documento: '',
       /* Sem NF de propósito: o contrato é o compromisso, e a nota
          de cada mês chega depois. Marcar aqui evita que as doze
          parcelas nasçam no alerta de "pago sem nota". */
@@ -29186,7 +29230,7 @@ ERP.store = (function () {
     chaveContraparte, nomeDaLinha, gruposProdutividade, ignorarLinha, extratos, resumoConciliacao,
     salvarContrato, addAditivo, anexarAoContrato, removerAnexoDoContrato,
     contratos, contrato, contratoDoProjeto, excluirContrato, alertasContrato, pendenciasHome,
-    cronogramaContrato, porQueSemCronograma, gerarTitulosContrato, titulosDoContrato, previsoesDoContrato,
+    cronogramaContrato, porQueSemCronograma, gerarTitulosContrato, titulosDoContrato, previsoesDoContrato, vencimentosFirmesDoContrato,
     entrada, saida, baixaMultipla, transferir, estornarMovimento, entradaLote, camadas, custoMedio,
     saldoEstoque, valorEstoque, movimentos, textoDoMovimento, consumoPorPaciente,
     pacientesDoMovimento, pacienteVisivel, vePaciente, posicaoEstoque, posicaoConsolidada, distribuir,
