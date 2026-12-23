@@ -14009,4 +14009,29 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   const ts = ct ? S.titulosDoContrato(ct.id) : [];
   verificar('v376 — título do contrato nasce sem nº de NF', ts.length && ts.every(t => !t.doc), ts.map(t => t.doc).join(','));
 })();
+// ── v377: um recebimento, duas notas ──
+(function () {
+  S.setUsuario('u1');
+  const st = S.st, b = (D.bancos[0] || {}).id;
+  const nova = (id, v) => ({ id: id, origem: 'nota', status: 'faturado', centro: 'pj01', competencia: '2026-11', numero: id,
+    cliente_nome: 'QA 377', vencimento: '2026-12-10', emissao: '2026-11-30', valor_bruto: v, valor_liquido: v,
+    valor_retido: 0, valor_recebido: 0, retencoes: [], baixas: [], discriminacao: 'QA' });
+  st.receber.push(nova('r377a', 1200), nova('r377b', 800), nova('r377c', 500));
+  st.linhas.push({ id: 'lx377', banco: b, data: '2026-12-12', valor: 2000, entrada: 2000, saida: 0, memo: 'TED QA 377', situacao: 'pendente' });
+  const R = id => st.receber.find(x => x.id === id), L = () => st.linhas.find(x => x.id === 'lx377');
+  verificar('v377: soma que não fecha é recusada sem baixar nada',
+    !!S.conciliarVariosReceber('lx377', ['r377a', 'r377c']).erro && R('r377a').status === 'faturado' && L().situacao === 'pendente');
+  const c = S.conciliarVariosReceber('lx377', ['r377a', 'r377b']);
+  verificar('v377: as duas NFs recebidas com o crédito único', c.ok && R('r377a').status === 'recebido' && R('r377b').status === 'recebido' &&
+    L().situacao === 'conciliado' && L().alvo_ids.length === 2, JSON.stringify(c));
+  verificar('v377: cada baixa guarda a linha', R('r377a').baixas[0].linha === 'lx377' && R('r377b').baixas[0].linha === 'lx377');
+  const e = S.estornarRecebimentoDaLinha('lx377', 'teste v377');
+  verificar('v377: desfazer estorna as duas', e.ok && e.estornados === 2 && R('r377a').status === 'faturado' && R('r377b').status === 'faturado' &&
+    L().situacao === 'pendente', JSON.stringify(e));
+  const d = S.conciliarVariosReceber('lx377', ['r377a', 'r377b', 'r377c'], { valores: { r377a: 1200, r377b: 500, r377c: 300 }, decisao: 'residual' });
+  verificar('v377: com diferença, o que falta fica em aberto', d.ok && R('r377a').status === 'recebido' &&
+    R('r377b').status !== 'recebido' && Math.abs(R('r377b').valor_recebido - 500) < 0.01, JSON.stringify(d) + ' ' + R('r377b').status);
+  st.receber = st.receber.filter(x => x.id.indexOf('r377') !== 0);
+  st.linhas = st.linhas.filter(x => x.id !== 'lx377');
+})();
 concluir();

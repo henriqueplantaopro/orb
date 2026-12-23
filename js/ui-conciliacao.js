@@ -1863,6 +1863,9 @@ ERP.conciliacao = (function () {
       const vis = linhas.filter(function (x) {
         return !f || (x.nome + ' ' + x.doc + ' ' + x.centro + ' ' + x.codigo + ' ' + (x.competencia ? U.fComp(x.competencia) : '')).toUpperCase().indexOf(f) > -1;
       }).slice(0, 60);
+      /* v377: marcar vários também no contas a receber (duas NFs pagas
+         com um crédito só) */
+      const podeMarcar = entrada ? modo === 'receber' : !hist;
       const somaMulti = Math.round(Object.keys(multi).reduce(function (a, k) { return a + multi[k]; }, 0) * 100) / 100;
       U.el('bs-lista').innerHTML =
         (gruposFolha.length && !busca
@@ -1882,7 +1885,7 @@ ERP.conciliacao = (function () {
                 '<td class="acoes"><button class="btn-sm btn-aprovar" data-grupo="' + gi + '">Vincular os ' + g.ids.length + '</button></td></tr>';
             }).join('') + '</tbody></table>'
           : '') +
-        (!entrada && !hist
+        (podeMarcar
           ? '<div class="dif ' + (Math.abs(somaMulti - alvoLinha) < 0.01 && Object.keys(multi).length > 1 ? 'ok' : '') +
               '" style="margin:8px 0">Marcados: ' + Object.keys(multi).length + ' título(s), ' + U.brl(somaMulti) +
               ' de ' + U.brl(alvoLinha) +
@@ -1906,11 +1909,11 @@ ERP.conciliacao = (function () {
             }).join('') + '</tbody></table>' +
             '<div class="ajuda" style="margin-top:10px">Ou escolha à mão:</div>'
           : '') +
-        '<table><thead><tr>' + (entrada ? '' : '<th></th>') + '<th>' + (entrada ? (modo === 'receber' ? 'Cliente' : 'Médico / fornecedor') : 'Fornecedor') +
+        '<table><thead><tr>' + (podeMarcar || (!entrada && hist) ? '<th></th>' : '') + '<th>' + (entrada ? (modo === 'receber' ? 'Cliente' : 'Médico / fornecedor') : 'Fornecedor') +
         '</th><th>Doc</th><th>Projeto</th><th>Comp.</th><th class="num">Valor</th><th class="num">Diferença</th>' +
         '<th>Vencimento</th><th></th></tr></thead><tbody>' +
         (vis.length ? vis.map(function (x) {
-          return '<tr>' + (entrada ? '' : x.tipo === 'historico' ? '<td></td>' : '<td><input type="checkbox" style="width:auto" data-multi="' + x.id + '" data-v="' + x.valor + '"' +
+          return '<tr>' + (!(podeMarcar || (!entrada && hist)) ? '' : x.tipo === 'historico' ? '<td></td>' : '<td><input type="checkbox" style="width:auto" data-multi="' + x.id + '" data-v="' + x.valor + '"' +
               (multi[x.id] !== undefined ? ' checked' : '') + '></td>') +
             '<td class="desc" title="' + U.esc(x.nome || '') + '">' + U.esc((x.nome || '—').slice(0, 26)) + '</td>' +
             '<td class="mono sub"' + (x.arquivo ? ' title="' + U.esc(x.arquivo) + '"' : '') + '>' + U.esc(x.doc) + '</td>' +
@@ -1930,7 +1933,7 @@ ERP.conciliacao = (function () {
           : '<tr><td colspan="9" class="vazio"><strong>Nada com esse texto.</strong></td></tr>') +
         '</tbody></table>';
       const vincularVarios = function (ids) {
-        const r = S.conciliarVarios(id, ids);
+        const r = entrada ? S.conciliarVariosReceber(id, ids) : S.conciliarVarios(id, ids);
         if (ERP.app.erroDoRetorno(r)) return;
         ERP.app.fecharModal();
         abertaLinha = null;
@@ -1942,30 +1945,35 @@ ERP.conciliacao = (function () {
       });
       if (U.el('bs-multi-dif')) U.el('bs-multi-dif').addEventListener('click', function () {
         const ids = Object.keys(multi);
-        const ps = ids.map(function (k) { return S.todasParcelas().find(function (p) { return p.id === k; }); }).filter(Boolean);
+        const ps = ids.map(function (k) { return linhasReceber.find(function (x) { return x.id === k; }); }).filter(Boolean);
         /* Pré-preenche com o saldo; o último absorve a diferença. */
         const vals = ids.map(function (k) { return multi[k]; });
         const dif = Math.round((alvoLinha - somaMulti) * 100) / 100;
         vals[vals.length - 1] = Math.round((vals[vals.length - 1] + dif) * 100) / 100;
         ERP.app.modal({
-          titulo: 'Vincular com diferença',
+          titulo: entrada ? 'Receber com diferença' : 'Vincular com diferença',
           corpo: '<div class="ajuda">A linha do extrato é de <b>' + U.brl(alvoLinha) + '</b> e os títulos marcados somam ' +
-              U.brl(somaMulti) + '. Informe quanto foi pago de cada um — a soma tem de dar o valor da linha.</div>' +
+              U.brl(somaMulti) + '. Informe quanto foi ' + (entrada ? 'recebido' : 'pago') + ' de cada um — a soma tem de dar o valor da linha.</div>' +
             '<table class="rel"><thead><tr><th>Título</th><th class="num">Previsto</th><th class="num">Pago</th></tr></thead><tbody>' +
             ps.map(function (p, i) {
-              return '<tr><td class="desc">' + U.esc(ERP.lancamento.nomeCredor(p.credor)) + ' <span class="sub">' + U.esc(p.doc || '') + ' · ' +
-                (p.comp ? U.fComp(p.comp) : '') + '</span></td><td class="num">' + U.num(multi[p.id]) + '</td>' +
+              return '<tr><td class="desc">' + U.esc(p.nome || '') + ' <span class="sub">' + U.esc(p.doc || '') + ' · ' +
+                (p.competencia ? U.fComp(p.competencia) : '') + '</span></td><td class="num">' + U.num(multi[p.id]) + '</td>' +
                 '<td class="num"><input class="num" data-dif-v="' + p.id + '" value="' + U.num(vals[i]) + '" style="width:120px"></td></tr>';
             }).join('') + '</tbody><tfoot><tr><td><b>Soma</b></td><td class="num">' + U.num(somaMulti) + '</td>' +
             '<td class="num"><b id="dif-soma"></b></td></tr></tfoot></table>' +
             '<label class="marcar" style="margin-top:8px"><input type="checkbox" id="dif-quitar" checked>' +
-              '<span>Dar quitação da diferença — o título fecha como pago pelo valor que saiu do banco</span></label>' +
-            '<div class="ajuda">Sem quitação, o que faltar fica em aberto no título (pagamento parcial).</div>' +
-            '<label for="dif-motivo">Motivo da diferença *</label><input id="dif-motivo" placeholder="ex.: cálculo da contabilidade diferente do sistema">',
+              (entrada
+                ? '<span>Dar quitação da diferença — a nota fecha como recebida (a diferença vira glosa)</span></label>' +
+                  '<div class="ajuda">Sem quitação, o que faltar fica em aberto na nota para receber depois.</div>'
+                : '<span>Dar quitação da diferença — o título fecha como pago pelo valor que saiu do banco</span></label>' +
+                  '<div class="ajuda">Sem quitação, o que faltar fica em aberto no título (pagamento parcial).</div>' +
+                  '<label for="dif-motivo">Motivo da diferença *</label><input id="dif-motivo" placeholder="ex.: cálculo da contabilidade diferente do sistema">'),
           acoes: [{ txt: 'Vincular', cls: 'btn-aprovar', fn: function () {
             const valores = {};
             document.querySelectorAll('[data-dif-v]').forEach(function (i) { valores[i.dataset.difV] = U.parseValor(i.value || '') || 0; });
-            const r = S.conciliarVarios(id, ids, { valores: valores, quitar: U.el('dif-quitar').checked, motivo: U.val('dif-motivo') });
+            const r = entrada
+              ? S.conciliarVariosReceber(id, ids, { valores: valores, decisao: U.el('dif-quitar').checked ? 'quitar' : 'residual' })
+              : S.conciliarVarios(id, ids, { valores: valores, quitar: U.el('dif-quitar').checked, motivo: U.val('dif-motivo') });
             if (ERP.app.erroDoRetorno(r)) return;
             ERP.app.fecharModal();
             abertaLinha = null;
