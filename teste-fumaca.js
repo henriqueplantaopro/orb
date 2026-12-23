@@ -8250,8 +8250,9 @@ function liberarParaFaturar(centro, competencia) {
   const viva = S.parcela(efetivada.id);
   verificar('v98 — e NÃO toca no que já foi efetivado',
     viva && viva.status !== 'cancelado', viva && viva.status);
+  /* v376: 4, não 5 — o vencimento já efetivado não é relançado */
   verificar('v98 — as previsões antigas saem de cena',
-    S.previsoesDoContrato(varR.contrato.id).length === 5,
+    S.previsoesDoContrato(varR.contrato.id).length === 4,
     S.previsoesDoContrato(varR.contrato.id).length + ' previstas');
 
   /* ── 6. o que não gera ── */
@@ -8777,6 +8778,9 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   const pcs = S.previsoesDoContrato(r.contrato.id);
   verificar('v103 — nenhuma parcela paga virou contas a pagar',
     pcs.every(p => pular.indexOf(p.venc) < 0), pcs.map(p => p.venc).join(','));
+  verificar('v375 — as que entraram mantêm a posição no cronograma (10/12, 11/12, 12/12)',
+    pcs.slice().sort((x, y) => x.num - y.num).map(p => p.num + '/' + p.total).join(',') === '10/12,11/12,12/12',
+    pcs.map(p => p.num + '/' + p.total).join(','));
   verificar('v103 — só as três últimas entraram',
     pcs.map(p => p.venc).sort().join(',') === '2025-10-15,2025-11-15,2025-12-15',
     pcs.map(p => p.venc).sort().join(','));
@@ -13951,4 +13955,58 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   c.sem_faturamento = antes;
 })();
 
+
+// ── v374: a mesma nota escrita de outro jeito (54918/1 x 54918, número dentro da chave) ──
+(function () {
+  const Ut = sandbox.window.ERP.util;
+  S.setUsuario('u3');
+  const cr = D.credores.filter(c => c.ativo)[2].id;
+  const centro = D.centros.find(c => c.ativo && c.tipo === 'projeto').id;
+  const linhas = [{ num: 1, venc: Ut.addDias(Ut.hoje(), 10), comp: Ut.mesAtual(), valor: 4461 }];
+  const base = { descricao: 'QA Vertek', tipo_titulo: 'nf', credor: cr, emissao: Ut.hoje(), conta: '6.07', centro: centro };
+  const chave = '35261122898875000195550010000749181744021587';   // nNF 74918
+  const r1 = S.criarTitulo(Object.assign({}, base, { documento: '74918/1', chave: chave }), linhas);
+  verificar('v374: primeira (74918/1, com chave) entra', r1.ok, JSON.stringify(r1.erro));
+  const r2 = S.criarTitulo(Object.assign({}, base, { documento: '74918' }), linhas);
+  verificar('v374: "74918" é a mesma nota de "74918/1" — avisa', !!r2.duplicado_documento, JSON.stringify(r2));
+  const r3 = S.criarTitulo(Object.assign({}, base, { documento: 'NF 000074918' }), linhas);
+  verificar('v374: "NF 000074918" também', !!r3.duplicado_documento, '');
+  const r4 = S.criarTitulo(Object.assign({}, base, { documento: '749181' }), linhas);
+  verificar('v374: número diferente (749181) entra normalmente', r4.ok, JSON.stringify(r4.erro));
+  S.st.parcelas.filter(p => p.descricao === 'QA Vertek' || (S.st.titulos.find(t => t.id === p.titulo_id) || {}).descricao === 'QA Vertek').forEach(p => { p.status = 'cancelado'; });
+})();
+
+// v375 — "Mostrar mais" no contas a pagar não volta para a 1ª página no último clique
+{
+  const ctsM = require('fs').readFileSync(__dirname + '/js/ui-contas.js', 'utf8');
+  verificar('v375: último "Mostrar mais" não retrai a lista',
+    !/mostrando > PAGINA && mostrando > lista\.length\) mostrando = PAGINA/.test(ctsM) && /mostrando \+= PAGINA/.test(ctsM));
+}
+// v376 — refazer previsões não relança parcela já efetivada, e numera pelo cronograma
+(function () {
+  S.setUsuario('u3');
+  const forn = D.credores.find(c => c.tipo !== 'medico' && c.tipo !== 'funcionario' && c.ativo !== false);
+  const r = S.salvarContrato({ parte: 'fornecedor', numero: 'QA-CT-376', fornecedor: forn.id, conta: '6.01',
+    objeto: 'parcelamento', vigencia_ini: '2030-01-01', vigencia_fim: '2030-12-31', dia_vencimento: 10,
+    itens: [{ centro: 'cc100', valor: 1000 }] });
+  const cron = S.cronogramaContrato(r.contrato);
+  const g = S.gerarTitulosContrato(r.contrato.id, { pular: cron.slice(0, 3).map(l => l.venc) });
+  verificar('v376 — gerou 9 de 12', g.ok && g.parcelas === 9, JSON.stringify(g));
+  const pr = S.previsoesDoContrato(r.contrato.id).sort((a, b) => a.venc.localeCompare(b.venc));
+  verificar('v376 — primeira lançada é 4/12', pr[0].num === 4 && pr[0].total === 12, pr[0].num + '/' + pr[0].total);
+  pr[0].status = 'aberto';   // efetivada (vencimento futuro)
+  const rf = S.gerarTitulosContrato(r.contrato.id, { refazer: true, pular: cron.slice(0, 3).map(l => l.venc) });
+  const vivas = S.titulosDoContrato(r.contrato.id).reduce((a, t) => a.concat(S.parcelasDoTitulo ? S.parcelasDoTitulo(t.id) : []), []);
+  verificar('v376 — refazer não relança a efetivada', rf.ok && rf.parcelas === 8, JSON.stringify(rf));
+  verificar('v376 — a efetivada vem marcada na tela', S.vencimentosFirmesDoContrato(r.contrato.id).indexOf(pr[0].venc) >= 0, '');
+  const novas = S.previsoesDoContrato(r.contrato.id).sort((a, b) => a.venc.localeCompare(b.venc));
+  verificar('v376 — refeitas numeradas 5/12 a 12/12', novas[0].num === 5 && novas[novas.length - 1].num === 12 && novas[0].total === 12,
+    novas.map(p => p.num + '/' + p.total).join(','));
+})();
+// v376 — título de contrato não leva o nº do contrato no campo da NF
+(function () {
+  const ct = S.contratos ? S.contratos().find(c => c.numero === 'QA-CT-376') : null;
+  const ts = ct ? S.titulosDoContrato(ct.id) : [];
+  verificar('v376 — título do contrato nasce sem nº de NF', ts.length && ts.every(t => !t.doc), ts.map(t => t.doc).join(','));
+})();
 concluir();
