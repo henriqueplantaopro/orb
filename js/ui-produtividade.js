@@ -2935,6 +2935,139 @@ ERP.produtividade = (function () {
     };
   }
 
+  /* ══ PROCEDIMENTOS POR QUANTIDADE — UM MÉDICO POR LINHA (v380) ══
+
+     Modelo do PATE/HGB ("FINANCEIRO · PATE - HGB · outubro DE 2026 ·
+     UROLOGIA"): uma aba só, uma linha por médico e por tipo de
+     procedimento — Profissional, Registro Profissional, Documento,
+     Transação, Tipo (da chave), Chave Pix, Qtde de Procedimentos, Tipo
+     de procedimento, Valor Unitário, Valor e Total (o regime: "SCP |
+     BAIXADO"). Não há procedimento a procedimento: a quantidade e o
+     valor já vêm somados.
+
+     A especialidade é a linha de texto sozinha acima de cada cabeçalho
+     (UROLOGIA); o arquivo pode trazer mais de um bloco. A linha sem
+     nome logo abaixo é o total do bloco, e "TOTAL DA PRODUTIVIDADE" é o
+     total do arquivo — os dois são conferidos contra a soma lida. */
+  const cabProcQtd = function (linha) {
+    const c = (linha || []).map(semAc);
+    return c.indexOf('profissional') > -1 &&
+      c.some(function (v) { return /^(qtde?|quantidade)\.? de procedimentos?/.test(v); }) &&
+      c.some(function (v) { return v.indexOf('tipo de procedimento') === 0; });
+  };
+  function ehProcQtd(wb) {
+    return wb.SheetNames.some(function (n) { return linhasDe(wb, n).slice(0, 30).some(cabProcQtd); });
+  }
+  function lerProcQtd(wb, arquivo) {
+    let projeto = '', periodo = '', competencia = '';
+    const grupos = {}, medicos = {}, pagto = {}, abas = [], especialidades = [];
+    let totalArquivo = 0, qtdLida = 0, qtdImpressa = 0, valorImpresso = 0, qtdTotalImp = 0;
+    const avisosUnit = [];
+    wb.SheetNames.forEach(function (nome) {
+      const l = linhasDe(wb, nome);
+      if (!l.slice(0, 30).some(cabProcQtd)) return;
+      abas.push(nome);
+      let c = null, esp = '', ultimoTexto = '';
+      for (let i = 0; i < l.length; i++) {
+        const r = l[i] || [];
+        const cel = r.map(semAc);
+        const cheias = [];
+        r.forEach(function (v, j) { if (txt(v) !== '') cheias.push(j); });
+        if (!cheias.length) continue;
+        if (cabProcQtd(r)) {
+          const col = function (re) { return cel.findIndex(function (v) { return re.test(v); }); };
+          c = { nome: col(/^profissional/), crm: col(/^registro|^crm/), cpf: col(/^documento|^cpf/),
+            tipo: col(/^tipo$/), pix: col(/^chave pix/), qtd: col(/^(qtde?|quantidade)\.? de procedimentos?/),
+            proc: col(/^tipo de procedimento/), unit: col(/^valor unit/), valor: col(/^valor$/),
+            status: col(/^total$|^status|^situacao|^regime/) };
+          esp = ultimoTexto;
+          if (esp && especialidades.indexOf(esp) < 0) especialidades.push(esp);
+          continue;
+        }
+        /* TOTAL DA PRODUTIVIDADE: o último número da linha é o valor, o
+           anterior a ele a quantidade. */
+        const rotTotal = cel.find(function (v) { return v.indexOf('total da produtividade') === 0 || v.indexOf('total geral') === 0; });
+        if (rotTotal) {
+          const nums = r.map(valorNum).filter(function (n) { return n; });
+          if (nums.length) totalArquivo = Math.round((totalArquivo + nums[nums.length - 1]) * 100) / 100;
+          if (nums.length > 1) qtdTotalImp += nums[nums.length - 2];
+          continue;
+        }
+        if (!c) {
+          /* Topo: projeto e período (o "FINANCEIRO" é rótulo). */
+          cheias.forEach(function (j) {
+            const t = txt(r[j]).replace(/\s+/g, ' ').trim();
+            const p = lerPeriodo(t);
+            if (p) { if (!periodo) { periodo = p.texto; competencia = p.competencia; } return; }
+            if (/^FINANCEIRO$/i.test(t) || /^\d+([.,]\d+)?$/.test(t)) return;
+            if (!projeto) { projeto = t; return; }
+            ultimoTexto = t;
+          });
+          continue;
+        }
+        const medico = txt(r[c.nome]).replace(/\s+/g, ' ').trim();
+        if (!medico) {
+          /* linha só com números: total do bloco */
+          if (c.qtd > -1 && valorNum(r[c.qtd])) { qtdImpressa += valorNum(r[c.qtd]); valorImpresso += c.valor > -1 ? valorNum(r[c.valor]) : 0; }
+          else if (cheias.length === 1 && !valorNum(r[cheias[0]])) ultimoTexto = txt(r[cheias[0]]).trim();
+          continue;
+        }
+        if (cheias.length === 1) { ultimoTexto = medico; continue; }   // título de um novo bloco
+        if (/^(TOTAL|RESUMO)/i.test(semAcento(medico))) continue;
+        const crm = c.crm > -1 ? txt(r[c.crm]).trim() : '';
+        const qtd = c.qtd > -1 ? valorNum(r[c.qtd]) : 0;
+        const unit = c.unit > -1 ? valorNum(r[c.unit]) : 0;
+        let valor = c.valor > -1 ? valorNum(r[c.valor]) : 0;
+        if (!valor && qtd && unit) valor = Math.round(qtd * unit * 100) / 100;
+        const proc = (c.proc > -1 ? txt(r[c.proc]).replace(/\s+/g, ' ').trim() : '') || 'Procedimentos';
+        if (qtd && unit && Math.abs(Math.round(qtd * unit * 100) / 100 - valor) > 0.01) {
+          avisosUnit.push(medico + ': ' + qtd + ' × ' + U.brl(unit) + ' ≠ ' + U.brl(valor));
+        }
+        qtdLida += qtd;
+        const setor = esp || projeto || 'Procedimentos';
+        const k = medico + '||' + setor + '||' + proc;
+        const g = grupos[k] = grupos[k] || { medico: medico, crm: crm, setor: setor, tipo: proc,
+          linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: false, coordenacao_sugerida: false };
+        g.linhas_origem += qtd;
+        g.valor = Math.round((g.valor + valor) * 100) / 100;
+        const md = medicos[chaveNome(medico)] = medicos[chaveNome(medico)] || { nome: medico, crm: crm, total: 0, plantoes: 0 };
+        if (!md.crm && crm) md.crm = crm;
+        md.total = Math.round((md.total + valor) * 100) / 100;
+        const status = c.status > -1 ? txt(r[c.status]).trim() : '';
+        const ja = pagto[chaveNome(medico)];
+        if (ja) { ja.valor = Math.round((ja.valor + valor) * 100) / 100; ja.qtd_arquivo += qtd; continue; }
+        pagto[chaveNome(medico)] = {
+          observacao: status, regime: S.regimeDeTexto(status), razao_social: '', crm: crm,
+          documento: c.cpf > -1 ? txt(r[c.cpf]).trim() : '',
+          tipo_chave: c.tipo > -1 ? txt(r[c.tipo]).trim() : '',
+          pix: c.pix > -1 ? txt(r[c.pix]).trim() : '',
+          valor: valor, qtd_arquivo: qtd
+        };
+      }
+    });
+    aplicarClasse(grupos, medicos);
+    const linhas = Object.keys(grupos).map(function (k) { return grupos[k]; })
+      .sort(function (a, b) { return a.medico.localeCompare(b.medico) || a.tipo.localeCompare(b.tipo); });
+    const soma = Math.round(linhas.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+    const somaFin = Math.round(Object.keys(pagto).reduce(function (t, k) { return t + pagto[k].valor; }, 0) * 100) / 100;
+    const conferencias = [];
+    if (qtdImpressa) conferencias.push({ rotulo: 'Procedimentos (total do bloco)', valor: qtdImpressa, dinheiro: false, diverge: qtdImpressa !== qtdLida });
+    if (valorImpresso) conferencias.push({ rotulo: 'Valor (total do bloco)', valor: Math.round(valorImpresso * 100) / 100, dinheiro: true,
+      diverge: Math.abs(valorImpresso - soma) > 0.01 });
+    if (qtdTotalImp) conferencias.push({ rotulo: 'Total de procedimentos impresso', valor: qtdTotalImp, dinheiro: false, diverge: qtdTotalImp !== qtdLida });
+    const especialidade = especialidades.join(' / ');
+    return {
+      formato: 'procedimentos', arquivo: arquivo, projeto: projeto, especialidade: especialidade,
+      ref_projeto: especialidade ? projeto + ' ' + especialidade : projeto,
+      unidade: projeto, periodo: periodo || (competencia ? U.fComp(competencia) : ''), competencia: competencia,
+      linhas: linhas, medicos: medicos, pagto: pagto, abasPlantoes: abas,
+      periodo_ausente: !competencia,
+      soma: soma, somaFin: somaFin, totalArquivo: totalArquivo,
+      conferencias: conferencias, qtd_procedimentos: qtdLida, fora_do_mes: 0,
+      notas: avisosUnit.length ? ['Quantidade × valor unitário não fecha: ' + avisosUnit.join('; ')] : []
+    };
+  }
+
   /* ══ REPASSE CALCULADO POR PROFISSIONAL (Cálculo Iron) — v194 ═══
 
      O arquivo já vem com a conta feita, em duas abas que importam:
@@ -3471,6 +3604,7 @@ ERP.produtividade = (function () {
     if (ehRepasse(wb)) return lerRepasse(wb, arquivo);
     if (ehLaudos(wb)) return lerLaudos(wb, arquivo);
     if (ehProcedimentos(wb)) return lerProcedimentos(wb, arquivo);
+    if (ehProcQtd(wb)) return lerProcQtd(wb, arquivo);
     const abas = acharAbas(wb);
     const prod = abas.plantoes;
     if (!prod) {
