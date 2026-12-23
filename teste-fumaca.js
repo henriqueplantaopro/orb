@@ -13935,4 +13935,20 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   D.credores.splice(i, 1);
 })();
 
+
+// ── v373: projeto "sem faturamento" com previsão encerrada (zero) não volta para a esteira ──
+(function () {
+  S.setUsuario('u5');
+  const c = D.centros.find(x => x.id === 'pj03'), K = '2089-10';
+  const antes = c.sem_faturamento;
+  c.sem_faturamento = true;
+  S.st.previsoes.push({ id: 'pvq373', centro: 'pj03', competencia: K, status: 'encerrada', faturamento: 0, produtividade: 0 });
+  const tem = () => S.esteiraFaturamento({ competencia: K }).some(l => l.centro === 'pj03');
+  verificar('v373: sem faturamento + previsão encerrada zerada não aparece na esteira', !tem());
+  S.st.previsoes.find(p => p.id === 'pvq373').faturamento = 1500;
+  verificar('v373: com valor lançado por engano, aparece (há o que olhar)', tem());
+  S.st.previsoes = S.st.previsoes.filter(p => p.id !== 'pvq373');
+  c.sem_faturamento = antes;
+})();
+
 concluir();

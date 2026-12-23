@@ -89,7 +89,8 @@ update hab_tipo_documento
 -- ──────────────────────────────────────────────────────────────
 drop view if exists hab_documento_vigente;
 
-create view hab_documento_vigente as
+-- v372: com as regras de QUEM consulta (ver_doc_socio vale aqui também)
+create view hab_documento_vigente with (security_invoker = true) as
 select d.*,
        t.nome          as tipo_nome,
        t.sigla         as tipo_sigla,
@@ -114,6 +115,7 @@ select d.*,
  where not d.arquivado;
 
 grant select on hab_documento_vigente to authenticated;
+revoke all on hab_documento_vigente from anon;
 
 -- ──────────────────────────────────────────────────────────────
 -- CONFERÊNCIA

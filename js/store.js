@@ -22282,7 +22282,18 @@ ERP.store = (function () {
 
     const comps = {};
     st.previsoes.filter(function (p) { return p.tipo !== 'despesa'; })
-      .forEach(function (p) { comps[p.centro + '|' + p.competencia] = true; });
+      .forEach(function (p) {
+        /* v373: projeto marcado "sem faturamento" (a Coordenação da
+           Anestesia do GHC, que compõe o faturamento da Anestesia)
+           tem previsão gravada só como "encerrada", com zero — é o
+           próprio registro do "não fatura". Ela não pode trazer o
+           projeto de volta para a esteira. Com VALOR lançado (alguém
+           lançou por engano) ou com nota, continua aparecendo: aí há
+           o que olhar. */
+        const c = D.centro(p.centro);
+        if (c && !D.temFaturamento(c) && !(Number(p.faturamento) > 0)) return;
+        comps[p.centro + '|' + p.competencia] = true;
+      });
     st.receber.forEach(function (r) {
       if (['nota', 'fatura', 'previsao'].indexOf(r.origem) > -1 && r.centro && r.competencia) {
         comps[r.centro + '|' + r.competencia] = true;
