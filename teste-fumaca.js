@@ -2912,8 +2912,12 @@ function liberarParaFaturar(centro, competencia) {
     const g2 = R.gerar([it2], S.dadosDaEmpresaParaRps('emp1'), { remessa: '20810601002' });
     verificar('a remessa sai mesmo com o cliente sem lista de retenções',
       g2.ok === true, g2.erro || '');
-    verificar('e a retenção federal é calculada de qualquer forma',
-      g2.ok && g2.conteudo.split('\r\n').filter(l => l[0] === '3').length > 0, '');
+    /* v378: decidido — cliente sem retenção cadastrada (e projeto sem
+       retenção própria) = nota sem retenção. Os impostos do projeto são
+       o que a empresa paga, não o que o cliente desconta. No banco real,
+       as 55 notas desses clientes saíram todas com 0% retido. */
+    verificar('v378: cliente sem retenção cadastrada → RPS sem retenção federal',
+      g2.ok && g2.conteudo.split('\r\n').filter(l => l[0] === '3').length === 0, '');
   }
 
   // parâmetros fiscais são lidos do cadastro na hora de gerar
@@ -14033,5 +14037,28 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
     R('r377b').status !== 'recebido' && Math.abs(R('r377b').valor_recebido - 500) < 0.01, JSON.stringify(d) + ' ' + R('r377b').status);
   st.receber = st.receber.filter(x => x.id.indexOf('r377') !== 0);
   st.linhas = st.linhas.filter(x => x.id !== 'lx377');
+})();
+// ── v378: retenção da NOTA por projeto, separada dos impostos da empresa ──
+(function () {
+  const cli = { id: 'clQA378', nome: 'CLIENTE QA 378', documento: '11222333000181', retencoes: [
+    { tributo: 'ISS', aliquota: 2 }, { tributo: 'IRRF', aliquota: 1.2 }, { tributo: 'PIS', aliquota: 0.65 },
+    { tributo: 'COFINS', aliquota: 3 }, { tributo: 'CSLL', aliquota: 1 }] };
+  D.clientes.push(cli);
+  const med = { id: 'pjQA378m', curto: 'QA378 MED', nome: 'QA378 MED', tipo: 'projeto', ativo: true, cliente: cli.id, tipo_servico: 'medico',
+    impostos: { iss: 2, pis_cofins: 3.65, irpj: 2.2, csll: 1.19 } };
+  const loc = { id: 'pjQA378l', curto: 'QA378 LOC', nome: 'QA378 LOC', tipo: 'projeto', ativo: true, cliente: cli.id, tipo_servico: 'locacao',
+    impostos: { pis_cofins: 3.65, irpj: 8, csll: 2.88 }, retencoes_nota: [{ tributo: 'IRRF', aliquota: 1.2 }, { tributo: 'PIS', aliquota: 0.65 },
+    { tributo: 'COFINS', aliquota: 3 }, { tributo: 'CSLL', aliquota: 1 }] };
+  const semCli = { id: 'pjQA378s', curto: 'QA378 SEM', nome: 'QA378 SEM', tipo: 'projeto', ativo: true, cliente: null, tipo_servico: 'locacao',
+    impostos: { pis_cofins: 3.65, irpj: 8, csll: 2.88 } };
+  D.centros.push(med, loc, semCli);
+  cli.centro_padrao = med.id;
+  const rm = S.retencaoDoCadastro(med.id, 10000), rl = S.retencaoDoCadastro(loc.id, 10000), rs = S.retencaoDoCadastro(semCli.id, 10000);
+  verificar('v378: projeto sem retenção própria usa a do cliente (7,85%)', Math.abs(rm.total - 785) < 0.01 && rm.origem === 'cadastro', JSON.stringify(rm));
+  verificar('v378: projeto com retenção própria (locação sem ISS) vale antes do cliente (5,85%)',
+    Math.abs(rl.total - 585) < 0.01 && rl.origem === 'projeto' && !rl.retencoes.some(r => r.tributo === 'ISS'), JSON.stringify(rl));
+  verificar('v378: impostos da empresa NÃO viram retenção (IRPJ 8% da locação)', rs.total === 0, JSON.stringify(rs));
+  D.centros = D.centros.filter(c => c.id.indexOf('pjQA378') !== 0);
+  D.clientes = D.clientes.filter(c => c.id !== 'clQA378');
 })();
 concluir();

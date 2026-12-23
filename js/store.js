@@ -23827,10 +23827,27 @@ ERP.store = (function () {
      percentual do PROJETO (é por contrato), depois as alíquotas do
      cliente (ou os impostos do projeto). Usada pela previsão e para
      corrigir título que entrou sem retenção. */
+  /* v378: retenção da NOTA própria do projeto (por tributo). Vale antes
+     da do cliente: o mesmo cliente pode reter diferente na nota de
+     serviço médico e na de locação. */
+  function retencoesNotaDoProjeto(centro) {
+    const c = typeof centro === 'object' ? centro : (D.centro(centro) || {});
+    return (c.retencoes_nota || []).filter(function (r) { return r && r.tributo && Number(r.aliquota) > 0; });
+  }
+
   function retencaoDoCadastro(centro, valor) {
     const c = D.centro(centro) || {};
     const v = Number(valor) || 0;
-    if (c.retencao_pct > 0) {
+    const proprias = retencoesNotaDoProjeto(c);
+    if (proprias.length) {
+      const itens = proprias.map(function (r) {
+        return { tributo: r.tributo, aliquota: Number(r.aliquota), valor: Math.round(v * Number(r.aliquota)) / 100 };
+      });
+      return { origem: 'projeto', retencoes: itens,
+        total: Math.round(itens.reduce(function (a, r) { return a + r.valor; }, 0) * 100) / 100 };
+    }
+    /* legado: percentual único, de antes da retenção por tributo */
+    if (c.retencao_pct > 0 && !c.retencoes_nota) {
       const t = Math.round(v * c.retencao_pct) / 100;
       return { origem: 'projeto', total: t,
         retencoes: [{ tributo: 'Retenção ' + U.num(c.retencao_pct) + '%', aliquota: c.retencao_pct, valor: t }] };
@@ -23906,13 +23923,19 @@ ERP.store = (function () {
     const põe = function (t, pct) {
       if (pct > 0) ret.push({ tributo: t, aliquota: pct, valor: Math.round(valor * pct) / 100 });
     };
+    const proprias = retencoesNotaDoProjeto(c);
+    if (proprias.length) {
+      proprias.forEach(function (r) { põe(r.tributo, Number(r.aliquota)); });
+      return ret;
+    }
     if ((cli.retencoes || []).length) {
       cli.retencoes.forEach(function (r) { põe(r.tributo, r.aliquota); });
       return ret;
     }
-    const imp = c.impostos || {};
-    põe('IRRF', imp.irpj); põe('CSLL', imp.csll);
-    if (imp.pis_cofins > 0) { põe('PIS', 0.65); põe('COFINS', 3); }
+    /* v378: os impostos do projeto são o que a EMPRESA paga (IRPJ 8% da
+       locação, PIS/COFINS…), não o que o cliente retém. Usá-los aqui
+       punha 14,53% de retenção nas previsões de locação do ISGH. Sem
+       retenção cadastrada, não há retenção prevista. */
     return ret;
   }
 
@@ -29271,7 +29294,7 @@ ERP.store = (function () {
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
-    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, estornarRecebimentoDaLinha, conciliarVariosReceber, editarReceber,
+    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, estornarRecebimentoDaLinha, conciliarVariosReceber, retencoesNotaDoProjeto, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
     vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento, parcelasHistoricoPagas, arquivosHistorico, alterarValorFaturamento,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,

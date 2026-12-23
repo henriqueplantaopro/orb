@@ -5236,7 +5236,15 @@ ERP.faturamento = (function () {
     /* v250: CNPJ do tomador que não bate com o cadastro (filial, digitado
        diferente) não pode zerar a retenção: vale o cliente do projeto. */
     const cli = clientePorDoc(nota.tomador.documento) || (centro ? D.clienteDoCentro(centro.id) : null);
-    if (centro && centro.retencao_pct) {
+    const proprias = centro ? S.retencoesNotaDoProjeto(centro) : [];
+    if (proprias.length) {
+      const itensP = proprias.map(function (r) {
+        return { tributo: r.tributo, aliquota: Number(r.aliquota), valor: Math.round(nota.valor * Number(r.aliquota)) / 100 };
+      });
+      return { origem: 'projeto', cliente: cli, retencoes: itensP,
+        total: Math.round(itensP.reduce(function (s2, r) { return s2 + r.valor; }, 0) * 100) / 100 };
+    }
+    if (centro && centro.retencao_pct && !centro.retencoes_nota) {
       const v = Math.round(nota.valor * centro.retencao_pct) / 100;
       return {
         origem: 'projeto', cliente: cli,

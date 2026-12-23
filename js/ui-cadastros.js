@@ -14,7 +14,10 @@ ERP.cadastros = (function () {
   /* O terceiro item é o nome por extenso, para o balão do mouse: o
      título da coluna foi abreviado para a tabela caber na tela, e
      abreviação sem o nome inteiro em algum lugar é adivinhação. */
-  const IMP = [['iss', 'ISS', 'ISS'], ['iss_ce', 'ISS CE', 'ISS retido no Ceará'],
+  /* v378: retenção na NOTA, por tributo — o que o cliente desconta.
+     Não confundir com IMP (o imposto que a empresa paga). */
+  const RT = ['ISS', 'IRRF', 'PIS', 'COFINS', 'CSLL', 'INSS'];
+  const IMP = [['iss', 'ISS', 'ISS'], ['iss_ce', 'ISS CE', 'ISS no Ceará'],
     ['pis_cofins', 'Pis/Cof', 'PIS/COFINS'], ['irpj', 'IRPJ', 'IRPJ'], ['csll', 'CSLL', 'CSLL']];
 
   /* O menu é agrupado por assunto e fica todo visível: quem cadastra
@@ -1064,9 +1067,15 @@ ERP.cadastros = (function () {
     if (cl && !cl.centro_padrao) cl.centro_padrao = projetoId;   // compatibilidade com telas antigas
   }
 
+  function lerRetencoesNota() {
+    return RT.map(function (t) {
+      return { tributo: t, aliquota: U.el('pj-rt-' + t) ? (U.parseValor(U.val('pj-rt-' + t)) || 0) : 0 };
+    }).filter(function (r) { return r.aliquota > 0; });
+  }
   const TARIFAS_LAUDO = [['normal', 'Laudo normal'], ['emergencia', 'Laudo de emergência'], ['urgencia', 'Laudo urgente']];
   const CAMPOS_PROJETO = ['pj-nome', 'pj-empresa', 'pj-uni', 'pj-curto', 'pj-cod', 'pj-prazo', 'pj-codhosp', 'pj-tiposerv',
-    'pj-cliente', 'pj-ret', 'pj-alias', 'pj-prevfat', 'pj-prevrep'].concat(IMP.map(function (i) { return 'pj-' + i[0]; }))
+    'pj-cliente', 'pj-alias', 'pj-prevfat', 'pj-prevrep'].concat(IMP.map(function (i) { return 'pj-' + i[0]; }))
+    .concat(RT.map(function (t) { return 'pj-rt-' + t; }))
     .concat(TARIFAS_LAUDO.map(function (t) { return 'pj-tl-' + t[0]; }));
   /* Itens de locação também entram no rascunho: usar "+ cadastrar
      cliente" no meio de um projeto de locação apagava a lista inteira. */
@@ -1118,42 +1127,20 @@ ERP.cadastros = (function () {
      dia ela mudar lá, muda aqui, e é por isso que o texto nomeia a
      regra em vez de repetir números soltos. */
   function avisoRetencaoDoCliente(c) {
-    if (!c) return '';
-    const cli = D.clienteDoCentro(c.id) || (c.cliente && D.clientes.find(function (x) {
-      return x.id === c.cliente; })) || null;
-    if (!cli) {
-      return '<div class="ajuda">Este projeto ainda não tem cliente. Enquanto não tiver, a ' +
-        'retenção da nota sai dos impostos abaixo.</div>';
-    }
-    const doCli = (cli.retencoes || []);
-    if (!doCli.length) {
-      return '<div class="ajuda">O cliente <b>' + U.esc(cli.nome) + '</b> não tem retenção ' +
-        'cadastrada, então valem os impostos abaixo.</div>';
-    }
+    /* v378: a retenção da NOTA é deste projeto (se preenchida) ou do
+       cliente. Os impostos que a empresa paga NÃO entram mais como
+       retenção — era assim que a locação saía com IRRF de 8%. */
+    const cli = c ? (D.clienteDoCentro(c.id) || (c.cliente && D.clientes.find(function (x) {
+      return x.id === c.cliente; })) || null) : null;
+    const doCli = cli ? (cli.retencoes || []) : [];
     const lista = doCli.map(function (r) { return r.tributo + ' ' + U.num(r.aliquota) + '%'; }).join(' · ');
-    /* Divergência: o projeto tem imposto preenchido que o cliente não
-       tem, ou com alíquota diferente. Não é erro — é o cadastro
-       dizendo duas coisas, e quem digita precisa saber qual vale. */
-    const imp = c.impostos || {};
-    const porTributo = {};
-    doCli.forEach(function (r) { porTributo[String(r.tributo).toUpperCase()] = r.aliquota; });
-    const equivale = { irpj: 'IRRF', csll: 'CSLL', iss: 'ISS' };
-    const diverge = [];
-    Object.keys(equivale).forEach(function (k) {
-      const noProjeto = Number(imp[k]) || 0;
-      const noCliente = Number(porTributo[equivale[k]]) || 0;
-      if (noProjeto > 0 && noProjeto !== noCliente) {
-        diverge.push(equivale[k] + ': projeto ' + U.num(noProjeto) + '% / cliente ' +
-          (noCliente ? U.num(noCliente) + '%' : 'não retém'));
-      }
-    });
-    return '<div class="ajuda">A retenção deste projeto vem do <b>cliente ' + U.esc(cli.nome) +
-      '</b>: ' + U.esc(lista) + '. Os impostos abaixo só entram se o cliente ficar sem retenção ' +
-      'cadastrada.' +
-      (diverge.length
-        ? '<div style="margin-top:4px"><b>Os dois cadastros divergem</b> — ' + U.esc(diverge.join('; ')) +
-          '. Vale o do cliente.</div>'
-        : '') + '</div>';
+    return '<div class="ajuda">Preencha só quando este projeto tiver retenção <b>diferente</b> da do cliente ' +
+      '(ex.: o mesmo cliente com nota de serviço médico e nota de locação). Tudo zerado = vale a do cliente' +
+      (cli
+        ? (doCli.length ? ' <b>' + U.esc(cli.nome) + '</b>: ' + U.esc(lista) + '.'
+          : ' — e o cliente <b>' + U.esc(cli.nome) + '</b> não tem retenção cadastrada: a nota sai sem desconto ' +
+            '(nota importada usa o que vier destacado nela).')
+        : '.') + '</div>';
   }
 
   /* v248: projeto de empresa que emite pelo Emissor Nacional escolhe o
@@ -1276,7 +1263,9 @@ ERP.cadastros = (function () {
         '<div class="row2"><select id="pj-cliente">' + opcoesCliente(clienteDoProjeto(c)) + '</select>' +
         '<button type="button" class="btn-sm" id="pj-novo-cliente">+ cadastrar cliente</button></div>' +
         '<div class="ajuda">O vínculo é o mesmo dos dois lados: escolher aqui já deixa o projeto marcado no cadastro do cliente.</div>' +
-        '<h2 style="font-size:12px;margin:14px 0 6px">Impostos do projeto (%)</h2>' +
+        '<h2 style="font-size:12px;margin:14px 0 6px">Impostos que a empresa paga sobre o faturamento (%)</h2>' +
+        '<div class="ajuda">Entram no resultado do projeto e no gerencial. <b>Não são retenção</b> — o que o cliente ' +
+        'desconta na nota fica no bloco "Retenção na nota", mais abaixo.</div>' +
         /* v155: QUAL DOS DOIS CADASTROS VAI VALER, DITO AQUI.
 
            A retenção tem dois lugares possíveis — o cliente e este
@@ -1289,7 +1278,6 @@ ERP.cadastros = (function () {
 
            Nada muda no cálculo. O que muda é a tela dizer a
            precedência em vez de escondê-la. */
-        avisoRetencaoDoCliente(c) +
         '<div class="row3">' + IMP.map(function (i) {
           /* No formulário cabe o nome por extenso: a abreviação existe
              por causa da largura da COLUNA, não do campo. */
@@ -1305,16 +1293,18 @@ ERP.cadastros = (function () {
                   .map(function (i) { return i[1] + ' ' + U.num(h.impostos[i[0]]) + '%'; }).join(', ') || 'sem alíquota');
               }).join('; ') + '.' : '') + '</div>'
           : '') +
-        '<div class="row2" style="margin-top:8px">' +
-        '<div><label>Retenção do órgão (%)</label><input id="pj-ret" class="num" inputmode="decimal" value="' +
-          U.num(c ? (c.retencao_pct || 0) : 0) + '">' +
-          /* O aviso aparece na hora de digitar, não só no relatório:
-             retenção acima da soma dos impostos é dinheiro que não
-             volta, e isso pesa na hora de precificar aquele
-             contrato. */
-          '<div id="pj-ret-obs" class="sub"></div></div>' +
-        '<div><label>Apelidos de busca</label><input id="pj-alias" value="' +
-          U.esc(c ? (c.aliases || []).join(', ') : '') + '"></div></div>' +
+        '<h2 style="font-size:12px;margin:14px 0 6px">Retenção na nota (%) <span class="sub">— o que o cliente desconta</span></h2>' +
+        avisoRetencaoDoCliente(c) +
+        '<div class="row3">' + RT.map(function (t) {
+          const atual = ((c && c.retencoes_nota) || []).find(function (r) { return String(r.tributo).toUpperCase() === t; });
+          return '<div><label>' + t + '</label><input id="pj-rt-' + t + '" class="num" inputmode="decimal" value="' +
+            U.num(atual ? atual.aliquota : 0) + '"></div>';
+        }).join('') + '</div>' +
+        /* O aviso aparece na hora de digitar: retenção acima do imposto
+           devido é dinheiro que não volta. */
+        '<div id="pj-ret-obs" class="sub" style="margin-top:4px"></div>' +
+        '<label>Apelidos de busca</label><input id="pj-alias" value="' +
+          U.esc(c ? (c.aliases || []).join(', ') : '') + '">' +
         /* v335: VALOR POR LAUDO. O relatório do EPACS (PDF) traz só a
            quantidade de laudos por prioridade — o valor que o médico
            recebe por laudo fica aqui, no projeto. */
@@ -1383,7 +1373,10 @@ ERP.cadastros = (function () {
         const atualizarObs = function () {
           const obs = U.el('pj-ret-obs');
           if (!obs) return;
-          const ret = U.parseValor(U.val('pj-ret')) || 0;
+          const proprias = lerRetencoesNota();
+          const cliP = D.clientes.find(function (x) { return x.id === U.val('pj-cliente'); }) || {};
+          const usa = proprias.length ? proprias : (cliP.retencoes || []);
+          const ret = Math.round(usa.reduce(function (a, r) { return a + (Number(r.aliquota) || 0); }, 0) * 100) / 100;
           let soma = 0;
           IMP.forEach(function (i) {
             /* O ISS do Ceará é alternativa ao ISS, não adicional: somar
@@ -1391,23 +1384,27 @@ ERP.cadastros = (function () {
             if (i[0] === 'iss_ce') return;
             soma += U.parseValor(U.val('pj-' + i[0])) || 0;
           });
-          if (!ret) { obs.innerHTML = '<span class="sub">o órgão não retém</span>'; return; }
+          const pref = proprias.length ? 'Este projeto: ' : (usa.length ? 'Do cliente: ' : '');
+          if (!ret) { obs.innerHTML = '<span class="sub">sem retenção — a nota sai sem desconto</span>'; return; }
+          obs.innerHTML = '';
           if (ret > soma + 0.001) {
-            obs.innerHTML = '<span style="color:var(--red)">Retém ' + U.num(ret) +
+            obs.innerHTML = '<span style="color:var(--red)">' + pref + 'retém ' + U.num(ret) +
               '% sobre imposto de ' + U.num(soma) + '% — o excedente de ' +
               U.num(ret - soma) + ' ponto(s) é custo do projeto, não volta.</span>';
-          } else if (ret < soma - 0.001) {
-            obs.innerHTML = '<span class="sub">Retém ' + U.num(ret) + '% de ' + U.num(soma) +
-              '% devidos — os outros ' + U.num(soma - ret) + ' ponto(s) saem por guia.</span>';
-          } else {
-            obs.innerHTML = '<span class="sub">retenção igual ao imposto devido</span>';
+            return;
           }
+          if (ret < soma - 0.001) {
+            obs.innerHTML = '<span class="sub">' + pref + 'retém ' + U.num(ret) + '% de ' + U.num(soma) +
+              '% devidos — os outros ' + U.num(soma - ret) + ' ponto(s) saem por guia.</span>';
+            return;
+          }
+          obs.innerHTML = '<span class="sub">' + pref + 'retenção igual ao imposto devido</span>';
         };
         atualizarObs();
-        const campos = ['pj-ret'].concat(IMP.map(function (i) { return 'pj-' + i[0]; }));
+        const campos = ['pj-cliente'].concat(RT.map(function (t) { return 'pj-rt-' + t; })).concat(IMP.map(function (i) { return 'pj-' + i[0]; }));
         campos.forEach(function (id) {
           const e = U.el(id);
-          if (e) e.addEventListener('input', atualizarObs);
+          if (e) { e.addEventListener('input', atualizarObs); e.addEventListener('change', atualizarObs); }
         });
       },
       acoes: [{ txt: c ? 'Salvar' : 'Cadastrar', cls: 'btn-aprovar', fn: function () {
@@ -1437,7 +1434,9 @@ ERP.cadastros = (function () {
           codigo_hospital: U.val('pj-codhosp').trim() || null,
           tipo_servico: ts, produtividade: ts === 'medico',
           prazo_dias: parseInt(U.val('pj-prazo'), 10) || 30,
-          retencao_pct: U.parseValor(U.val('pj-ret')),
+          retencoes_nota: lerRetencoesNota(),
+          /* o total continua em retencao_pct para os relatórios que já o usam */
+          retencao_pct: Math.round(lerRetencoesNota().reduce(function (a, r) { return a + r.aliquota; }, 0) * 100) / 100,
           prev_faturamento: U.parseValor(U.val('pj-prevfat')),
           prev_repasse: ts === 'medico' ? U.parseValor(U.val('pj-prevrep')) : 0,
           impostos: {}, aliases: U.val('pj-alias').split(',').map(function (s) { return s.trim(); })
@@ -1486,6 +1485,8 @@ ERP.cadastros = (function () {
           ERP.app.aviso('Projeto salvo.' + (desde ? ' Novas alíquotas valem a partir de ' + U.fComp(desde) + '.' : ''), 'ok');
           if (aoFechar) aoFechar(c ? c.id : dados.id);
           else render();
+          /* v378: retenção da nota mudou — oferece recalcular os títulos em aberto */
+          if (clienteEsc && !aoFechar) oferecerRecalculoRetencao(clienteEsc);
         };
         if (c && !mesmosImpostos(c.impostos, novosImp)) {
           return perguntarVigencia([c.curto || c.nome], !Object.keys(c.impostos || {}).some(function (k) { return c.impostos[k] > 0; }), concluir);
