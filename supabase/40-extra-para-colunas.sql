@@ -50,6 +50,10 @@ create table relatorio_extra (
   tabela text, coluna text, registro text,
   valor_no_extra text, valor_na_coluna text, destino text
 );
+-- v372: tabela de trabalho fechada para a API (alerta do Supabase).
+-- O relatório abaixo roda no SQL Editor, que não passa por RLS.
+alter table relatorio_extra enable row level security;
+revoke all on relatorio_extra from anon, authenticated;
 
 do $$
 declare
