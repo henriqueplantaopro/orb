@@ -62,14 +62,42 @@ ERP.cadastros = (function () {
   function montar() { /* o menu é desenhado no render */ }
 
   const GESTAO = ['empresas', 'estrutura', 'projetos', 'naturezas', 'clientes', 'atestados'];
+  /* v381: SOMENTE LEITURA. Perfil que só lança o que é dele (ex.:
+     "Lançamento de contas a pagar") com Cadastros em V, sem M: vê
+     fornecedores, clientes e projetos para conferir, e não altera
+     nada. O banco já recusava a gravação; aqui a tela some com os
+     botões e abre o cadastro travado. Só esse recorte — quem já está
+     em V e edita por ação própria (diretoria de produtividade, que
+     cadastra cliente) segue exatamente como estava. */
+  const SO_LEITURA = ['fornecedores', 'clientes', 'projetos'];
+  /* v381b: fornecedor ela ALTERA (o banco trava só o pagamento de
+     fornecedor já aprovado); cliente e projeto, só vê. */
+  const TRAVADAS = ['clientes', 'projetos'];
+  const leitura = function () {
+    return S.veModulo('cadastros') && !S.podeMover('cadastros') && !S.pode('admin') && S.restritoFinanceiro();
+  };
+  /* cadastro aberto só para ver: tudo desabilitado, sem salvar */
+  function travarModal() {
+    if (!leitura()) return;
+    const m = document.querySelectorAll('.modal');
+    const box = m[m.length - 1];
+    if (!box) return;
+    box.querySelectorAll('input, select, textarea').forEach(function (e) { e.disabled = true; });
+    box.querySelectorAll('.btn-aprovar, .btn-cancelar, .btn-linha, button[id^="pj-"], button[id^="cli-"], button[id^="cr-"]')
+      .forEach(function (b) { b.style.display = 'none'; });
+    const h = box.querySelector('h3, .titulo, h2');
+    if (h && h.textContent.indexOf('somente leitura') < 0) h.insertAdjacentHTML('beforeend', ' <span class="sub">· somente leitura</span>');
+  }
   function menu() {
     const recortado = !S.pode('admin') && (S.restritoFinanceiro() || !!S.projetosDoPerfil());
+    const soLer = leitura();
     // o menu mostra só o que o perfil pode abrir
     const visiveis = GRUPOS.map(function (g) {
       return { titulo: g.titulo, itens: g.itens.filter(function (i) {
         /* v283: perfil que só lança o que é dele (ou só vê alguns
            projetos) não mexe na estrutura da empresa: empresas,
            filiais, projetos, naturezas, clientes, atestados. */
+        if (soLer) return SO_LEITURA.indexOf(i.id) > -1;
         if (recortado && GESTAO.indexOf(i.id) > -1) return false;
         return !i.req || S.pode(i.req) || S.pode('admin') || (i.reqModulo && S.podeMover(i.reqModulo)) ||
           (i.reqAcao && S.pode(i.reqAcao)); }) };
@@ -104,6 +132,16 @@ ERP.cadastros = (function () {
                                credores('medico');
     if (aba === 'naturezas') { ERP.naturezas.ligarTela(U.el('cad-saida'), render); return; }
     ligar();
+    if (leitura() && TRAVADAS.indexOf(aba) > -1) {
+      const box = U.el('cad-saida');
+      /* some tudo que altera: novo, marcar, inativar, impostos, nota única… */
+      box.querySelectorAll('.ap-acoes button, .btn-linha, [id^="cad-"]').forEach(function (b) {
+        if (b.tagName === 'BUTTON' && b.id !== 'cad-ver-inativos') b.style.display = 'none';
+      });
+      box.querySelectorAll('input[type="checkbox"]').forEach(function (c) { c.disabled = true; c.style.display = 'none'; });
+      box.querySelectorAll('[data-cli], [data-cred], [data-proj]').forEach(function (b) { b.textContent = 'Ver'; });
+      box.insertAdjacentHTML('afterbegin', '<div class="ajuda" style="margin-bottom:6px">Somente leitura — seu perfil consulta este cadastro, mas não altera.</div>');
+    }
   }
 
   const pct = v => (v || v === 0) ? U.num(v) + '%' : '—';
@@ -1946,7 +1984,12 @@ ERP.cadastros = (function () {
        (regime, CRM, razão social, documento) abre. */
     const c = id ? D.credor(id) : null;
     const ehMedico = (c ? c.tipo : tipoPadrao) === 'medico';
-    const travaPagamento = !!(c && c.tipo === 'medico');
+    /* v381b: quem só lança o que é dele não troca PIX/banco de
+       fornecedor já APROVADO — seria desviar o pagamento sem segunda
+       mão (o banco recusa do mesmo jeito). O resto do cadastro edita. */
+    const pagtoAprovadoTravado = !!(c && c.tipo !== 'medico' && c.dados_aprovados &&
+      S.restritoFinanceiro() && !S.podeMover('cadastros') && !S.pode('admin'));
+    const travaPagamento = !!(c && c.tipo === 'medico') || pagtoAprovadoTravado;
     const trava = travaPagamento ? ' disabled' : '';
     ERP.app.modal({
       empilhar: true,
@@ -2008,7 +2051,10 @@ ERP.cadastros = (function () {
            produtividade usa, que valida a chave contra o tipo e deixa
            o valor anterior na trilha. Sem ele, chave errada no
            cadastro só se corrigia reimportando um fechamento. */
-        (travaPagamento
+        (pagtoAprovadoTravado
+          ? '<div class="ajuda">Dados de pagamento já aprovados — PIX, forma de pagamento e tipo só mudam ' +
+            'com quem tem Cadastros em M (a diretoria/financeiro). O resto do cadastro você altera.</div>'
+          : travaPagamento
           ? '<div class="ajuda">Chave PIX, forma de pagamento e tipo se alteram pelo botão abaixo, que ' +
             'confere a chave e guarda o valor anterior na trilha.</div>' +
             ((S.podeMover('produtividade') || S.pode('lancar'))
@@ -2388,10 +2434,10 @@ ERP.cadastros = (function () {
   function ligar() {
     const box = U.el('cad-saida');
     box.querySelectorAll('[data-proj]').forEach(function (b) {
-      b.addEventListener('click', function () { editarProjeto(this.dataset.proj); });
+      b.addEventListener('click', function () { editarProjeto(this.dataset.proj); travarModal(); });
     });
     box.querySelectorAll('[data-cli]').forEach(function (b) {
-      b.addEventListener('click', function () { editarCliente(this.dataset.cli); });
+      b.addEventListener('click', function () { editarCliente(this.dataset.cli); travarModal(); });
     });
     box.querySelectorAll('[data-pj-sem]').forEach(function (chk) {
       chk.addEventListener('change', function () {
