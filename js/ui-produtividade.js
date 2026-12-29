@@ -938,6 +938,22 @@ ERP.produtividade = (function () {
           const s = situacaoLote(l);
           const r = resumos[l.id];
           const conf = S.confirmacaoDoLote(l);
+          /* v383: custo de outro mês de um lançamento de vários meses —
+             linha só informativa; tudo se faz no lançamento principal. */
+          if (l.parte_de) {
+            const pr = todos.find(function (x) { return x.id === l.parte_de; }) || {};
+            return '<tr class="' + (l.cancelado ? '' : conf.confirmado ? 'pr-conf' : 'pr-naoconf') + '">' +
+              '<td class="mono">' + U.fData(U.dataLocal(l.criado_em)) + '<div class="sub">' + U.esc(l.criado_por) + '</div></td>' +
+              '<td class="desc">' + U.esc(c.curto || c.nome || '—') + '</td>' +
+              '<td class="mono">' + U.fComp(l.competencia) + '</td>' +
+              '<td class="num">' + (l.medicos || 0) + '</td>' +
+              '<td class="num">' + U.brl(l.valor_produtividade || l.valor) + '</td>' +
+              '<td class="num">—</td><td class="num">—</td><td class="num">—</td>' +
+              '<td><span class="badge ' + (l.cancelado ? 'b-cancelado' : 'b-pendente') + '">' +
+                (l.cancelado ? 'cancelado' : 'custo deste mês') + '</span>' +
+                '<div class="sub">pago no lançamento de ' + (pr.competencia ? U.fComp(pr.competencia) : '—') + '</div></td>' +
+              '<td class="acoes"></td></tr>';
+          }
           /* v268: confirmado em verde claro, aguardando em amarelo claro
              — a linha inteira, para ler a lista de relance. */
           return '<tr class="' + (l.cancelado ? '' : conf.confirmado ? 'pr-conf' : 'pr-naoconf') + '">' +
@@ -2935,6 +2951,225 @@ ERP.produtividade = (function () {
     };
   }
 
+  /* Só aparece quando o arquivo traz mais de um mês. Para o arquivo de
+     um mês só, a tela fica exatamente como era. */
+  function blocoMultiComp(L) {
+    if (!L || !L.multi) return '';
+    const comps = L.competencias || [];
+    const pessoas = {};
+    L.linhas.forEach(function (x) {
+      const p = pessoas[x.medico] = pessoas[x.medico] || {};
+      p[x.comp] = Math.round(((p[x.comp] || 0) + x.valor) * 100) / 100;
+    });
+    const tot = {};
+    const cab = '<tr><th>Pagar a</th>' + comps.map(function (c) { return '<th class="num">' + U.fComp(c) + '</th>'; }).join('') +
+      '<th class="num">Um lançamento</th></tr>';
+    const corpo = Object.keys(pessoas).sort().map(function (n) {
+      let t = 0;
+      return '<tr><td class="desc">' + U.esc(n) + '</td>' + comps.map(function (c) {
+        const v = pessoas[n][c] || 0; t += v; tot[c] = (tot[c] || 0) + v;
+        return '<td class="num">' + (v ? U.brl(v) : '—') + '</td>';
+      }).join('') + '<td class="num"><b>' + U.brl(Math.round(t * 100) / 100) + '</b></td></tr>';
+    }).join('');
+    const rod = '<tr><td><b>Total</b></td>' + comps.map(function (c) {
+      return '<td class="num"><b>' + U.brl(Math.round((tot[c] || 0) * 100) / 100) + '</b></td>'; }).join('') +
+      '<td class="num"><b>' + U.brl(L.soma) + '</b></td></tr>';
+    return '<div class="aviso" style="margin:10px 0">' +
+      '<label style="display:flex;gap:7px;align-items:center;font-weight:600">' +
+      '<input type="checkbox" id="pr-multi" checked style="width:auto"> Arquivo com mais de uma competência (' +
+      comps.map(U.fComp).join(', ') + ')</label>' +
+      '<div class="ajuda">Marcado: cada médico recebe <b>um</b> lançamento, com o valor total, e o custo vai para o ' +
+      'resultado de cada mês conforme a tabela. O vencimento e a competência do pagamento são os de ' +
+      U.fComp(comps[comps.length - 1]) + '. Desmarcado: tudo entra na competência escolhida acima.</div>' +
+      (L.multi_erro ? '<div class="erro" style="margin-top:6px">A conta por mês não fecha: ' + U.esc(L.multi_erro.join('; ')) +
+        '. Corrija o arquivo antes de lançar.</div>' : '') +
+      '<table style="margin-top:6px"><thead>' + cab + '</thead><tbody>' + corpo + rod + '</tbody></table></div>';
+  }
+
+  /* ══ VÁRIAS COMPETÊNCIAS NUM ARQUIVO SÓ (v383) ════════════════
+
+     Modelo do HGB/PATE Oftalmologia "Julho a Setembro/2026": uma aba
+     de PAGAMENTO (Nome completo · CRM · CPF · Tipo de PIX · Chave PIX
+     · Valor a pagar · Situação contratual) e abas de DETALHE com
+     Competência (ou Data) · Beneficiário · Repasse. O que se paga é UM
+     valor por pessoa; o que vai para o resultado é o de cada mês.
+
+     O beneficiário do detalhe nem sempre é quem recebe: a
+     instrumentadora e a ADM entram no bloco "COMPOSIÇÃO DO REPASSE AO
+     DR. DIOGO" e são pagas por ele. O leitor segue esse bloco.
+
+     A soma do detalhe de cada pessoa tem de fechar com o "Valor a
+     pagar" dela — se não fecha, o arquivo não é lido como várias
+     competências (melhor parar do que lançar o mês errado). */
+  const PALAVRAS_VAZIAS_MC = ['dr', 'dra', 'de', 'da', 'do', 'das', 'dos', 'e'];
+  const tokensMC = function (n) {
+    return semAc(n).replace(/[^a-z ]/g, ' ').split(/\s+/).filter(function (w) {
+      return w.length >= 3 && PALAVRAS_VAZIAS_MC.indexOf(w) < 0; });
+  };
+  const cabPagtoMC = function (r) {
+    const c = (r || []).map(semAc);
+    return c.some(function (v) { return v === 'nome completo' || v === 'profissional' || v === 'nome'; }) &&
+      c.some(function (v) { return v.indexOf('valor a pagar') === 0; });
+  };
+  const cabDetMC = function (r) {
+    const c = (r || []).map(semAc);
+    return c.some(function (v) { return v.indexOf('beneficiario') === 0; }) &&
+      c.some(function (v) { return v.indexOf('repasse') === 0; }) &&
+      c.some(function (v) { return v.indexOf('competencia') === 0 || v === 'data'; }) &&
+      /* o quadro-resumo ("Repasse por competência") não tem valor
+         unitário — é total, não detalhe, e somaria o mês duas vezes */
+      c.some(function (v) { return v.indexOf('valor unit') === 0; });
+  };
+  function dataMC(v) {
+    if (v instanceof Date) return v;
+    if (typeof v === 'number' && v > 20000) return new Date(Math.round((v - 25569) * 86400000));
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(txt(v));
+    return m ? new Date(Date.UTC(+m[3], +m[2] - 1, +m[1])) : null;
+  }
+  function ehMultiComp(wb) {
+    let pg = false, det = false;
+    wb.SheetNames.forEach(function (n) {
+      const l = linhasDe(wb, n).slice(0, 40);
+      if (l.some(cabPagtoMC)) pg = true;
+      if (l.some(cabDetMC)) det = true;
+    });
+    return pg && det;
+  }
+  function lerMultiComp(wb, arquivo) {
+    let ano = 0, titulo = '';
+    const pagto = {}, medicos = {}, pessoas = [], composicao = [];
+    const detalhes = [];
+    wb.SheetNames.forEach(function (nome) {
+      const l = linhasDe(wb, nome);
+      l.slice(0, 6).forEach(function (r) {
+        (r || []).forEach(function (v) {
+          const t = txt(v); const a = /\b(20\d{2})\b/.exec(t);
+          if (a && !ano) { ano = +a[1]; titulo = t; }
+        });
+      });
+      let c = null, modo = '', dono = '';
+      l.forEach(function (r) {
+        r = r || [];
+        const cel = r.map(semAc);
+        const primeiro = cel.find(function (v) { return v && v !== 'x'; }) || '';
+        if (cabPagtoMC(r)) {
+          const col = function (re) { return cel.findIndex(function (v) { return re.test(v); }); };
+          c = { nome: col(/^(nome completo|profissional|nome)$/), crm: col(/^crm|^registro/), cpf: col(/^cpf|^documento/),
+            tipo: col(/^tipo de (pix|chave)/), pix: col(/^chave pix/), valor: col(/^valor a pagar/), sit: col(/^situacao/) };
+          modo = 'pagto'; return;
+        }
+        if (cabDetMC(r)) {
+          const col = function (re) { return cel.findIndex(function (v) { return re.test(v); }); };
+          c = { comp: col(/^competencia/), data: col(/^data$/), benef: col(/^beneficiario/), cat: col(/^categoria/),
+            exec: col(/^medico executor/), qtd: col(/^procedimentos$|^periodos$/), unit: col(/^valor unit/),
+            fixo: col(/^fixo/), rep: col(/^repasse/) };
+          modo = 'det'; return;
+        }
+        const comp = /^composicao do repasse ao (.+)$/.exec(primeiro);
+        if (comp) { modo = 'comp'; dono = comp[1]; c = null; return; }
+        if (/^(total|diferenca|repasse por competencia|producao|conferencia|justificativa|atendimentos)/.test(primeiro) ||
+            (r.filter(function (v) { return txt(v) !== ''; }).length === 1 && primeiro.length > 60)) {
+          if (modo === 'det' && /^total/.test(primeiro)) { modo = ''; c = null; }
+          if (modo === 'pagto' && /^total/.test(primeiro)) { modo = ''; c = null; }
+          if (modo === 'comp' && /^total/.test(primeiro)) { modo = ''; }
+          if (/^(repasse por competencia|producao|conferencia|justificativa)/.test(primeiro)) { modo = ''; c = null; }
+          return;
+        }
+        if (modo === 'pagto' && c) {
+          const nm = txt(r[c.nome]).replace(/\s+/g, ' ');
+          const v = valorNum(r[c.valor]);
+          if (!nm || !v) return;
+          const sit = c.sit > -1 ? txt(r[c.sit]) : '';
+          pessoas.push({ nome: nm, valor: v, tokens: tokensMC(nm) });
+          medicos[chaveNome(nm)] = { nome: nm, crm: c.crm > -1 ? txt(r[c.crm]) : '', total: v, plantoes: 0 };
+          pagto[chaveNome(nm)] = { observacao: sit, regime: S.regimeDeTexto(sit), razao_social: '',
+            crm: c.crm > -1 ? txt(r[c.crm]) : '', documento: c.cpf > -1 ? txt(r[c.cpf]) : '',
+            tipo_chave: c.tipo > -1 ? txt(r[c.tipo]) : '', pix: c.pix > -1 ? txt(r[c.pix]) : '', valor: v };
+          return;
+        }
+        if (modo === 'comp') {
+          const rot = txt(r.find(function (v) { return txt(v) && semAc(v) !== 'x'; }) || '');
+          if (rot && !/^repasse$/i.test(rot)) composicao.push({ dono: dono, tokens: tokensMC(rot.split(/[–-]/)[0]), rotulo: rot });
+          return;
+        }
+        if (modo === 'det' && c) {
+          const benef = txt(r[c.benef]);
+          const rep = valorNum(r[c.rep]);
+          if (!benef || !rep) return;
+          let compX = '';
+          if (c.comp > -1) {
+            const mes = MESES[semAc(r[c.comp]).split(/[\s/]/)[0]];
+            if (mes && ano) compX = ano + '-' + doisDig(mes);
+          }
+          if (!compX && c.data > -1) {
+            const d = dataMC(r[c.data]);
+            if (d) compX = d.getUTCFullYear() + '-' + doisDig(d.getUTCMonth() + 1);
+          }
+          if (!compX) return;
+          const cat = c.cat > -1 ? txt(r[c.cat]) : (c.data > -1 ? 'Ambulatório' : '');
+          const exec = c.exec > -1 ? txt(r[c.exec]) : '';
+          detalhes.push({ comp: compX, benef: benef, cat: cat, exec: exec, valor: rep,
+            qtd: c.qtd > -1 ? valorNum(r[c.qtd]) : 0, unit: c.unit > -1 ? valorNum(r[c.unit]) : 0,
+            fixo: c.fixo > -1 ? valorNum(r[c.fixo]) : 0, aba: nome });
+        }
+      });
+    });
+    /* quem recebe cada linha do detalhe */
+    const casa = function (tk) {
+      return pessoas.filter(function (p) {
+        const comuns = tk.filter(function (w) { return p.tokens.indexOf(w) > -1; });
+        return comuns.length >= Math.min(2, tk.length) && tk.length && p.tokens.indexOf(tk[0]) > -1;
+      });
+    };
+    const avisos = [];
+    const grupos = {};
+    detalhes.forEach(function (d) {
+      const tk = tokensMC(d.benef.split(/[–-]/)[0]);
+      let quem = casa(tk);
+      let via = '';
+      if (quem.length !== 1) {
+        const cp = composicao.find(function (x) { return x.tokens.length && tk.length && x.tokens[0] === tk[0]; });
+        if (cp) { quem = casa(tokensMC(cp.dono)); via = cp.rotulo; }
+      }
+      if (quem.length !== 1) { avisos.push('Não sei a quem pagar "' + d.benef + '" (' + U.fComp(d.comp) + ', ' + U.brl(d.valor) + ')'); return; }
+      const p = quem[0];
+      const setor = via ? ('Repasse via ' + p.nome.split(' ')[0] + ' — ' + d.benef) : d.benef;
+      const tipo = U.fComp(d.comp) + ' · ' + (d.cat || 'Repasse') + (d.exec && semAc(d.exec) !== semAc(d.benef) ? ' (' + d.exec + ')' : '');
+      const k = p.nome + '||' + d.comp + '||' + setor + '||' + tipo;
+      const g = grupos[k] = grupos[k] || { medico: p.nome, crm: (medicos[chaveNome(p.nome)] || {}).crm || '', setor: setor,
+        tipo: tipo, comp: d.comp, linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: false, coordenacao_sugerida: false };
+      g.plantoes += d.qtd || 0;
+      g.linhas_origem += d.qtd || 0;
+      g.valor = Math.round((g.valor + d.valor) * 100) / 100;
+    });
+    const linhas = Object.keys(grupos).map(function (k) { return grupos[k]; })
+      .sort(function (a, b) { return a.medico.localeCompare(b.medico) || a.comp.localeCompare(b.comp) || a.setor.localeCompare(b.setor); });
+    /* a conta tem de fechar, pessoa a pessoa */
+    pessoas.forEach(function (p) {
+      const soma = Math.round(linhas.filter(function (x) { return x.medico === p.nome; })
+        .reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+      if (Math.abs(soma - p.valor) > 0.01) avisos.push(p.nome + ': detalhe por mês soma ' + U.brl(soma) + ', a aba de pagamento diz ' + U.brl(p.valor));
+    });
+    const comps = linhas.reduce(function (a, x) { if (a.indexOf(x.comp) < 0) a.push(x.comp); return a; }, []).sort();
+    const soma = Math.round(linhas.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+    const somaFin = Math.round(pessoas.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+    const proj = titulo.split('|')[0];
+    return {
+      formato: 'procedimentos', arquivo: arquivo, projeto: proj.trim(), especialidade: '',
+      ref_projeto: proj.trim(), unidade: proj.trim(),
+      periodo: comps.length ? U.fComp(comps[0]) + ' a ' + U.fComp(comps[comps.length - 1]) : '',
+      competencia: comps[comps.length - 1] || '', periodo_ausente: !comps.length,
+      multi: comps.length > 1, competencias: comps,
+      linhas: linhas, medicos: medicos, pagto: pagto, abasPlantoes: [],
+      soma: soma, somaFin: somaFin, totalArquivo: somaFin,
+      conferencias: [{ rotulo: 'Aba de pagamento (valor a pagar)', valor: somaFin, dinheiro: true, diverge: Math.abs(somaFin - soma) > 0.01 }],
+      fora_do_mes: 0, titulo_unico: true,
+      qtd_procedimentos: linhas.reduce(function (t, x) { return t + (x.plantoes || 0); }, 0),
+      notas: avisos.length ? ['Conferir: ' + avisos.join('; ')] : [],
+      multi_erro: avisos.length ? avisos : null
+    };
+  }
+
   /* ══ PROCEDIMENTOS POR QUANTIDADE — UM MÉDICO POR LINHA (v380) ══
 
      Modelo do PATE/HGB ("FINANCEIRO · PATE - HGB · outubro DE 2026 ·
@@ -3600,6 +3835,7 @@ ERP.produtividade = (function () {
   }
 
   function ler(wb, arquivo) {
+    if (ehMultiComp(wb)) return lerMultiComp(wb, arquivo);
     if (ehEquipe(wb)) return lerEquipe(wb, arquivo);
     if (ehRepasse(wb)) return lerRepasse(wb, arquivo);
     if (ehLaudos(wb)) return lerLaudos(wb, arquivo);
@@ -4169,7 +4405,11 @@ ERP.produtividade = (function () {
       const m = mapa[k] = mapa[k] || {
         medico: l.medico, crm: l.crm, classe: classe, itens: [], plantoes: 0, minutos: 0, valor: 0
       };
-      m.itens.push({ setor: l.setor, tipo: l.tipo, qtd: l.plantoes, minutos: l.minutos, valor: l.valor,
+      if (l.comp) {
+        m.partes = m.partes || {};
+        m.partes[l.comp] = Math.round(((m.partes[l.comp] || 0) + l.valor) * 100) / 100;
+      }
+      m.itens.push({ setor: l.setor, tipo: l.tipo, qtd: l.plantoes, minutos: l.minutos, valor: l.valor, comp: l.comp || undefined,
         /* Gravada com o item: depois de lançado, é ela que diz ao
            detalhe do médico que aquilo é procedimento, não plantão. */
         unidade: UNIDADE_DO_FORMATO[L.formato] || 'plantao',
@@ -4551,6 +4791,7 @@ ERP.produtividade = (function () {
           }).join('') + '</select></div>' +
         '<div><label for="pr-doc">Nº do título</label><input id="pr-doc" value="' + U.esc(refPadrao(L)) + '"></div>' +
       '</div>' +
+      blocoMultiComp(L) +
 
       /* UM TOTAL SÓ, E AS CONFERÊNCIAS COMO CONFERÊNCIA.
 
@@ -5051,7 +5292,12 @@ ERP.produtividade = (function () {
       corpo:
         '<div class="lancamento-ok" id="pr-lancado">' +
         '<div class="resumo-linha"><span>Projeto</span><span class="v">' + U.esc(r.projeto) + '</span></div>' +
-        '<div class="resumo-linha"><span>Competência</span><span class="v">' + U.fComp(r.comp) + '</span></div>' +
+        (r.porMes
+          ? '<div class="resumo-linha"><span>Pagamento na competência</span><span class="v">' + U.fComp(r.comp) + '</span></div>' +
+            Object.keys(r.porMes).sort().map(function (c) {
+              return '<div class="resumo-linha"><span>Custo de ' + U.fComp(c) + '</span><span class="v">' + U.brl(r.porMes[c]) + '</span></div>';
+            }).join('')
+          : '<div class="resumo-linha"><span>Competência</span><span class="v">' + U.fComp(r.comp) + '</span></div>') +
         '<div class="resumo-linha"><span>Lançamentos</span><span class="v">' + r.feitos + '</span></div>' +
         '<div class="resumo-linha"><span>Valor do repasse</span><span class="v">' + U.brl(r.valor) + '</span></div>' +
         (r.bloqueados ? '<div class="resumo-linha"><span>Com pagamento bloqueado</span><span class="v erro">' +
@@ -5203,6 +5449,25 @@ ERP.produtividade = (function () {
     }
     const comp = U.val('pr-comp'), venc = U.val('pr-venc'),
           conta = U.val('pr-conta'), doc = U.val('pr-doc');
+    /* v383: arquivo de vários meses, com a marcação ligada */
+    const multi = !!(L.multi && U.el('pr-multi') && U.el('pr-multi').checked);
+    if (multi && L.multi_erro) {
+      ERP.app.aviso('A conta por mês não fecha com a aba de pagamento — corrija o arquivo antes de lançar.', 'erro');
+      return;
+    }
+    if (multi && comp !== L.competencias[L.competencias.length - 1]) {
+      ERP.app.aviso('Num arquivo de vários meses, o pagamento sai na última competência (' +
+        U.fComp(L.competencias[L.competencias.length - 1]) + '). Ajuste a competência ou desmarque a opção.', 'erro');
+      return;
+    }
+    if (multi && complementar === 'atualizar') {
+      ERP.app.aviso('Arquivo de vários meses não atualiza um fechamento existente: cancele o anterior e lance de novo.', 'erro');
+      return;
+    }
+    const partesDe = function (m) {
+      return (L.competencias || []).filter(function (c) { return m.partes && m.partes[c]; })
+        .map(function (c) { return { comp: c, valor: m.partes[c] }; });
+    };
 
     let feitos = 0, repetidos = 0, erros = [];
     const tituloIds = [];
@@ -5263,6 +5528,7 @@ ERP.produtividade = (function () {
       });
     }
     const paresGerados = [];   // médico → título, para aplicar os bloqueios marcados
+    const custoPorMes = {}, medicosPorMes = {};   // v383: arquivo de vários meses
     let valorLote = 0;
     let brutoLote = 0;   // v215: a produtividade inteira dos que entraram (custo do Resultado)
     let complementares = 0;
@@ -5300,7 +5566,8 @@ ERP.produtividade = (function () {
         descricao: m.classe === 'coordenacao'
           ? 'Coordenação médica ' + U.fComp(comp)
           : UNIDADE_DO_FORMATO[L.formato]
-            ? (L.formato === 'equipe' ? 'Produtividade da equipe ' : 'Produtividade médica ') + U.fComp(comp) + ' — ' + m.plantoes + ' ' +
+            ? (L.formato === 'equipe' ? 'Produtividade da equipe ' : 'Produtividade médica ') +
+              (multi ? U.fComp(L.competencias[0]) + ' a ' + U.fComp(comp) : U.fComp(comp)) + ' — ' + m.plantoes + ' ' +
               (m.plantoes > 1 ? vocDoArquivo(L).plur : vocDoArquivo(L).sing) +
               (L.especialidade ? ' · ' + L.especialidade : '')
             : 'Produtividade médica ' + U.fComp(comp) + ' — ' + m.plantoes +
@@ -5339,10 +5606,19 @@ ERP.produtividade = (function () {
         origem: 'produtividade', origem_ref: ref,
         itens: m.itens,
         obs: 'Fechamento ' + L.arquivo + ' · período ' + L.periodo
-      }, [{ num: 1, venc: venc, comp: comp, valor: m.valor }]);
+      }, [{ num: 1, venc: venc, comp: comp, valor: m.valor,
+            comp_partes: multi && !m.vista && !m.desconto_nf ? partesDe(m) : undefined }]);
       if (r.ok) {
         feitos++; tituloIds.push(r.titulo.id); valorLote += r.titulo.valor_total;
-        brutoLote += (m.valor_produtividade != null ? m.valor_produtividade : m.valor);
+        if (multi) {
+          (L.competencias || []).forEach(function (c) {
+            const v = (m.partes && m.partes[c]) || 0;
+            if (!v) return;
+            custoPorMes[c] = Math.round(((custoPorMes[c] || 0) + v) * 100) / 100;
+            medicosPorMes[c] = (medicosPorMes[c] || 0) + 1;
+          });
+        }
+        brutoLote += multi ? ((m.partes && m.partes[comp]) || 0) : (m.valor_produtividade != null ? m.valor_produtividade : m.valor);
         paresGerados.push({ chave: chaveNome(m.medico), titulo_id: r.titulo.id });
         if (ref !== refBase) complementares++;
       } else if (r.duplicado) repetidos++;
@@ -5383,6 +5659,22 @@ ERP.produtividade = (function () {
       /* Aplica os bloqueios marcados na conferência, antes de qualquer
          pagamento ser solicitado. */
       const loteId = (lotReg.lote || lotReg).id;
+      /* v383: cada outro mês do arquivo vira um lote de CUSTO, ligado a
+         este — o resultado de julho e de agosto enxerga o que é deles,
+         e o pagamento continua um só, neste lote. */
+      if (multi && loteId) {
+        const principal = S.lotesProdutividade().find(function (x) { return x.id === loteId; }) || lotReg.lote || lotReg;
+        if (principal) principal.competencias = L.competencias.slice();
+        L.competencias.forEach(function (c) {
+          if (c === comp || !custoPorMes[c]) return;
+          const rl = S.registrarLoteProdutividade({
+            centro: centro, competencia: c, arquivo: L.arquivo, periodo: L.periodo, parte_de: loteId,
+            titulo_ids: [], medicos: medicosPorMes[c] || 0, valor: custoPorMes[c], valor_produtividade: custoPorMes[c],
+            competencias: L.competencias
+          });
+          if (rl.erro) erros.push(U.fComp(c) + ': ' + rl.erro);
+        });
+      }
       let bloqueados = 0;
       Object.keys(bloqueiosPre).forEach(function (k) {
         const par = paresGerados.find(function (x) { return x.chave === k; });
@@ -5462,7 +5754,8 @@ ERP.produtividade = (function () {
       comp: comp, feitos: feitos, valor: valorLote, bloqueados: bloqueadosFeitos,
       complementares: complementares, repetidos: repetidos, novos: novos, atualizados: atualizados,
       zerados: zerados, erros: erros, fila: fila, seguir: seguir, loteFeito: !!loteFeito,
-      divergencias: divergencias.length, herdadas: herdadas };
+      divergencias: divergencias.length, herdadas: herdadas,
+      porMes: multi ? custoPorMes : null };
     if (feitos > 0) {
       lote = null;
       mostrarFechar();

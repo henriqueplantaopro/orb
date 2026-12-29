@@ -14086,4 +14086,28 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   for (let k = D.centros.length - 1; k >= 0; k--) if (D.centros[k].id.indexOf('pjQA379') === 0) D.centros.splice(k, 1);
   for (let k = D.clientes.length - 1; k >= 0; k--) if (D.clientes[k].id === 'clQA379') D.clientes.splice(k, 1);
 })();
+// ── v383: produtividade de vários meses num lançamento só ──
+(function () {
+  S.setUsuario('u5');
+  const cr = D.credores.find(c => c.tipo === 'medico' && c.ativo !== false);
+  const r = S.criarTitulo({ _interno: true, descricao: 'Produtividade QA 383', documento: '', tipo_titulo: 'medicao', credor: cr.id,
+    sem_nf: true, nf_dispensada: true, conta: '3.01', centro: 'pj01', emissao: '2026-12-29', origem: 'produtividade', origem_ref: 'QA383|' + cr.id },
+    [{ num: 1, venc: '2026-10-30', comp: '2026-09', valor: 300, comp_partes: [{ comp: '2026-08', valor: 100 }, { comp: '2026-09', valor: 200 }] }]);
+  verificar('v383: título criado com a divisão por mês na parcela', r.ok && S.todasParcelas().filter(x => x.titulo_id === r.titulo.id)[0].comp_partes.length === 2, JSON.stringify(r.erro || ''));
+  const pai = S.registrarLoteProdutividade({ centro: 'pj01', competencia: '2026-09', arquivo: 'QA383', titulo_ids: [r.titulo.id], medicos: 1, valor: 300, valor_produtividade: 200 });
+  const filho = S.registrarLoteProdutividade({ centro: 'pj01', competencia: '2026-08', arquivo: 'QA383', parte_de: pai.id, titulo_ids: [], medicos: 1, valor: 100, valor_produtividade: 100 });
+  verificar('v383: lote de custo do outro mês aceito sem título', !filho.erro && filho.parte_de === pai.id, JSON.stringify(filho.erro || ''));
+  const s8 = S.statusProdutividade('pj01', '2026-08'), s9 = S.statusProdutividade('pj01', '2026-09');
+  verificar('v383: resultado de cada mês com a sua parte', Math.abs(s8.valor - S.fechamentosVivosDe('pj01', '2026-08').reduce((a, l) => a + (l.valor_produtividade || l.valor), 0)) < 0.01 &&
+    S.fechamentosVivosDe('pj01', '2026-08').some(l => l.id === filho.id), JSON.stringify([s8, s9]));
+  verificar('v383: custo de outro mês não é "cabeçalho sem títulos"', !S.fechamentosSemTitulos('pj01', '2026-08').some(l => l.id === filho.id));
+  verificar('v383: lote de custo segue a confirmação do principal', S.confirmacaoDoLote(filho).confirmado === S.confirmacaoDoLote(pai).confirmado);
+  const g = sandbox.window.ERP.dreGerencial.calcular({ parcelas: S.todasParcelas().filter(x => x.titulo_id === r.titulo.id), pagamentos: [], receber: [], centros: D.centros, clientes: D.clientes, plano: D.plano },
+    { de: '2026-08', ate: '2026-09', regime: 'competencia' });
+  const custo = (g.linhas || []).find(x => x.id === 'custo') || {};
+  verificar('v383: gerencial divide a parcela pelos meses', custo.valores && custo.valores['2026-08'] === 100 && custo.valores['2026-09'] === 200, JSON.stringify(custo.valores));
+  verificar('v383: o mês sozinho não se cancela', !!S.cancelarLoteProdutividade(filho.id, 'teste').erro);
+  const c = S.cancelarLoteProdutividade(pai.id, 'teste');
+  verificar('v383: cancelar o principal cancela os meses junto', c.ok && S.st.lotesProdutividade.find(l => l.id === filho.id).cancelado, JSON.stringify(c));
+})();
 concluir();

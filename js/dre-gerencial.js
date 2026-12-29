@@ -369,7 +369,18 @@
       /* Em que mês, e quanto. */
       const eventos = [];
       if (!caixa) {
-        eventos.push({ mes: p.comp, cent: cent(p.valor), rotulo: '' });
+        /* v383: produtividade de vários meses paga num lançamento só —
+           cada mês recebe a sua parte. Só vale se as partes fecham com
+           a parcela; senão, a parcela inteira no mês dela, como sempre. */
+        const partesComp = Array.isArray(p.comp_partes) ? p.comp_partes.filter(function (x) { return x && x.comp; }) : [];
+        const somaPartes = partesComp.reduce(function (t, x) { return t + cent(x.valor); }, 0);
+        if (partesComp.length > 1 && somaPartes === cent(p.valor)) {
+          partesComp.forEach(function (x) {
+            eventos.push({ mes: x.comp, cent: cent(x.valor), rotulo: ' · parte de ' + x.comp.slice(5) + '/' + x.comp.slice(0, 4) });
+          });
+        } else {
+          eventos.push({ mes: p.comp, cent: cent(p.valor), rotulo: '' });
+        }
       } else {
         (pagosPorParcela[p.id] || []).forEach(function (pg) {
           eventos.push({
