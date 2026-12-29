@@ -1104,10 +1104,15 @@ ERP.store = (function () {
         retencoes: dados.retencoes || null, valor_retido: dados.valor_retido || 0,
         codigo_barras: dados.codigo_barras || null, linha_digitavel: dados.linha_digitavel || null,
         itens: (dados.itens || []).slice(),
+        /* v383: produtividade de vários meses num pagamento só — quanto
+           da parcela é custo de cada competência (o gerencial divide
+           por aqui; o resultado do faturamento, pelos lotes do mês). */
+        comp_partes: Array.isArray(l.comp_partes) && l.comp_partes.length > 1 ? l.comp_partes.slice() : undefined,
         criado_por: usuario().nome, criado_por_id: (usuario() || {}).id || null,
         criado_em: new Date()
       });
     });
+    novas.forEach(function (p) { if (p.comp_partes === undefined) delete p.comp_partes; });
     novas.forEach(function (p) {
       st.parcelas.push(p);
       /* Parcela de R$ 0,00 já nasce fechada: um parcelamento de
@@ -4712,7 +4717,12 @@ ERP.store = (function () {
      sem rastro de qual importação o criou. */
   function registrarLoteProdutividade(d) {
     d = d || {};
-    if (!Array.isArray(d.titulo_ids) || !d.titulo_ids.length) {
+    /* v383: o lote de uma competência que faz PARTE de um lançamento de
+       vários meses não tem título próprio — o título está no lote
+       principal (o do último mês). Ele só carrega o custo do mês. */
+    const parteDe = d.parte_de ? st.lotesProdutividade.find(function (x) { return x.id === d.parte_de && !x.cancelado; }) : null;
+    if (d.parte_de && !parteDe) return { erro: 'Lançamento principal não encontrado.' };
+    if (!parteDe && (!Array.isArray(d.titulo_ids) || !d.titulo_ids.length)) {
       return { erro: 'Informe os títulos do lote.' };
     }
     /* Era a única função de escrita do sistema sem guarda nenhuma —
@@ -4725,7 +4735,9 @@ ERP.store = (function () {
     const l = {
       id: novoId('lp'), centro: d.centro, competencia: d.competencia,
       arquivo: d.arquivo, periodo: d.periodo || '',
-      titulo_ids: d.titulo_ids.slice(), medicos: d.medicos || 0,
+      titulo_ids: (d.titulo_ids || []).slice(), medicos: d.medicos || 0,
+      parte_de: parteDe ? parteDe.id : undefined,
+      competencias: Array.isArray(d.competencias) && d.competencias.length > 1 ? d.competencias.slice() : undefined,
       valor: Math.round((d.valor || 0) * 100) / 100,
       /* v215: o CUSTO do mês e o FINANCEIRO não são o mesmo número
          quando parte já foi paga à vista (ou retida na NF). O lote
@@ -4741,7 +4753,10 @@ ERP.store = (function () {
     };
     Object.keys(l).forEach(function (k) { if (l[k] === undefined) delete l[k]; });
     st.lotesProdutividade.push(l);
-    logar('produtividade', l.id, 'lançou lote', l.arquivo + ' · ' + l.medicos + ' médico(s) · ' + U.brl(l.valor));
+    logar('produtividade', l.id, parteDe ? 'lançou custo de outra competência' : 'lançou lote',
+      l.arquivo + (parteDe ? ' · ' + U.fComp(l.competencia) + ' (parte de ' + parteDe.id + ')' : '') +
+      ' · ' + l.medicos + ' médico(s) · ' + U.brl(l.valor));
+    if (parteDe) return l;
     /* v239: quem recebeu a mais e ficou para "abater na próxima" já
        entra nesta com o saldo menor */
     const abat = aplicarAbatimentos(l.titulo_ids);
@@ -11275,6 +11290,9 @@ ERP.store = (function () {
      a mesma competência, um vazio. */
   function fechamentosSemTitulos(centro, competencia) {
     return fechamentosVivosDe(centro, competencia).filter(function (l) {
+      /* v383: lote de custo de um mês de lançamento de vários meses não
+         tem título por natureza — não é cabeçalho quebrado */
+      if (l.parte_de) return false;
       const ids = Array.isArray(l.titulo_ids) ? l.titulo_ids : [];
       if (!ids.length) return true;
       return !st.parcelas.some(function (p) { return ids.indexOf(p.titulo_id) > -1; });
@@ -12211,6 +12229,12 @@ ERP.store = (function () {
   }
   function confirmacaoDoLote(l) {
     if (!l || l.cancelado) return { confirmado: false };
+    /* v383: o custo de outro mês segue a confirmação do lançamento
+       principal — é ele que tem os títulos e o pagamento */
+    if (l.parte_de) {
+      const pr = st.lotesProdutividade.find(function (x) { return x.id === l.parte_de; });
+      return pr ? confirmacaoDoLote(pr) : { confirmado: false };
+    }
     if (l.confirmado_em) return { confirmado: true, em: l.confirmado_em, por: l.confirmado_por || '', auto: false };
     let primeira = null;
     parcelasDoLoteVivas(l).forEach(function (p) {
@@ -12331,6 +12355,18 @@ ERP.store = (function () {
     if (loteForaDoPerfil(l)) return { erro: 'Este projeto não está entre os seus.' };
     if (l.cancelado) return { erro: 'Este lote já foi cancelado.' };
     if (!motivo) return { erro: 'Informe o motivo do cancelamento.' };
+    /* v383: o lote de um mês que faz parte de um lançamento de vários
+       meses não se cancela sozinho — os títulos estão no principal. */
+    if (l.parte_de && !(opcoes || {})._cascata) {
+      return { erro: 'Este lote é o custo de ' + U.fComp(l.competencia) + ' de um lançamento de vários meses. ' +
+        'Cancele o lançamento principal (' + (function () { const pr = st.lotesProdutividade.find(function (x) { return x.id === l.parte_de; });
+          return pr ? U.fComp(pr.competencia) : l.parte_de; })() + '), que cancela os meses junto.' };
+    }
+    if (l.parte_de) {
+      l.cancelado = true; l.motivo_cancelamento = motivo; l.cancelado_por = usuario().nome; l.cancelado_em = new Date();
+      logar('produtividade', l.id, 'cancelou custo de outra competência', U.fComp(l.competencia) + ' · ' + motivo);
+      return { ok: true, n: 0 };
+    }
     const parcelasDoLote = st.parcelas.filter(function (p) { return l.titulo_ids.indexOf(p.titulo_id) > -1; });
     const jaPagas = parcelasDoLote.filter(function (p) { return pagamentosDe(p.id).length > 0; });
     /* Regra da empresa: fechamento sem NENHUM pagamento feito se cancela
@@ -12398,6 +12434,12 @@ ERP.store = (function () {
     l.motivo_cancelamento = motivo;
     l.cancelado_por = usuario().nome;
     l.cancelado_em = new Date();
+    /* v383: os meses que fazem parte deste lançamento caem junto */
+    if (l.cancelado) {
+      st.lotesProdutividade.filter(function (x) { return x.parte_de === l.id && !x.cancelado; }).forEach(function (x) {
+        cancelarLoteProdutividade(x.id, motivo, false, { _cascata: true });
+      });
+    }
     /* Cancelar o fechamento desfaz também a CONFIRMAÇÃO do valor a
        faturar que veio dele: senão o alerta seguia pedindo NF de um
        fechamento que não existe mais. Só quando não sobra nenhum outro
