@@ -1113,7 +1113,7 @@ ERP.cadastros = (function () {
   const TARIFAS_LAUDO = [['normal', 'Laudo normal'], ['emergencia', 'Laudo de emergência'], ['urgencia', 'Laudo urgente']];
   const CAMPOS_PROJETO = ['pj-nome', 'pj-empresa', 'pj-uni', 'pj-curto', 'pj-cod', 'pj-prazo', 'pj-codhosp', 'pj-tiposerv',
     'pj-cliente', 'pj-alias', 'pj-prevfat', 'pj-prevrep'].concat(IMP.map(function (i) { return 'pj-' + i[0]; }))
-    .concat(RT.map(function (t) { return 'pj-rt-' + t; }))
+    .concat(RT.map(function (t) { return 'pj-rt-' + t; })).concat(['pj-rt-modo'])
     .concat(TARIFAS_LAUDO.map(function (t) { return 'pj-tl-' + t[0]; }));
   /* Itens de locação também entram no rascunho: usar "+ cadastrar
      cliente" no meio de um projeto de locação apagava a lista inteira. */
@@ -1172,8 +1172,9 @@ ERP.cadastros = (function () {
       return x.id === c.cliente; })) || null) : null;
     const doCli = cli ? (cli.retencoes || []) : [];
     const lista = doCli.map(function (r) { return r.tributo + ' ' + U.num(r.aliquota) + '%'; }).join(' · ');
-    return '<div class="ajuda">Preencha só quando este projeto tiver retenção <b>diferente</b> da do cliente ' +
-      '(ex.: o mesmo cliente com nota de serviço médico e nota de locação). Tudo zerado = vale a do cliente' +
+    return '<div class="ajuda">Escolha "Própria deste projeto" quando ele retiver <b>diferente</b> do cliente ' +
+      '(ex.: o mesmo cliente com nota de serviço médico e nota de locação) — inclusive quando este projeto não retém nada: ' +
+      '"própria" com tudo zerado. "Igual à do cliente" usa a do cadastro do cliente' +
       (cli
         ? (doCli.length ? ' <b>' + U.esc(cli.nome) + '</b>: ' + U.esc(lista) + '.'
           : ' — e o cliente <b>' + U.esc(cli.nome) + '</b> não tem retenção cadastrada: a nota sai sem desconto ' +
@@ -1337,7 +1338,14 @@ ERP.cadastros = (function () {
           : '') +
         '<h2 style="font-size:12px;margin:14px 0 6px">Retenção na nota (%) <span class="sub">— o que o cliente desconta</span></h2>' +
         avisoRetencaoDoCliente(c) +
-        '<div class="row3">' + RT.map(function (t) {
+        /* v384: a escolha é explícita — "própria" com tudo zerado quer
+           dizer que este projeto NÃO retém, mesmo que o cliente retenha */
+        '<label for="pj-rt-modo">Qual retenção vale nas notas deste projeto</label>' +
+        '<select id="pj-rt-modo">' +
+          '<option value="cliente"' + (c && S.retencaoPropriaDoProjeto(c) ? '' : ' selected') + '>Igual à do cliente</option>' +
+          '<option value="propria"' + (c && S.retencaoPropriaDoProjeto(c) ? ' selected' : '') + '>Própria deste projeto (tudo zerado = não retém)</option>' +
+        '</select>' +
+        '<div class="row3" id="pj-rt-campos">' + RT.map(function (t) {
           const atual = ((c && c.retencoes_nota) || []).find(function (r) { return String(r.tributo).toUpperCase() === t; });
           return '<div><label>' + t + '</label><input id="pj-rt-' + t + '" class="num" inputmode="decimal" value="' +
             U.num(atual ? atual.aliquota : 0) + '"></div>';
@@ -1415,9 +1423,13 @@ ERP.cadastros = (function () {
         const atualizarObs = function () {
           const obs = U.el('pj-ret-obs');
           if (!obs) return;
-          const proprias = lerRetencoesNota();
+          const modoP = U.val('pj-rt-modo') === 'propria';
+          const campos = U.el('pj-rt-campos');
+          if (campos) { campos.style.opacity = modoP ? '' : '.45';
+            campos.querySelectorAll('input').forEach(function (e) { e.disabled = !modoP; }); }
+          const proprias = modoP ? lerRetencoesNota() : [];
           const cliP = D.clientes.find(function (x) { return x.id === U.val('pj-cliente'); }) || {};
-          const usa = proprias.length ? proprias : (cliP.retencoes || []);
+          const usa = modoP ? proprias : (cliP.retencoes || []);
           const ret = Math.round(usa.reduce(function (a, r) { return a + (Number(r.aliquota) || 0); }, 0) * 100) / 100;
           let soma = 0;
           IMP.forEach(function (i) {
@@ -1426,8 +1438,8 @@ ERP.cadastros = (function () {
             if (i[0] === 'iss_ce') return;
             soma += U.parseValor(U.val('pj-' + i[0])) || 0;
           });
-          const pref = proprias.length ? 'Este projeto: ' : (usa.length ? 'Do cliente: ' : '');
-          if (!ret) { obs.innerHTML = '<span class="sub">sem retenção — a nota sai sem desconto</span>'; return; }
+          const pref = modoP ? 'Este projeto: ' : (usa.length ? 'Do cliente: ' : '');
+          if (!ret) { obs.innerHTML = '<span class="sub">' + (modoP ? 'este projeto não retém — ' : '') + 'a nota sai sem desconto</span>'; return; }
           obs.innerHTML = '';
           if (ret > soma + 0.001) {
             obs.innerHTML = '<span style="color:var(--red)">' + pref + 'retém ' + U.num(ret) +
@@ -1443,7 +1455,7 @@ ERP.cadastros = (function () {
           obs.innerHTML = '<span class="sub">' + pref + 'retenção igual ao imposto devido</span>';
         };
         atualizarObs();
-        const campos = ['pj-cliente'].concat(RT.map(function (t) { return 'pj-rt-' + t; })).concat(IMP.map(function (i) { return 'pj-' + i[0]; }));
+        const campos = ['pj-cliente', 'pj-rt-modo'].concat(RT.map(function (t) { return 'pj-rt-' + t; })).concat(IMP.map(function (i) { return 'pj-' + i[0]; }));
         campos.forEach(function (id) {
           const e = U.el(id);
           if (e) { e.addEventListener('input', atualizarObs); e.addEventListener('change', atualizarObs); }
@@ -1476,9 +1488,11 @@ ERP.cadastros = (function () {
           codigo_hospital: U.val('pj-codhosp').trim() || null,
           tipo_servico: ts, produtividade: ts === 'medico',
           prazo_dias: parseInt(U.val('pj-prazo'), 10) || 30,
-          retencoes_nota: lerRetencoesNota(),
+          retencao_propria: U.val('pj-rt-modo') === 'propria',
+          retencoes_nota: U.val('pj-rt-modo') === 'propria' ? lerRetencoesNota() : [],
           /* o total continua em retencao_pct para os relatórios que já o usam */
-          retencao_pct: Math.round(lerRetencoesNota().reduce(function (a, r) { return a + r.aliquota; }, 0) * 100) / 100,
+          retencao_pct: U.val('pj-rt-modo') === 'propria'
+            ? Math.round(lerRetencoesNota().reduce(function (a, r) { return a + r.aliquota; }, 0) * 100) / 100 : 0,
           prev_faturamento: U.parseValor(U.val('pj-prevfat')),
           prev_repasse: ts === 'medico' ? U.parseValor(U.val('pj-prevrep')) : 0,
           impostos: {}, aliases: U.val('pj-alias').split(',').map(function (s) { return s.trim(); })
