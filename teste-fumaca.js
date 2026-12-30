@@ -14151,4 +14151,34 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   verificar('v386: código de cliente repetido é recusado', !!dup.erro);
   if (usuarioAntes) S.setUsuario(usuarioAntes);
 })();
+// ── v387: coordenação repartida em percentual entre projetos ──
+(function () {
+  const S = sandbox.window.ERP.store;
+  const cli = { id: 'clQA387', nome: 'CLIENTE QA 387', documento: '11222333000262' };
+  D.clientes.push(cli);
+  const base = { tipo: 'projeto', ativo: true, cliente: cli.id, tipo_servico: 'medico', produtividade: true, empresa: (D.empresas[0] || {}).id, impostos: {} };
+  const neo = Object.assign({ id: 'pjQA387n', curto: 'QA387 NEO', nome: 'QA387 NEO' }, base);
+  const go = Object.assign({ id: 'pjQA387g', curto: 'QA387 GO', nome: 'QA387 GO' }, base);
+  const coord = Object.assign({ id: 'pjQA387c', curto: 'QA387 COORD', nome: 'QA387 COORD', sem_faturamento: true,
+    compoe_faturamento_de: 'pjQA387n', compoe_rateio: [{ centro: 'pjQA387n', pct: 60 }, { centro: 'pjQA387g', pct: 40 }] }, base);
+  D.centros.push(neo, go, coord);
+  const ds = S.destinosDoFaturamento('pjQA387c');
+  verificar('v387: rateio 60/40 reconhecido', ds.length === 2 && ds[0].pct === 60 && ds[1].pct === 40, JSON.stringify(ds));
+  S.setUsuario('u5');
+  const crQ = D.credores.find(c => c.tipo === 'medico' && c.ativo !== false);
+  const tQ = S.criarTitulo({ _interno: true, descricao: 'Produtividade QA 387', documento: '', tipo_titulo: 'medicao', credor: crQ.id,
+    sem_nf: true, nf_dispensada: true, conta: '3.01', centro: 'pjQA387c', emissao: '2026-12-29', origem: 'produtividade', origem_ref: 'QA387|' + crQ.id },
+    [{ num: 1, venc: '2026-12-30', comp: '2026-11', valor: 1000.01 }]);
+  const lt = S.registrarLoteProdutividade({ centro: 'pjQA387c', competencia: '2026-11', arquivo: 'QA387', titulo_ids: [tQ.titulo.id], medicos: 1, valor: 1000.01, valor_produtividade: 1000.01 });
+  const res = S.resultadoFaturamento({ competencia: '2026-11', incluir_inativos: true });
+  const ln = res.find(l => l.centro === 'pjQA387n'), lg = res.find(l => l.centro === 'pjQA387g'), lc = res.find(l => l.centro === 'pjQA387c');
+  const cN = ln && (ln.composicao || []).find(x => x.centro === 'pjQA387c'), cG = lg && (lg.composicao || []).find(x => x.centro === 'pjQA387c');
+  verificar('v387: custo da coordenação vai 60% Neo e 40% GO, sem linha própria',
+    cN && cG && Math.abs(cN.valor - 600.01) < 0.001 && Math.abs(cG.valor - 400) < 0.001 && !lc,
+    JSON.stringify({ n: cN && cN.valor, g: cG && cG.valor, lc: !!lc, lote: lt.erro || 'ok' }));
+  coord.compoe_rateio = [{ centro: 'pjQA387n', pct: 60 }, { centro: 'pjQA387g', pct: 30 }];
+  verificar('v387: rateio que não soma 100 cai no projeto único', S.destinosDoFaturamento('pjQA387c').length === 1);
+  [coord, go, neo].forEach(x => D.centros.splice(D.centros.indexOf(x), 1));
+  D.clientes.splice(D.clientes.indexOf(cli), 1);
+})();
 concluir();
