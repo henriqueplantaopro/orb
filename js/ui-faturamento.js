@@ -5237,7 +5237,7 @@ ERP.faturamento = (function () {
        diferente) não pode zerar a retenção: vale o cliente do projeto. */
     const cli = clientePorDoc(nota.tomador.documento) || (centro ? D.clienteDoCentro(centro.id) : null);
     const proprias = centro ? S.retencoesNotaDoProjeto(centro) : [];
-    if (proprias.length) {
+    if (centro && S.retencaoPropriaDoProjeto(centro)) {
       const itensP = proprias.map(function (r) {
         return { tributo: r.tributo, aliquota: Number(r.aliquota), valor: Math.round(nota.valor * Number(r.aliquota)) / 100 };
       });

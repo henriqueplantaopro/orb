@@ -14110,4 +14110,18 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   const c = S.cancelarLoteProdutividade(pai.id, 'teste');
   verificar('v383: cancelar o principal cancela os meses junto', c.ok && S.st.lotesProdutividade.find(l => l.id === filho.id).cancelado, JSON.stringify(c));
 })();
+// ── v384: projeto com retenção própria = nenhuma, mesmo com o cliente retendo ──
+(function () {
+  const cli = { id: 'clQA384', nome: 'CLIENTE QA 384', documento: '11222333000181', retencoes: [{ tributo: 'ISS', aliquota: 2 }, { tributo: 'IRRF', aliquota: 1.5 }] };
+  D.clientes.push(cli);
+  const loc = { id: 'pjQA384', curto: 'QA384 LOC', nome: 'QA384 LOC', tipo: 'projeto', ativo: true, cliente: cli.id, tipo_servico: 'locacao',
+    retencao_propria: true, retencoes_nota: [] };
+  const med = { id: 'pjQA384m', curto: 'QA384 MED', nome: 'QA384 MED', tipo: 'projeto', ativo: true, cliente: cli.id, tipo_servico: 'medico', retencoes_nota: [] };
+  D.centros.push(loc, med); cli.centro_padrao = med.id;
+  verificar('v384: "própria" e zerada → não retém nada', S.retencaoDoCadastro(loc.id, 1000).total === 0 && S.retencoesPrevistas(loc.id, 1000).length === 0,
+    JSON.stringify(S.retencaoDoCadastro(loc.id, 1000)));
+  verificar('v384: "igual ao cliente" segue o cliente (3,5%)', Math.abs(S.retencaoDoCadastro(med.id, 1000).total - 35) < 0.01);
+  for (let k = D.centros.length - 1; k >= 0; k--) if (D.centros[k].id.indexOf('pjQA384') === 0) D.centros.splice(k, 1);
+  for (let k = D.clientes.length - 1; k >= 0; k--) if (D.clientes[k].id === 'clQA384') D.clientes.splice(k, 1);
+})();
 concluir();

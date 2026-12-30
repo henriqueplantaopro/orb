@@ -23876,12 +23876,21 @@ ERP.store = (function () {
     const c = typeof centro === 'object' ? centro : (D.centro(centro) || {});
     return (c.retencoes_nota || []).filter(function (r) { return r && r.tributo && Number(r.aliquota) > 0; });
   }
+  /* v384: o projeto tem retenção PRÓPRIA — mesmo que seja nenhuma.
+     Antes, tudo zerado queria dizer "vale a do cliente", e não havia
+     como dizer "esta locação não retém nada": a nota saía com o ISS
+     do cliente e a emissão travava ("sem incidência de ISS com ISS
+     retido"). Agora a escolha é explícita no cadastro. */
+  function retencaoPropriaDoProjeto(centro) {
+    const c = typeof centro === 'object' ? centro : (D.centro(centro) || {});
+    return c.retencao_propria === true || (c.retencao_propria !== false && retencoesNotaDoProjeto(c).length > 0);
+  }
 
   function retencaoDoCadastro(centro, valor) {
     const c = D.centro(centro) || {};
     const v = Number(valor) || 0;
     const proprias = retencoesNotaDoProjeto(c);
-    if (proprias.length) {
+    if (retencaoPropriaDoProjeto(c)) {
       const itens = proprias.map(function (r) {
         return { tributo: r.tributo, aliquota: Number(r.aliquota), valor: Math.round(v * Number(r.aliquota)) / 100 };
       });
@@ -23971,7 +23980,7 @@ ERP.store = (function () {
       if (pct > 0) ret.push({ tributo: t, aliquota: pct, valor: Math.round(valor * pct) / 100 });
     };
     const proprias = retencoesNotaDoProjeto(c);
-    if (proprias.length) {
+    if (retencaoPropriaDoProjeto(c)) {
       proprias.forEach(function (r) { põe(r.tributo, Number(r.aliquota)); });
       return ret;
     }
@@ -29341,7 +29350,7 @@ ERP.store = (function () {
     informarRetencao, renomearProdutoPelaNota,
     regimeDeTexto, regimeExigeNota, regimeDoCredor, regimeBateComDocumento,
     rotuloRegime,
-    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, estornarRecebimentoDaLinha, conciliarVariosReceber, retencoesNotaDoProjeto, editarReceber,
+    criarReceber, emitirFatura, proximoNumeroFatura, sugestaoItensFatura, ultimaFaturaDoProjeto, documentoCobrancaDe, contasReceber, listarReceber, receberBaixa, receberBaixas, retencoesDoRecebimento, estornarRecebimento, estornarRecebimentoDaLinha, conciliarVariosReceber, retencoesNotaDoProjeto, retencaoPropriaDoProjeto, editarReceber,
     previsaoFaturamentoComoReceber, previsoesDeProjeto, mesesPrevisaoReceber: () => MESES_PREVISAO_RECEBER,
     vencimentoPrevistoDe, origemDoPrazo, ufDoTomador, gravarProtocoloFaturamento, parcelasHistoricoPagas, arquivosHistorico, alterarValorFaturamento,
     saldoInicial, saldoInicialEm, saldoAtual, saldosAtuais,
