@@ -1271,6 +1271,7 @@ ERP.cadastros = (function () {
   function editarProjeto(id, aoFechar, rascunho) {
     const c = id ? D.centro(id) : null;
     const imp = (c && c.impostos) || {};
+    const temRateio = !!(c && (c.compoe_rateio || []).length > 1);
     ERP.app.modal({
       /* reaberto com rascunho = volta do "+ cadastrar cliente": substitui */
       empilhar: !rascunho,
@@ -1398,10 +1399,15 @@ ERP.cadastros = (function () {
                 (x.ativo !== false || (c && x.id === c.compoe_faturamento_de));
             }).sort(function (a, b) { return (a.curto || a.nome || '').localeCompare(b.curto || b.nome || '', 'pt-BR'); })
             .map(function (x) {
-              return '<option value="' + x.id + '"' + (c && c.compoe_faturamento_de === x.id ? ' selected' : '') + '>' +
+              return '<option value="' + x.id + '"' + (c && c.compoe_faturamento_de === x.id && !temRateio ? ' selected' : '') + '>' +
                 U.esc(x.curto || x.nome) + '</option>';
-            }).join('') + '</select>' +
-          '<div class="sub">No Resultado, o custo deste projeto aparece dentro do projeto escolhido.</div></div>' +
+            }).join('') +
+            '<option value="__rateio"' + (temRateio ? ' selected' : '') + '>Dividir entre projetos (percentual)…</option></select>' +
+          /* v387: a coordenação que serve o cliente inteiro reparte o
+             custo entre os projetos que faturam (AGIR: 60% Neo, 40% GO). */
+          '<div id="pj-rateio" style="margin-top:6px;' + (temRateio ? '' : 'display:none') + '"></div>' +
+          '<div class="sub">No Resultado, o custo deste projeto aparece dentro do projeto escolhido' +
+            ' — ou repartido, na divisão percentual.</div></div>' +
         /* v319: o documento de cobrança pode ser do projeto. Em branco
            vale o do cliente; marcado, vale o do projeto (a SCMM tem
            projetos com NF e a locação só com fatura). */
@@ -1509,7 +1515,8 @@ ERP.cadastros = (function () {
           }, {}) : {},
           sem_produtividade: U.el('pj-sem-prod').checked,
           sem_faturamento: U.el('pj-sem-fat').checked,
-          compoe_faturamento_de: U.el('pj-sem-fat').checked ? (U.val('pj-compoe') || null) : null,
+          compoe_faturamento_de: U.el('pj-sem-fat').checked && U.val('pj-compoe') !== '__rateio' ? (U.val('pj-compoe') || null) : null,
+          compoe_rateio: [],
           documento_cobranca: (U.el('pj-doccob') && U.val('pj-doccob')) || null,
           perfil_nfse: (U.el('pj-perfil-nfse') && U.val('pj-perfil-nfse')) || null,
           codigo_ibge: (U.el('pj-ibge') && (U.val('pj-ibge') || '').replace(/\D/g, '')) || null
@@ -1520,6 +1527,18 @@ ERP.cadastros = (function () {
         });
         const ativoMarcado = U.el('pj-ativo') ? U.el('pj-ativo').checked : true;
         const clienteEsc = U.val('pj-cliente');
+        if (U.el('pj-sem-fat').checked && U.val('pj-compoe') === '__rateio') {
+          const rat = [];
+          document.querySelectorAll('#pj-rateio [data-rat]').forEach(function (e) {
+            const v = U.parseValor(e.value);
+            if (v > 0) rat.push({ centro: e.dataset.rat, pct: Math.round(v * 100) / 100 });
+          });
+          const soma = Math.round(rat.reduce(function (a, x) { return a + x.pct; }, 0) * 100) / 100;
+          if (rat.length < 2) return ERP.app.aviso('Na divisão percentual, informe pelo menos dois projetos — para um só, escolha o projeto direto na lista.', 'erro');
+          if (Math.abs(soma - 100) > 0.001) return ERP.app.aviso('Os percentuais somam ' + U.num(soma) + '%; precisam somar 100%.', 'erro');
+          dados.compoe_rateio = rat;
+          dados.compoe_faturamento_de = rat.slice().sort(function (a, b) { return b.pct - a.pct; })[0].centro;
+        }
         if (dados.codigo && (!c || String(c.codigo || '').trim() !== String(dados.codigo).trim())) {
           dados.codigo = String(dados.codigo).trim();
           const usa = S.codigoProjetoEmUso(dados.codigo, c ? c.id : null);
@@ -1571,6 +1590,39 @@ ERP.cadastros = (function () {
     });
     if (rascunho) Object.keys(rascunho).forEach(function (k) { if (k.slice(0, 2) !== '__' && U.el(k)) U.setVal(k, rascunho[k]); });
     if (rascunho && rascunho.__sem) Object.keys(rascunho.__sem).forEach(function (k) { if (U.el(k)) U.el(k).checked = rascunho.__sem[k]; });
+    /* v387: tabela de percentuais — projetos que faturam do mesmo
+       cliente (e os que já estavam na divisão). */
+    const montarRateio = function () {
+      const box = U.el('pj-rateio');
+      if (!box) return;
+      const mostra = U.val('pj-compoe') === '__rateio';
+      box.style.display = mostra ? '' : 'none';
+      if (!mostra) return;
+      const atual = {};
+      box.querySelectorAll('[data-rat]').forEach(function (e) { atual[e.dataset.rat] = e.value; });
+      ((c && c.compoe_rateio) || []).forEach(function (x) { if (atual[x.centro] === undefined) atual[x.centro] = U.num(x.pct); });
+      const cliId = U.val('pj-cliente');
+      const cands = D.centros.filter(function (x) {
+        return x.tipo === 'projeto' && (!c || x.id !== c.id) && D.temFaturamento(x) &&
+          ((x.ativo !== false && (!cliId || x.cliente === cliId)) || atual[x.id] !== undefined);
+      }).sort(function (a, b) { return String(a.codigo || '~').localeCompare(String(b.codigo || '~'), 'pt-BR', { numeric: true }); });
+      const somar = function () {
+        let t = 0; box.querySelectorAll('[data-rat]').forEach(function (e) { t += U.parseValor(e.value) || 0; });
+        const el = U.el('pj-rat-soma');
+        if (el) { el.textContent = 'Total: ' + U.num(t) + '%'; el.style.color = Math.abs(t - 100) < 0.001 ? '' : 'var(--red)'; }
+      };
+      box.innerHTML = cands.length
+        ? '<table class="tab-cabe"><tbody>' + cands.map(function (x) {
+            return '<tr><td class="desc trunca" style="width:75%">' + U.esc((x.codigo ? x.codigo + ' · ' : '') + (x.curto || x.nome)) + '</td>' +
+              '<td style="width:25%"><input class="num" inputmode="decimal" data-rat="' + x.id + '" value="' + U.esc(atual[x.id] || '') + '" placeholder="0,00"></td></tr>';
+          }).join('') + '</tbody></table><div class="sub" id="pj-rat-soma"></div>'
+        : '<div class="sub">Escolha o cliente para listar os projetos dele que faturam.</div>';
+      box.querySelectorAll('[data-rat]').forEach(function (e) { e.addEventListener('input', somar); });
+      somar();
+    };
+    if (U.el('pj-compoe')) U.el('pj-compoe').addEventListener('change', montarRateio);
+    if (U.el('pj-cliente')) U.el('pj-cliente').addEventListener('change', montarRateio);
+    montarRateio();
     /* v386: código do projeto = código do cliente + "." + próximo da
        sequência. Projeto novo já vem preenchido e acompanha a troca de
        cliente enquanto ninguém digitar outro; no existente, só a dica. */

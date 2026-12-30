@@ -5176,22 +5176,26 @@ ERP.store = (function () {
     const porId = {};
     lista.forEach(function (x) { porId[x.centro] = x; });
     const fica = [];
+    const distribuir = function (centro, projeto, v, situacao) {
+      const partes = repartirPorDestino(v, destinosDoFaturamento(centro));
+      if (!partes.length || partes.some(function (pt) { return !porId[pt.centro]; })) return false;
+      partes.forEach(function (pt) {
+        const pai = porId[pt.centro];
+        pai.produtividade = Math.round((pai.produtividade + pt.valor) * 100) / 100;
+        (pai.composicao = pai.composicao || []).push({ centro: centro, projeto: projeto, valor: pt.valor, pct: pt.pct, situacao: situacao });
+      });
+      return true;
+    };
     lista.forEach(function (x) {
-      const paiId = paiDoFaturamento(x.centro);
-      const pai = paiId && porId[paiId];
-      if (!pai) { fica.push(x); return; }
-      pai.produtividade = Math.round((pai.produtividade + x.produtividade) * 100) / 100;
-      (pai.composicao = pai.composicao || []).push({ centro: x.centro, projeto: x.projeto, valor: x.produtividade, situacao: x.prod_situacao });
+      if (!distribuir(x.centro, x.projeto, x.produtividade, x.prod_situacao)) fica.push(x);
     });
     /* e quem compõe um setor do grupo sem estar no grupo (o CTIP) */
     D.centros.forEach(function (c) {
-      const paiId = paiDoFaturamento(c.id);
-      if (!paiId || !porId[paiId] || porId[c.id]) return;
+      const ds = destinosDoFaturamento(c.id);
+      if (!ds.length || porId[c.id] || !ds.every(function (d) { return porId[d.centro]; })) return;
       const v = statusProdutividade(c.id, competencia).valor || 0;
       if (!v && !fechamentosVivosDe(c.id, competencia).length) return;
-      const pai = porId[paiId];
-      pai.produtividade = Math.round((pai.produtividade + v) * 100) / 100;
-      (pai.composicao = pai.composicao || []).push({ centro: c.id, projeto: c, valor: v, situacao: situacaoProdutividadeDe(c.id, competencia) });
+      distribuir(c.id, c, v, situacaoProdutividadeDe(c.id, competencia));
     });
     /* v303: setor INATIVO sem nada no mês (nem faturamento, nem
        produtividade) não entra — só poluía a tela com uma linha zerada
@@ -21792,7 +21796,7 @@ ERP.store = (function () {
       return { erro: 'Um projeto sem produtividade E sem faturamento não tem o que fazer no sistema — inative-o.' };
     }
     c[campo] = !!valor;
-    if (campo === 'sem_faturamento' && !valor) delete c.compoe_faturamento_de;
+    if (campo === 'sem_faturamento' && !valor) { delete c.compoe_faturamento_de; delete c.compoe_rateio; }
     logar('centro', c.id, valor ? 'marcou ' + campo.replace('_', ' ') : 'desmarcou ' + campo.replace('_', ' '),
       c.curto || c.nome || '');
     return { ok: true };
@@ -22103,16 +22107,36 @@ ERP.store = (function () {
   function composicaoDoFaturamento() {
     const m = {};
     D.centros.forEach(function (c) {
-      if (c.tipo !== 'projeto' || !c.sem_faturamento || !c.compoe_faturamento_de) return;
-      const pai = D.centro(c.compoe_faturamento_de);
-      if (!pai || pai.id === c.id) return;
-      (m[pai.id] = m[pai.id] || []).push(c.id);
+      if (c.tipo !== 'projeto') return;
+      destinosDoFaturamento(c.id).forEach(function (d) { (m[d.centro] = m[d.centro] || []).push(c.id); });
     });
     return m;
   }
-  function paiDoFaturamento(centro) {
+  /* v387: quem só paga pode compor MAIS DE UM projeto, em percentual
+     (a coordenação da AGIR: 60% Neo, 40% GO). `compoe_rateio` =
+     [{ centro, pct }] somando 100; sem ele vale o compoe_faturamento_de
+     inteiro. Valor repartido em centavos, o resto no último. */
+  function destinosDoFaturamento(centro) {
     const c = D.centro(centro) || {};
-    return c.sem_faturamento && c.compoe_faturamento_de && D.centro(c.compoe_faturamento_de) ? c.compoe_faturamento_de : null;
+    if (!c.sem_faturamento) return [];
+    const r = (c.compoe_rateio || []).filter(function (x) { return x && x.centro !== c.id && D.centro(x.centro) && Number(x.pct) > 0; });
+    const soma = r.reduce(function (a, x) { return a + Number(x.pct); }, 0);
+    if (r.length && Math.abs(soma - 100) < 0.01) return r.map(function (x) { return { centro: x.centro, pct: Number(x.pct) }; });
+    return c.compoe_faturamento_de && D.centro(c.compoe_faturamento_de) && c.compoe_faturamento_de !== c.id
+      ? [{ centro: c.compoe_faturamento_de, pct: 100 }] : [];
+  }
+  function repartirPorDestino(valor, destinos) {
+    let resto = Math.round(valor * 100);
+    return destinos.map(function (d, i) {
+      const v = i === destinos.length - 1 ? resto : Math.round(valor * d.pct);
+      resto -= v;
+      return { centro: d.centro, pct: d.pct, valor: v / 100 };
+    });
+  }
+  function paiDoFaturamento(centro) {
+    const ds = destinosDoFaturamento(centro);
+    if (!ds.length) return null;
+    return ds.slice().sort(function (a, b) { return b.pct - a.pct; })[0].centro;
   }
 
   function resultadoFaturamento(f) {
@@ -22142,7 +22166,8 @@ ERP.store = (function () {
     const tiraLinha = [];
     D.centros.forEach(function (c) {
       if (c.tipo !== 'projeto' || !c.sem_faturamento) return;
-      if (f.centro && f.centro !== c.id && f.centro !== c.compoe_faturamento_de) return;
+      const destinos = destinosDoFaturamento(c.id);
+      if (f.centro && f.centro !== c.id && !destinos.some(function (d) { return d.centro === f.centro; })) return;
       if (!projetoVisivelFaturamento(c.id)) return;
       const prod = statusProdutividade(c.id, comp);
       const valor = prod.valor || 0;
@@ -22150,6 +22175,30 @@ ERP.store = (function () {
       const propria = linhas.find(function (l) { return !l.eh_grupo && l.centro === c.id; });
       if (!valor && !temLote && !propria) return;
       const paiId = paiDoFaturamento(c.id);
+      /* v387: rateio entre vários projetos — cada destino recebe a sua
+         parte; parte sem linha no mês volta para a linha própria. */
+      if (destinos.length > 1) {
+        let sobra = 0, algum = false;
+        repartirPorDestino(valor, destinos).forEach(function (pt) {
+          if (f.centro && f.centro !== c.id && f.centro !== pt.centro) return;
+          const al = linhaDoCentro(pt.centro);
+          if (!al || al === propria) { sobra = Math.round((sobra + pt.valor) * 100) / 100; return; }
+          algum = true;
+          if (centrosDe(al).indexOf(c.id) < 0) { al.custo = Math.round((al.custo + pt.valor) * 100) / 100; recalcula(al); }
+          (al.composicao = al.composicao || []).push({ centro: c.id, projeto: c, valor: pt.valor, pct: pt.pct,
+            situacao: situacaoProdutividadeDe(c.id, comp), para: pt.centro, para_nome: (D.centro(pt.centro) || {}).curto || '' });
+          if (al.tipo_custo === 'produtividade' || !al.tipo_custo) al.tipo_custo = 'produtividade';
+        });
+        if (!sobra && algum) { if (propria) tiraLinha.push(propria); return; }
+        if (propria) { propria.custo = sobra; recalcula(propria); propria.so_paga = true; propria.sem_pai = !algum; return; }
+        if (f.status || !sobra) return;
+        const cliR = D.clienteDoCentro(c.id) || {};
+        linhas.push({ centro: c.id, projeto: c, competencia: comp, cliente: cliR.id || null, status: 'sem_previsao',
+          prod_situacao: situacaoProdutividadeDe(c.id, comp), faturamento: 0, custo: sobra, tipo_custo: 'produtividade',
+          impostos: 0, impostos_pct: 0, lucro: Math.round(-sobra * 100) / 100, margem: null,
+          so_paga: true, sem_pai: !algum, faturado_bruto: 0, recebido: 0, notas: [] });
+        return;
+      }
       const alvo = paiId ? linhaDoCentro(paiId) : null;
       const item = { centro: c.id, projeto: c, valor: valor, situacao: situacaoProdutividadeDe(c.id, comp) };
       if (alvo && alvo !== propria) {
@@ -29519,7 +29568,7 @@ ERP.store = (function () {
     definirDiscriminacao, centroAncoraDoFaturamento, retencoesPrevistas,
     anexarAoFaturamento, removerAnexoDoFaturamento, pacoteDoFaturamento, nomeTipoAnexoFat,
     dadosParaEmissaoManual, salvarCliente, podeCadastrarClienteProjeto,
-    proximoCodigoCliente, proximoCodigoProjeto, codigoClienteEmUso, codigoProjetoEmUso, planoCodigos, aplicarPlanoCodigos, salvarRetencoesCliente,
+    destinosDoFaturamento, proximoCodigoCliente, proximoCodigoProjeto, codigoClienteEmUso, codigoProjetoEmUso, planoCodigos, aplicarPlanoCodigos, salvarRetencoesCliente,
     inativarCliente, excluirCliente, clientePreso, salvarArmazem,
     dispensarDocumentoFaturamento, marcarEnvioAoCliente, faltaEnviarAoCliente,
     clienteExigeBoleto, clienteSoFatura, nomeCurtoCliente, substituirNotaFaturamento, faltaBoleto, competenciaDeslocada, faltaDocumento,
