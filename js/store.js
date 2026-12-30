@@ -24560,6 +24560,121 @@ ERP.store = (function () {
     return podeMover('cadastros') || pode('cadastrar_clientes') || pode('admin');
   }
 
+  /* ══ CÓDIGOS DE CLIENTE E PROJETO (v386) ═══════════════════════
+
+     Padrão: cliente = número inteiro (1, 2, 3…); projeto = código do
+     cliente + "." + sequência (1.1, 1.2, 2.1…). O código não é
+     obrigatório — é para achar e ordenar. */
+  const ordemNum = (a, b) => String(a || '').localeCompare(String(b || ''), 'pt-BR', { numeric: true });
+  function proximoCodigoCliente(excetoId) {
+    let maior = 0;
+    D.clientes.forEach(function (c) {
+      if (c.id === excetoId) return;
+      const n = /^\d+$/.test(String(c.codigo || '').trim()) ? parseInt(c.codigo, 10) : 0;
+      if (n > maior) maior = n;
+    });
+    return String(maior + 1);
+  }
+  function proximoCodigoProjeto(clienteId, excetoId) {
+    const cli = D.clientes.find(function (x) { return x.id === clienteId; });
+    const base = cli ? String(cli.codigo || '').trim() : '';
+    if (!base) return '';
+    let maior = 0;
+    D.centros.forEach(function (c) {
+      if (c.id === excetoId || c.tipo !== 'projeto') return;
+      const m = String(c.codigo || '').trim().match(/^(\d+)\.(\d+)$/);
+      if (m && m[1] === base && parseInt(m[2], 10) > maior) maior = parseInt(m[2], 10);
+    });
+    return base + '.' + (maior + 1);
+  }
+  /* Quem já usa o código (para não repetir). */
+  function codigoClienteEmUso(codigo, excetoId) {
+    const k = String(codigo || '').trim();
+    return k ? D.clientes.find(function (c) { return c.id !== excetoId && String(c.codigo || '').trim() === k; }) || null : null;
+  }
+  function codigoProjetoEmUso(codigo, excetoId) {
+    const k = String(codigo || '').trim();
+    return k ? D.centros.find(function (c) { return c.tipo === 'projeto' && c.id !== excetoId && String(c.codigo || '').trim() === k; }) || null : null;
+  }
+  /* Renumeração completa. A ordem dos clientes segue o código que os
+     projetos já tinham (quem era 001 continua na frente); clientes sem
+     código vêm depois, em ordem de nome; inativos no fim. Dentro do
+     cliente, a ordem dos projetos ativos é a mesma de antes — o
+     principal de uma nota única com valor global continua o mesmo. */
+  function planoCodigos() {
+    const pjsDe = function (cl) { return D.centros.filter(function (c) { return c.tipo === 'projeto' && c.cliente === cl.id; }); };
+    const menor = function (ps) {
+      const cs = ps.map(function (p) { return String(p.codigo || '').trim(); }).filter(Boolean).sort(ordemNum);
+      return cs[0] || '';
+    };
+    const grupo = function (cl) {
+      const ps = pjsDe(cl);
+      const vivo = cl.ativo !== false && (ps.some(function (p) { return p.ativo !== false; }) || !ps.length);
+      return vivo ? 0 : 1;
+    };
+    const cls = D.clientes.slice().sort(function (a, b) {
+      const ga = grupo(a), gb = grupo(b);
+      if (ga !== gb) return ga - gb;
+      const pa = pjsDe(a).filter(function (p) { return p.ativo !== false || ga; });
+      const pb = pjsDe(b).filter(function (p) { return p.ativo !== false || gb; });
+      const ca = menor(pa), cb = menor(pb);
+      if (!ca !== !cb) return ca ? -1 : 1;
+      return ordemNum(ca, cb) || U.porNome({ nome: a.nome }, { nome: b.nome });
+    });
+    const clientes = [], projetos = [];
+    cls.forEach(function (cl, i) {
+      const cod = String(i + 1);
+      clientes.push({ id: cl.id, nome: cl.apelido || cl.nome, ativo: cl.ativo !== false, antes: cl.codigo || '', depois: cod });
+      pjsDe(cl).sort(function (a, b) {
+        const va = a.ativo !== false ? 0 : 1, vb = b.ativo !== false ? 0 : 1;
+        if (va !== vb) return va - vb;
+        const ca = String(a.codigo || '').trim(), cb = String(b.codigo || '').trim();
+        if (!ca !== !cb) return ca ? -1 : 1;
+        return ordemNum(ca, cb) || U.porNome({ nome: a.curto || a.nome }, { nome: b.curto || b.nome });
+      }).forEach(function (p, j) {
+        projetos.push({ id: p.id, cliente: cl.id, nome: p.curto || p.nome, ativo: p.ativo !== false,
+          antes: p.codigo || '', depois: cod + '.' + (j + 1) });
+      });
+    });
+    const semCliente = D.centros.filter(function (c) {
+      return c.tipo === 'projeto' && !D.clientes.some(function (cl) { return cl.id === c.cliente; });
+    }).map(function (p) { return { id: p.id, nome: p.curto || p.nome, antes: p.codigo || '' }; });
+    return { clientes: clientes, projetos: projetos, sem_cliente: semCliente };
+  }
+  function aplicarPlanoCodigos(plano) {
+    if (!pode('admin')) return { erro: 'Só o administrador renumera os códigos.' };
+    let nc = 0, np = 0;
+    (plano.clientes || []).forEach(function (x) {
+      const cl = D.clientes.find(function (c) { return c.id === x.id; });
+      if (!cl || String(cl.codigo || '') === x.depois) return;
+      cl.codigo = x.depois; nc++;
+      logar('cliente', cl.id, 'código padronizado', (x.antes || '(sem código)') + ' → ' + x.depois);
+    });
+    (plano.projetos || []).forEach(function (x) {
+      const p = D.centro(x.id);
+      if (!p || String(p.codigo || '') === x.depois) return;
+      p.codigo = x.depois; np++;
+      logar('centro', p.id, 'código padronizado', (x.antes || '(sem código)') + ' → ' + x.depois);
+    });
+    return { ok: true, clientes: nc, projetos: np };
+  }
+  /* Código do cliente trocado à mão: os projetos que seguiam o
+     padrão antigo (antigo.N) passam a novo.N. */
+  function seguirCodigoDoCliente(clienteId, antigo, novo) {
+    antigo = String(antigo || '').trim(); novo = String(novo || '').trim();
+    if (!antigo || !novo || antigo === novo) return 0;
+    let n = 0;
+    D.centros.forEach(function (c) {
+      if (c.tipo !== 'projeto' || c.cliente !== clienteId) return;
+      const m = String(c.codigo || '').trim().match(/^(\d+)\.(\d+)$/);
+      if (!m || m[1] !== antigo) return;
+      const antes = c.codigo;
+      c.codigo = novo + '.' + m[2]; n++;
+      logar('centro', c.id, 'código acompanhou o cliente', antes + ' → ' + c.codigo);
+    });
+    return n;
+  }
+
   function salvarCliente(id, dados) {
     if (!podeCadastrarClienteProjeto()) {
       return { erro: 'Seu perfil vê os cadastros, mas não altera clientes. Peça em Administração › Perfis ' +
@@ -24576,6 +24691,14 @@ ERP.store = (function () {
       return x !== atual && String(x.documento || '').replace(/\D/g, '') === doc;
     });
     if (outro) return { erro: 'Já existe cliente com este CNPJ: ' + outro.nome };
+    if (dados.codigo !== undefined) {
+      dados.codigo = String(dados.codigo || '').trim();
+      const usa = codigoClienteEmUso(dados.codigo, id);
+      if (usa && (!id || String((D.clientes.find(function (x) { return x.id === id; }) || {}).codigo || '').trim() !== dados.codigo)) {
+        return { erro: 'O código ' + dados.codigo + ' já é do cliente ' + (usa.apelido || usa.nome) + '. Sugestão: ' + proximoCodigoCliente(id) + '.' };
+      }
+    }
+    const codigoAntigo = id ? String((D.clientes.find(function (x) { return x.id === id; }) || {}).codigo || '').trim() : '';
 
     const alvo = atual || { id: novoId('cl') };
     const antes = atual ? atual.nome : '';
@@ -24602,9 +24725,10 @@ ERP.store = (function () {
       if (pj && !pj.cliente) pj.cliente = alvo.id;
       alvo.centro_padrao = null;
     }
+    const seguiram = atual && dados.codigo !== undefined ? seguirCodigoDoCliente(alvo.id, codigoAntigo, alvo.codigo) : 0;
     logar('cliente', alvo.id, atual ? 'editou cliente' : 'cadastrou cliente',
       nome + (atual && antes && antes !== nome ? ' (antes: ' + antes + ')' : ''));
-    return { ok: true, cliente: alvo, criado: !atual };
+    return { ok: true, cliente: alvo, criado: !atual, projetos_recodificados: seguiram };
   }
 
   /* v154: O QUE PRENDE UM CLIENTE.
@@ -29394,7 +29518,8 @@ ERP.store = (function () {
     discriminacaoDoMesAnterior, trocarCompetenciaNoTexto,
     definirDiscriminacao, centroAncoraDoFaturamento, retencoesPrevistas,
     anexarAoFaturamento, removerAnexoDoFaturamento, pacoteDoFaturamento, nomeTipoAnexoFat,
-    dadosParaEmissaoManual, salvarCliente, podeCadastrarClienteProjeto, salvarRetencoesCliente,
+    dadosParaEmissaoManual, salvarCliente, podeCadastrarClienteProjeto,
+    proximoCodigoCliente, proximoCodigoProjeto, codigoClienteEmUso, codigoProjetoEmUso, planoCodigos, aplicarPlanoCodigos, salvarRetencoesCliente,
     inativarCliente, excluirCliente, clientePreso, salvarArmazem,
     dispensarDocumentoFaturamento, marcarEnvioAoCliente, faltaEnviarAoCliente,
     clienteExigeBoleto, clienteSoFatura, nomeCurtoCliente, substituirNotaFaturamento, faltaBoleto, competenciaDeslocada, faltaDocumento,

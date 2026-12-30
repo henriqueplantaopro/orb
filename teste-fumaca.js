@@ -14124,4 +14124,31 @@ verificar('v102 — periodo invertido é recusado', !!inv.erro, JSON.stringify(i
   for (let k = D.centros.length - 1; k >= 0; k--) if (D.centros[k].id.indexOf('pjQA384') === 0) D.centros.splice(k, 1);
   for (let k = D.clientes.length - 1; k >= 0; k--) if (D.clientes[k].id === 'clQA384') D.clientes.splice(k, 1);
 })();
+// ── v386: códigos de cliente (1, 2…) e projeto (1.1, 1.2…) ──
+(function () {
+  const S = sandbox.window.ERP.store;
+  const usuarioAntes = S.usuarioAtual && S.usuarioAtual() ? S.usuarioAtual().id : null;
+  const admin = D.usuarios.find(u => u.perfil === 'admin');
+  if (admin) S.setUsuario(admin.id);
+  const pl = S.planoCodigos();
+  const codsCli = pl.clientes.map(x => x.depois);
+  verificar('v386: clientes numerados 1..N sem repetir', codsCli.every((c, i) => c === String(i + 1)));
+  const okPj = pl.projetos.every(p => { const cl = pl.clientes.find(c => c.id === p.cliente); return p.depois.indexOf(cl.depois + '.') === 0; });
+  const unicos = new Set(pl.projetos.map(p => p.depois)).size === pl.projetos.length;
+  verificar('v386: projeto = código do cliente + sequência, sem repetir', okPj && unicos);
+  const r = S.aplicarPlanoCodigos(pl);
+  verificar('v386: aplicar grava nos cadastros', r.ok && D.clientes.every(c => /^\d+$/.test(String(c.codigo))), JSON.stringify(r));
+  const cl1 = D.clientes.find(c => c.codigo === '1');
+  const n1 = D.centros.filter(c => c.tipo === 'projeto' && c.cliente === cl1.id).length;
+  verificar('v386: próximo cliente e próximo projeto', S.proximoCodigoCliente() === String(D.clientes.length + 1) &&
+    S.proximoCodigoProjeto(cl1.id) === '1.' + (n1 + 1), S.proximoCodigoCliente() + ' / ' + S.proximoCodigoProjeto(cl1.id));
+  if (n1) {
+    const rs = S.salvarCliente(cl1.id, Object.assign({}, cl1, { codigo: '901' }));
+    verificar('v386: trocar o código do cliente leva os projetos junto', rs.ok && rs.projetos_recodificados === n1 &&
+      D.centros.filter(c => c.cliente === cl1.id).every(c => /^901\.\d+$/.test(c.codigo)), JSON.stringify(rs.erro || rs.projetos_recodificados));
+  }
+  const dup = S.salvarCliente(D.clientes[1].id, Object.assign({}, D.clientes[1], { codigo: D.clientes[2].codigo }));
+  verificar('v386: código de cliente repetido é recusado', !!dup.erro);
+  if (usuarioAntes) S.setUsuario(usuarioAntes);
+})();
 concluir();
