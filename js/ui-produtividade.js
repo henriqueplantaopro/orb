@@ -2951,6 +2951,159 @@ ERP.produtividade = (function () {
     };
   }
 
+  /* ══ LAUDOS COM HONORÁRIOS + RT + COORDENAÇÃO (v385) ══════════
+
+     Modelo "Produtividade Médica LAUDOS Tomografia" (Santa Casa –
+     Radiologista) a partir de set/2026: a aba Financeiro passou a ter
+     Médico · CRM · CPF/documento · Transação · Tipo de chave · Chave
+     Pix · Laudos · Honorários · RT · Coordenação · Total · Cadastro. O
+     PIX de cada um é o TOTAL; honorários, RT e coordenação entram como
+     itens do mesmo título — os três são custo do projeto.
+
+     A aba do mês ("Setembro 2026") traz Normal/Urgente/Emergência por
+     médico e as tarifas em "Parâmetros": quando a conta fecha com os
+     honorários, a composição sai por prioridade; senão, os laudos
+     entram numa linha só, com o valor da aba Financeiro. */
+  const cabLaudosHon = function (linha) {
+    const c = (linha || []).map(semAc);
+    return c.some(function (v) { return v === 'medico' || v === 'profissional'; }) &&
+      c.some(function (v) { return v === 'laudos' || v.indexOf('total de laudos') === 0; }) &&
+      c.some(function (v) { return v.indexOf('honorarios') === 0; });
+  };
+  function ehLaudosHon(wb) {
+    return wb.SheetNames.some(function (n) { return linhasDe(wb, n).slice(0, 15).some(cabLaudosHon); });
+  }
+  function lerLaudosHon(wb, arquivo) {
+    const aba = wb.SheetNames.find(function (n) { return linhasDe(wb, n).slice(0, 15).some(cabLaudosHon); });
+    const l = linhasDe(wb, aba);
+    const iCab = l.findIndex(cabLaudosHon);
+    const cab = l[iCab].map(semAc);
+    const col = function (re) { return cab.findIndex(function (v) { return re.test(v); }); };
+    const c = { nome: col(/^(medico|profissional)$/), crm: col(/^crm/), cpf: col(/^(cpf|documento)/), tipo: col(/^tipo de chave/),
+      pix: col(/^chave pix/), qtd: col(/^(laudos|total de laudos)/), hon: col(/^honorarios/), rt: col(/^rt\b/),
+      coord: col(/^coordenacao/), total: col(/^total/), cad: col(/^cadastro|^observ/) };
+    let projeto = '', periodo = '', competencia = '';
+    l.slice(0, iCab).forEach(function (r) {
+      (r || []).forEach(function (v) {
+        const t = txt(v).replace(/\s+/g, ' ').trim();
+        if (!t) return;
+        const p = lerPeriodo(t);
+        if (p) { if (!periodo) { periodo = p.texto; competencia = p.competencia; } return; }
+        if (/^financeiro$/i.test(t) || /^repasse de/i.test(t)) return;
+        if (!projeto) projeto = t;
+      });
+    });
+    /* prioridades e tarifas da aba do mês */
+    const tarifa = {}, porPrior = {};
+    wb.SheetNames.forEach(function (n) {
+      if (n === aba) return;
+      const ls = linhasDe(wb, n);
+      ls.forEach(function (r) {
+        r = r || [];
+        r.forEach(function (v, j) {
+          const k = semAc(v);
+          if ((k === 'normal' || k === 'urgente' || k === 'emergencia') && valorNum(r[j + 1]) > 0 && valorNum(r[j + 1]) < 1000 &&
+              !tarifa[k]) tarifa[k] = valorNum(r[j + 1]);
+        });
+      });
+      const iM = ls.findIndex(function (r) { const x = (r || []).map(semAc); return x[0] === 'medico' && x.indexOf('normal') > -1; });
+      if (iM < 0) return;
+      const h = ls[iM].map(semAc);
+      const ci = { n: h.indexOf('normal'), u: h.indexOf('urgente'), e: h.indexOf('emergencia') };
+      for (let i = iM + 1; i < ls.length; i++) {
+        const r = ls[i] || [];
+        const nm = txt(r[0]).trim();
+        if (!nm || /^total|^valor|^rt|^coord/i.test(semAc(nm))) break;
+        porPrior[nm] = { normal: valorNum(r[ci.n]), urgente: valorNum(r[ci.u]), emergencia: valorNum(r[ci.e]) };
+      }
+    });
+    const prioDe = function (medico) {
+      const tk = semAc(medico).split(/\s+/);
+      const nome = Object.keys(porPrior).find(function (k) {
+        const kk = semAc(k).split(/\s+/);
+        return kk[0] === tk[0] && kk.slice(1).some(function (w) { return tk.indexOf(w) > -1 || tk.some(function (t) { return t.slice(0, 4) === w.slice(0, 4); }); });
+      });
+      if (nome) return porPrior[nome];
+      /* "ALEXANDRE NORUEGA" (aba do mês) × "Alexandre Noguera" (Financeiro):
+         o primeiro nome só, quando é único, decide */
+      const mesmos = Object.keys(porPrior).filter(function (k) { return semAc(k).split(/\s+/)[0] === tk[0]; });
+      return mesmos.length === 1 ? porPrior[mesmos[0]] : null;
+    };
+    const grupos = {}, medicos = {}, pagto = {};
+    const grupo = function (medico, crm, setor, tipo, coord) {
+      const k = medico + '||' + setor + '||' + tipo;
+      return grupos[k] = grupos[k] || { medico: medico, crm: crm, setor: setor, tipo: tipo,
+        linhas_origem: 0, plantoes: 0, minutos: 0, valor: 0, coordenacao: !!coord, coordenacao_sugerida: false };
+    };
+    let qtdLida = 0, imp = null;
+    const notas = [];
+    const ROT = { normal: 'Normal', urgente: 'Urgente', emergencia: 'Emergência' };
+    for (let i = iCab + 1; i < l.length; i++) {
+      const r = l[i] || [];
+      const medico = txt(r[c.nome]).replace(/\s+/g, ' ').trim();
+      if (!medico) continue;
+      if (/^total/i.test(semAc(medico))) {
+        imp = { qtd: valorNum(r[c.qtd]), hon: valorNum(r[c.hon]), rt: c.rt > -1 ? valorNum(r[c.rt]) : 0,
+          coord: c.coord > -1 ? valorNum(r[c.coord]) : 0, total: c.total > -1 ? valorNum(r[c.total]) : 0 };
+        break;
+      }
+      const crm = c.crm > -1 ? txt(r[c.crm]).trim() : '';
+      const qtd = c.qtd > -1 ? valorNum(r[c.qtd]) : 0;
+      const hon = valorNum(r[c.hon]);
+      const rt = c.rt > -1 ? valorNum(r[c.rt]) : 0;
+      const coord = c.coord > -1 ? valorNum(r[c.coord]) : 0;
+      const total = c.total > -1 && valorNum(r[c.total]) ? valorNum(r[c.total]) : Math.round((hon + rt + coord) * 100) / 100;
+      if (Math.abs(hon + rt + coord - total) > 0.01) notas.push(medico + ': honorários + RT + coordenação ≠ total da linha');
+      qtdLida += qtd;
+      /* laudos por prioridade, quando a conta fecha com os honorários */
+      const pr = prioDe(medico);
+      const fecha = pr && ['normal', 'urgente', 'emergencia'].every(function (k) { return !pr[k] || tarifa[k]; }) &&
+        pr.normal + pr.urgente + pr.emergencia === qtd &&
+        Math.abs(pr.normal * (tarifa.normal || 0) + pr.urgente * (tarifa.urgente || 0) + pr.emergencia * (tarifa.emergencia || 0) - hon) < 0.01;
+      if (qtd || hon) {
+        if (fecha) {
+          ['normal', 'urgente', 'emergencia'].forEach(function (k) {
+            if (!pr[k]) return;
+            const g = grupo(medico, crm, 'Laudos', ROT[k]);
+            g.linhas_origem += pr[k]; g.valor = Math.round((g.valor + pr[k] * tarifa[k]) * 100) / 100;
+          });
+        } else {
+          const g = grupo(medico, crm, 'Laudos', 'Laudos');
+          g.linhas_origem += qtd; g.valor = Math.round((g.valor + hon) * 100) / 100;
+        }
+      }
+      if (rt) { const g = grupo(medico, crm, 'Responsável técnico (RT)', 'RT', true); g.linhas_origem++; g.valor = Math.round((g.valor + rt) * 100) / 100; }
+      if (coord) { const g = grupo(medico, crm, 'Coordenação', 'Coordenação', true); g.linhas_origem++; g.valor = Math.round((g.valor + coord) * 100) / 100; }
+      const md = medicos[chaveNome(medico)] = medicos[chaveNome(medico)] || { nome: medico, crm: crm, total: 0, plantoes: 0 };
+      md.total = Math.round((md.total + total) * 100) / 100;
+      const obs = c.cad > -1 ? txt(r[c.cad]).trim() : '';
+      pagto[chaveNome(medico)] = { observacao: obs, regime: S.regimeDeTexto(obs), razao_social: '', crm: crm,
+        documento: c.cpf > -1 ? txt(r[c.cpf]).trim() : '', tipo_chave: c.tipo > -1 ? txt(r[c.tipo]).trim() : '',
+        pix: c.pix > -1 ? txt(r[c.pix]).trim() : '', valor: total };
+    }
+    aplicarClasse(grupos, medicos);
+    const linhas = Object.keys(grupos).map(function (k) { return grupos[k]; })
+      .sort(function (a, b) { return a.medico.localeCompare(b.medico) || (a.coordenacao - b.coordenacao) || a.tipo.localeCompare(b.tipo); });
+    const soma = Math.round(linhas.reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100;
+    const somaFin = Math.round(Object.keys(pagto).reduce(function (t, k) { return t + pagto[k].valor; }, 0) * 100) / 100;
+    const somaDe = function (f) { return Math.round(linhas.filter(f).reduce(function (t, x) { return t + x.valor; }, 0) * 100) / 100; };
+    const conferencias = [];
+    if (imp) {
+      conferencias.push({ rotulo: 'Laudos (total impresso)', valor: imp.qtd, dinheiro: false, diverge: imp.qtd !== qtdLida });
+      conferencias.push({ rotulo: 'Honorários', valor: imp.hon, dinheiro: true, diverge: Math.abs(imp.hon - somaDe(function (x) { return !x.coordenacao; })) > 0.01 });
+      if (imp.rt) conferencias.push({ rotulo: 'RT', valor: imp.rt, dinheiro: true, diverge: Math.abs(imp.rt - somaDe(function (x) { return x.tipo === 'RT'; })) > 0.01 });
+      if (imp.coord) conferencias.push({ rotulo: 'Coordenação', valor: imp.coord, dinheiro: true, diverge: Math.abs(imp.coord - somaDe(function (x) { return x.tipo === 'Coordenação'; })) > 0.01 });
+    }
+    return {
+      formato: 'laudos', arquivo: arquivo, projeto: projeto, especialidade: '', ref_projeto: projeto,
+      unidade: projeto, periodo: periodo, competencia: competencia,
+      linhas: linhas, medicos: medicos, pagto: pagto, abasPlantoes: [aba],
+      periodo_ausente: !competencia, titulo_unico: true,
+      soma: soma, somaFin: somaFin, totalArquivo: imp ? imp.total : 0,
+      conferencias: conferencias, qtd_procedimentos: qtdLida, fora_do_mes: 0, notas: notas
+    };
+  }
+
   /* Só aparece quando o arquivo traz mais de um mês. Para o arquivo de
      um mês só, a tela fica exatamente como era. */
   function blocoMultiComp(L) {
@@ -3836,6 +3989,7 @@ ERP.produtividade = (function () {
 
   function ler(wb, arquivo) {
     if (ehMultiComp(wb)) return lerMultiComp(wb, arquivo);
+    if (ehLaudosHon(wb)) return lerLaudosHon(wb, arquivo);
     if (ehEquipe(wb)) return lerEquipe(wb, arquivo);
     if (ehRepasse(wb)) return lerRepasse(wb, arquivo);
     if (ehLaudos(wb)) return lerLaudos(wb, arquivo);
