@@ -939,6 +939,7 @@ ERP.cadastros = (function () {
         const na = nomeCliente(a), nb = nomeCliente(b);
         if (!na !== !nb) return na ? -1 : 1;
         return U.porNome({ nome: na }, { nome: nb }) ||
+               String(a.codigo || '~').localeCompare(String(b.codigo || '~'), 'pt-BR', { numeric: true }) ||
                U.porNome({ nome: a.curto || a.nome }, { nome: b.curto || b.nome });
       });
     const marcados = lista.filter(function (c) { return sel.has(c.id); });
@@ -946,6 +947,7 @@ ERP.cadastros = (function () {
 
     return '<div class="ap-acoes">' +
         '<button class="btn-linha" id="cad-novo-projeto">+ Novo projeto</button>' +
+        (S.pode('admin') ? '<button class="btn-sm" id="cad-padronizar-cod">Padronizar códigos…</button>' : '') +
         '<button class="btn-sm" id="cad-sel-todos">Marcar todos</button>' +
         '<button class="btn-sm" id="cad-sel-nada">Desmarcar</button>' +
         '<button class="btn-sm" id="cad-ver-inativos">' + (verInativos ? 'Esconder inativos' : 'Mostrar inativos') + '</button>' +
@@ -1014,8 +1016,9 @@ ERP.cadastros = (function () {
           cliAtual = cli;
           /* colspan 15, que é o número de colunas: estava 14 e a
              faixa do título parava uma coluna antes do fim. */
+          const cliObj = D.clienteDoCentro(c.id);
           cab = '<tr><td class="g" colspan="15" style="font-weight:650;background:#f2f4f5">' +
-            U.esc(cli) + '</td></tr>';
+            (cliObj && cliObj.codigo ? '<span class="mono">' + U.esc(cliObj.codigo) + '</span> · ' : '') + U.esc(cli) + '</td></tr>';
         }
         const imp = c.impostos || {};
         return cab + '<tr class="' + (sel.has(c.id) ? 'sel ' : '') + (c.ativo ? '' : 'cancelada') + '">' +
@@ -1289,7 +1292,8 @@ ERP.cadastros = (function () {
           '<datalist id="dl-unidades">' + D.unidades().map(function (u) {
             return '<option value="' + U.esc(u) + '">'; }).join('') + '</datalist></div></div>' +
         '<div class="row3"><div><label>Apelido</label><input id="pj-curto" value="' + U.esc(c ? (c.curto || '') : '') + '"></div>' +
-        '<div><label>Código</label><input id="pj-cod" value="' + U.esc(c ? (c.codigo || '') : '') + '"></div>' +
+        '<div><label>Código</label><input id="pj-cod" value="' + U.esc(c ? (c.codigo || '') : '') + '">' +
+          '<div class="sub" id="pj-cod-sug"></div></div>' +
         '<div><label>Prazo (dias)</label><input id="pj-prazo" type="number" min="0" max="365" value="' +
           (c && c.prazo_dias ? c.prazo_dias : 30) + '"></div></div>' +
         '<div><label>Código de reconhecimento (opcional)</label><input id="pj-codhosp" placeholder="Ex.: GHC_ANES, HMSM_PED" value="' +
@@ -1516,6 +1520,13 @@ ERP.cadastros = (function () {
         });
         const ativoMarcado = U.el('pj-ativo') ? U.el('pj-ativo').checked : true;
         const clienteEsc = U.val('pj-cliente');
+        if (dados.codigo && (!c || String(c.codigo || '').trim() !== String(dados.codigo).trim())) {
+          dados.codigo = String(dados.codigo).trim();
+          const usa = S.codigoProjetoEmUso(dados.codigo, c ? c.id : null);
+          const livre = S.proximoCodigoProjeto(clienteEsc, c ? c.id : null);
+          if (usa) return ERP.app.aviso('O código ' + dados.codigo + ' já é do projeto ' + (usa.curto || usa.nome) + '.' +
+            (livre ? ' Próximo livre: ' + livre + '.' : ''), 'erro');
+        }
         /* v305: alíquota mudou num projeto que já existe? Pergunta de
            quando vale ANTES de gravar qualquer coisa — o mês anterior
            fica com a alíquota que tinha. */
@@ -1560,6 +1571,26 @@ ERP.cadastros = (function () {
     });
     if (rascunho) Object.keys(rascunho).forEach(function (k) { if (k.slice(0, 2) !== '__' && U.el(k)) U.setVal(k, rascunho[k]); });
     if (rascunho && rascunho.__sem) Object.keys(rascunho.__sem).forEach(function (k) { if (U.el(k)) U.el(k).checked = rascunho.__sem[k]; });
+    /* v386: código do projeto = código do cliente + "." + próximo da
+       sequência. Projeto novo já vem preenchido e acompanha a troca de
+       cliente enquanto ninguém digitar outro; no existente, só a dica. */
+    (function () {
+      let sugerido = null;
+      const atualizar = function () {
+        const sug = S.proximoCodigoProjeto(U.val('pj-cliente'), c ? c.id : null);
+        const cod = U.el('pj-cod');
+        const dica = U.el('pj-cod-sug');
+        const atual = String(cod.value || '').trim();
+        if (sug && (!atual || (!c && (atual === sugerido || sugerido === null)))) cod.value = sug;
+        sugerido = sug || '';
+        const cli = D.clientes.find(function (x) { return x.id === U.val('pj-cliente'); });
+        dica.textContent = !cli ? '' : sug
+          ? (cod.value === sug ? 'próximo do cliente ' + cli.codigo : 'próximo livre: ' + sug)
+          : 'cliente sem código — dê um código a ele para a sugestão';
+      };
+      atualizar();
+      U.el('pj-cliente').addEventListener('change', atualizar);
+    })();
     /* Cadastrar o cliente na hora: guarda o que já foi digitado, abre o
        formulário de cliente e reabre este com o cliente novo escolhido. */
     U.el('pj-novo-cliente').addEventListener('click', function () {
@@ -1568,6 +1599,44 @@ ERP.cadastros = (function () {
         atual['pj-cliente'] = novoId;
         editarProjeto(id, aoFechar, atual);
       });
+    });
+  }
+
+  /* v386: renumera clientes (1, 2, 3…) e projetos (1.1, 1.2…) de uma
+     vez, com a prévia completa antes de gravar. Só cadastro: nenhum
+     lançamento muda. */
+  function padronizarCodigos() {
+    const pl = S.planoCodigos();
+    const muda = pl.clientes.filter(function (x) { return String(x.antes) !== x.depois; }).length +
+      pl.projetos.filter(function (x) { return String(x.antes) !== x.depois; }).length;
+    const linhas = pl.clientes.map(function (cl) {
+      const ps = pl.projetos.filter(function (p) { return p.cliente === cl.id; });
+      return '<tr style="background:#f2f4f5' + (cl.ativo ? '' : ';opacity:.6') + '"><td class="mono"><b>' + cl.depois + '</b></td>' +
+          '<td class="desc trunca" title="' + U.esc(cl.nome) + '"><b>' + U.esc(cl.nome) + '</b>' + (cl.ativo ? '' : ' <span class="sub">inativo</span>') + '</td>' +
+          '<td class="mono sub">' + U.esc(cl.antes || '—') + '</td></tr>' +
+        ps.map(function (p) {
+          return '<tr' + (p.ativo ? '' : ' style="opacity:.6"') + '><td class="mono" style="padding-left:18px">' + p.depois + '</td>' +
+            '<td class="desc trunca" title="' + U.esc(p.nome) + '">' + U.esc(p.nome) + (p.ativo ? '' : ' <span class="sub">inativo</span>') + '</td>' +
+            '<td class="mono sub">' + U.esc(p.antes || '—') + '</td></tr>';
+        }).join('');
+    }).join('');
+    ERP.app.modal({
+      titulo: 'Padronizar códigos de clientes e projetos',
+      corpo: '<div class="ajuda">Cliente vira <b>1, 2, 3…</b> e cada projeto vira <b>código do cliente . sequência</b> (1.1, 1.2…). ' +
+        'A ordem segue os códigos que os projetos já tinham; clientes e projetos inativos ficam no fim. ' +
+        'Muda só o cadastro — nenhum lançamento é alterado. Depois dá para ajustar um a um no cadastro.</div>' +
+        (pl.sem_cliente.length ? '<div class="ajuda" style="color:var(--red)">' + pl.sem_cliente.length +
+          ' projeto(s) sem cliente ficam como estão: ' + U.esc(pl.sem_cliente.map(function (x) { return x.nome; }).join(', ')) + '</div>' : '') +
+        '<div class="tabela-rolagem" style="max-height:55vh"><table class="tab-cabe"><thead><tr>' +
+        '<th style="width:15%">Novo</th><th style="width:65%">Cliente / projeto</th><th style="width:20%">Antes</th></tr></thead><tbody>' +
+        linhas + '</tbody></table></div>',
+      acoes: [{ txt: 'Aplicar (' + muda + ' alteração(ões))', cls: 'btn-aprovar', fn: function () {
+        const r = S.aplicarPlanoCodigos(pl);
+        if (ERP.app.erroDoRetorno(r)) return;
+        ERP.app.fecharModal();
+        ERP.app.aviso('Códigos padronizados: ' + r.clientes + ' cliente(s) e ' + r.projetos + ' projeto(s).', 'ok');
+        render();
+      } }]
     });
   }
 
@@ -2187,7 +2256,8 @@ ERP.cadastros = (function () {
            quais são esconde justamente o que se procura aqui. */
         const todosPjs = pjs.map(function (p) { return p.curto || p.nome; });
         return '<tr' + (c.ativo === false ? ' style="opacity:.55"' : '') +
-          '><td class="desc trunca" title="' + U.esc(c.nome) + '">' + U.esc(c.nome) +
+          '><td class="desc trunca" title="' + U.esc(c.nome) + '">' +
+          (c.codigo ? '<span class="mono" style="color:var(--muted)">' + U.esc(c.codigo) + '</span> · ' : '') + U.esc(c.nome) +
           (c.ativo === false ? ' <span class="badge b-pendente">inativo</span>' : '') + '</td>' +
           '<td class="mono trunca">' + U.esc(c.documento) + '</td>' +
           '<td class="desc trunca"' + (pjs.length ? ' title="' + U.esc(todosPjs.join(', ')) + '"' : '') + '>' +
@@ -2227,6 +2297,11 @@ ERP.cadastros = (function () {
             U.esc(c ? c.apelido || '' : '') + '" placeholder="' +
             U.esc(c ? S.nomeCurtoCliente({ nome: c.nome }) : 'como aparece na esteira') + '"></div>' +
         '</div>' +
+        /* v386: código do cliente (1, 2, 3…). Os projetos dele são 1.1,
+           1.2… — trocar aqui leva junto os projetos que seguiam o padrão. */
+        '<div class="row3"><div><label>Código</label><input id="cl-cod" inputmode="numeric" value="' +
+          U.esc(c ? (c.codigo || '') : S.proximoCodigoCliente()) + '">' +
+          '<div class="sub">próximo livre: ' + U.esc(S.proximoCodigoCliente(c ? c.id : null)) + '</div></div><div></div><div></div></div>' +
         /* Endereço e IBGE não são enfeite: sem eles a prefeitura recusa
            o RPS, e a nota não sai. */
         '<div class="row3">' +
@@ -2368,6 +2443,7 @@ ERP.cadastros = (function () {
              gravar o vazio, tirar um apelido errado seria
              impossível pela tela. */
           apelido: U.val('cl-apelido').trim(),
+          codigo: (U.val('cl-cod') || '').trim(),
           /* Vazio volta a seguir o cadastro do projeto — e precisa
              gravar o vazio, não ignorá-lo, senão desfazer a escolha
              seria impossível. */
@@ -2383,7 +2459,8 @@ ERP.cadastros = (function () {
           if (ERP.app.erroDoRetorno(ra)) return;
         }
         ERP.app.fecharModal();
-        ERP.app.aviso('Cliente salvo.', 'ok');
+        ERP.app.aviso('Cliente salvo.' + (r.projetos_recodificados ? ' ' + r.projetos_recodificados +
+          ' projeto(s) passaram a ' + r.cliente.codigo + '.x.' : ''), 'ok');
         if (aoFechar) aoFechar(r.cliente.id);
         else render();
         /* v251: alíquota de retenção corrigida — os títulos em aberto
@@ -2478,6 +2555,7 @@ ERP.cadastros = (function () {
       });
     }
     if (U.el('cad-novo-projeto')) U.el('cad-novo-projeto').addEventListener('click', function () { editarProjeto(null); });
+    if (U.el('cad-padronizar-cod')) U.el('cad-padronizar-cod').addEventListener('click', padronizarCodigos);
     if (U.el('cad-novo-cliente')) U.el('cad-novo-cliente').addEventListener('click', function () { editarCliente(null); });
     /* Definir a empresa de vários projetos de uma vez: são dezenas a
        classificar, e um a um seria trabalho à toa. */
